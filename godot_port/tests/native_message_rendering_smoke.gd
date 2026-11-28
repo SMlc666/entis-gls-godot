@@ -11,6 +11,9 @@ const MESSAGE_TEXTS := [
 	"[]",
 	"[[]]",
 	"left[ middle ]right [x]",
+	"[lb]",
+	"[rb]",
+	"tokens [lb] and [rb] stay literal",
 	"[color=red]literal[/color]",
 	"日本語[文字]と🙂",
 ]
@@ -169,7 +172,17 @@ func _test_wrapper_cleanup_and_reuse(player: Node) -> bool:
 	if not _expect(player._sync_host_window_canvas(), "HostWindow did not sync after sprite re-add"):
 		return false
 	var fresh_wrapper: Control = player.host_sprite_controls.get(sprite_id, null)
-	return _expect(fresh_wrapper != null and is_instance_valid(fresh_wrapper) and fresh_wrapper != old_wrapper, "Re-added sprite did not receive a fresh wrapper")
+	if not _expect(fresh_wrapper != null and is_instance_valid(fresh_wrapper) and fresh_wrapper != old_wrapper, "Re-added sprite did not receive a fresh wrapper"):
+		return false
+	window.detach_sprite(sprite)
+	if not _expect(player._sync_host_window_canvas(), "HostWindow did not sync after final sprite removal"):
+		return false
+	if not _expect(not player.host_sprite_controls.has(sprite_id), "Final production sync did not erase fresh wrapper"):
+		return false
+	if not _expect(is_instance_valid(fresh_wrapper) and fresh_wrapper.is_queued_for_deletion(), "Final production sync did not queue fresh wrapper for deletion"):
+		return false
+	await process_frame
+	return _expect(not is_instance_valid(fresh_wrapper), "Fresh wrapper remained valid after final cleanup frame")
 
 
 func _expect(condition: bool, message: String) -> bool:
