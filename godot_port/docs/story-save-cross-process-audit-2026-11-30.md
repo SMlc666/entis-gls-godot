@@ -28,8 +28,8 @@ Still unproven: (1) the original Story UI save route is reachable from user acti
 
 1. Child 1 drives the actual Story save UI, verifies the expected `SaveNNN.dat`, thumbnail and `system.dat`/bookmark effects, performs normal shutdown, and exits without deleting the save directory.
 2. Parent verifies child 1 exited successfully and artifacts remain.
-3. Child 2 starts with the identical environment and save path, cold-starts, selects Title Continue, uses the native `LoadSaveWindow` and confirmation, asserts saved discriminators/state and story continuation, then exits.
-4. Parent cleans the sandbox only after child 2 assertions. Capture process IDs and before/after SHA-256 manifests for every original `.noa`, `.csx`, `.mei`, `.eri`, and `.mio`; do not direct output into the game install or normal user saves.
+3. Child 2 must be a distinct process (`pid_child2 != pid_child1`), start with the identical environment and save path, cold-start, select Title Continue, use the native `LoadSaveWindow` and confirmation, assert saved discriminators/state and story continuation, then exit.
+4. Parent cleans the sandbox only after child 2 assertions. Record both child PIDs and assert they differ; compare before/after SHA-256 manifests for every original `.noa`, `.csx`, `.mei`, `.eri`, and `.mio`; do not direct output into the game install or normal user saves.
 
 ## Asset integrity and audit execution
 
