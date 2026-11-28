@@ -1,6 +1,7 @@
 extends SceneTree
 
 const CsxHostClass = preload("res://scripts/csx_host.gd")
+const CsxVMScript = preload("res://scripts/csx_vm.gd")
 const AdvPlayerScript = preload("res://scripts/adv_player.gd")
 
 const MESSAGE_STYLE_ID := "ID_FONT_MESSAGE"
@@ -20,7 +21,10 @@ func _initialize() -> void:
 
 
 func _run() -> void:
-	var player = AdvPlayerScript.new()
+	var player: Variant = Control.new()
+	root.add_child(player)
+	# Attach after entering the tree to avoid AdvPlayer._ready() starting the game runtime.
+	player.set_script(AdvPlayerScript)
 	player.host_window_canvas = Control.new()
 	player.host_window_canvas.name = "TestHostWindowCanvas"
 	root.add_child(player.host_window_canvas)
@@ -45,10 +49,25 @@ func _run() -> void:
 			return
 		nested_label.free()
 
+	var fade_sprite := _message_sprite("fade [bracket]")
+	fade_sprite.message_pending = true
+	fade_sprite.message_char_speed_ms = 30
+	fade_sprite.message_fade_ms = 120
+	var fade_label := RichTextLabel.new()
+	fade_label.bbcode_enabled = true
+	fade_label.text = player._format_host_message(fade_sprite, fade_label)
+	if not _expect(fade_label.get_parsed_text() == fade_sprite.display_text(), "Fade wrapper did not preserve literal bracket payload: %s" % fade_label.get_parsed_text()):
+		quit(1)
+		return
+	fade_label.free()
+
 	if not _test_root_outline(player):
 		quit(1)
 		return
 	if not _test_nested_outline_and_reuse(player):
+		quit(1)
+		return
+	if not await _test_wrapper_cleanup_and_reuse(player):
 		quit(1)
 		return
 	player.free()
@@ -100,18 +119,57 @@ func _test_nested_outline_and_reuse(player: Node) -> bool:
 	player._sync_host_sprite(sprite, player.host_window_canvas, seen, false)
 	if not _expect(label.get_theme_constant("outline_size") == 0, "Nested true-to-false border change was not applied"):
 		return false
-	sprite.message_style = {"id": MESSAGE_STYLE_ID, "font": {"size": "24"}, "shadow": {"color": "000000H"}}
+	sprite.message_style = {"id": MESSAGE_STYLE_ID, "font": {"size": "24"}, "shadow": {"color": "FF0000H"}}
 	player._sync_host_sprite(sprite, player.host_window_canvas, seen, false)
 	if not _expect(label.get_theme_font_size("normal_font_size") == 24, "Nested style-only change was not applied"):
 		return false
+	# Keep bordering enabled so resetting style must clear the previous red outline color.
+	sprite.font_bordering = true
+	player._sync_host_sprite(sprite, player.host_window_canvas, seen, false)
+	if not _expect(label.get_theme_constant("outline_size") == 2, "Nested border enable before style reset was not applied"):
+		return false
+	if not _expect(label.get_theme_color("font_outline_color") == Color.RED, "Nested outline did not adopt the pre-reset style color"):
+		return false
 	sprite.message_style = {}
 	player._sync_host_sprite(sprite, player.host_window_canvas, seen, false)
-	if not _expect(label.get_theme_constant("outline_size") == 0, "Style reset/reuse retained stale outline state"):
+	if not _expect(label.get_theme_constant("outline_size") == 2, "Style reset while bordering should preserve outline size"):
+		return false
+	return _expect(label.get_theme_color("font_outline_color") == Color.TRANSPARENT, "Style reset while bordering retained stale outline color")
+
+
+func _test_wrapper_cleanup_and_reuse(player: Node) -> bool:
+	player.is_title_mode = false
+	player.host_window_layer = Control.new()
+	root.add_child(player.host_window_layer)
+	player.vm = CsxVMScript.new()
+	player.vm.data_vars.resize(5)
+	for i in range(player.vm.data_vars.size()):
+		player.vm.data_vars[i] = {"name": "test_%d" % i, "value": null}
+	var window := CsxHostClass.HostWindow.new(null)
+	player.vm.data_vars[4].value = window
+	var sprite := _message_sprite("lifecycle")
+	window.add_sprite(0, sprite)
+	if not _expect(player._sync_host_window_canvas(), "Synthetic HostWindow did not sync"):
 		return false
 	var sprite_id := sprite.get_instance_id()
-	player.host_sprite_controls.erase(sprite_id)
-	wrapper.free()
-	return _expect(not is_instance_valid(wrapper), "Removed nested sprite wrapper was not released")
+	var old_wrapper: Control = player.host_sprite_controls.get(sprite_id, null)
+	if not _expect(old_wrapper != null and is_instance_valid(old_wrapper), "Initial production wrapper was not created"):
+		return false
+	window.detach_sprite(sprite)
+	if not _expect(player._sync_host_window_canvas(), "HostWindow did not sync after sprite removal"):
+		return false
+	if not _expect(not player.host_sprite_controls.has(sprite_id), "Production sync did not erase removed sprite wrapper"):
+		return false
+	if not _expect(is_instance_valid(old_wrapper) and old_wrapper.is_queued_for_deletion(), "Production sync did not queue stale wrapper for deletion"):
+		return false
+	await process_frame
+	if not _expect(not is_instance_valid(old_wrapper), "Queued wrapper remained valid after frame"):
+		return false
+	window.add_sprite(0, sprite)
+	if not _expect(player._sync_host_window_canvas(), "HostWindow did not sync after sprite re-add"):
+		return false
+	var fresh_wrapper: Control = player.host_sprite_controls.get(sprite_id, null)
+	return _expect(fresh_wrapper != null and is_instance_valid(fresh_wrapper) and fresh_wrapper != old_wrapper, "Re-added sprite did not receive a fresh wrapper")
 
 
 func _expect(condition: bool, message: String) -> bool:
