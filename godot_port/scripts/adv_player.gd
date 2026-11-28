@@ -1975,8 +1975,20 @@ func _on_message_progress(sprite: CsxHostClass.HostSprite) -> void:
 			_clear_native_message_fade_effect()
 
 
+func _escape_native_message_brackets(text: String) -> String:
+	var parts := PackedStringArray()
+	for character in text:
+		if character == "[":
+			parts.append("[lb]")
+		elif character == "]":
+			parts.append("[rb]")
+		else:
+			parts.append(character)
+	return "".join(parts)
+
+
 func _format_native_message(sprite: CsxHostClass.HostSprite) -> String:
-	var text := sprite.display_text().replace("[", "[lb]").replace("]", "[rb]")
+	var text := _escape_native_message_brackets(sprite.display_text())
 	if not sprite.message_pending or sprite.message_fade_ms <= 0:
 		return text
 	if message_label.custom_effects.is_empty():
@@ -3288,16 +3300,16 @@ func _sync_host_sprite(sprite: CsxHostClass.HostSprite, parent: Control, seen: D
 			native_label.text = display_text
 			native_label.visible_characters = -1
 		native_label.visible = not display_text.is_empty()
-		if (not native_label.has_meta("message_style")
-			or native_label.get_meta("message_style") != sprite.message_style):
+		var native_style_state := {"style": sprite.message_style, "border": sprite.font_bordering}
+		if native_label.get_meta("message_style_state", {}) != native_style_state:
 			_apply_native_text_style(native_label, sprite.message_style, sprite.font_bordering)
-			native_label.set_meta("message_style", sprite.message_style.duplicate(true))
+			native_label.set_meta("message_style_state", {"style": sprite.message_style.duplicate(true), "border": sprite.font_bordering})
 	if not sprite.children.is_empty():
 		_sync_host_sprite_children(sprite.children, wrapper, seen, filter_title_depth)
 
 
 func _format_host_message(sprite: CsxHostClass.HostSprite, label: RichTextLabel) -> String:
-	var content := sprite.display_text().replace("[", "[lb]").replace("]", "[rb]")
+	var content := _escape_native_message_brackets(sprite.display_text())
 	if sprite.message_pending and sprite.message_fade_ms > 0:
 		if label.custom_effects.is_empty():
 			label.install_effect(NativeMessageFadeEffect.new())
