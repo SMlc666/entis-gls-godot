@@ -435,7 +435,8 @@ case "$SAVE_ABS/" in
   "$RUN_ROOT/xdg-data/"*) ;;
   *) fail_with_log "Child 1 save path escaped the isolated XDG data root: $SAVE_ABS" "$CHILD1_LOG" ;;
 esac
-for file in Save003.dat Save003.png system.dat story-save-expected.json; do
+# The GDScript child validates the manifest-referenced thumbnail; its basename is not fixed here.
+for file in Save003.dat system.dat story-save-expected.json; do
   if [[ ! -s "$SAVE_ABS/$file" ]]; then
     fail_with_log "Child 1 artifact missing or empty: $SAVE_ABS/$file" "$CHILD1_LOG"
   fi
@@ -465,7 +466,7 @@ fi
 
 printf 'PASS Story save/restore crossed distinct Godot processes (%s -> %s); child 1 exited before child 2 launched.\n' \
   "$CHILD1_REPORTED_PID" "$CHILD2_REPORTED_PID"
-printf 'PASS Save003.dat, Save003.png, system.dat and restored ScenarioLoop state verified.\n'
+printf 'PASS Save003.dat, manifest-referenced thumbnail, system.dat and restored ScenarioLoop state verified.\n'
 printf 'PASS %s byte-identical original resources staged into a read-only test copy.\n' "$ASSET_COUNT"
 if [[ "$KEEP_ARTIFACTS" == "1" ]]; then
   printf 'Artifacts: %s\n' "$RUN_ROOT"
