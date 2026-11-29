@@ -33,6 +33,8 @@ jobs:
           YOSUGA_CODEC_BUILD_DIR: ${{ runner.temp }}/yzk2godot-codec-build
           YOSUGA_BUILD_JOBS: '2'
         run: ./godot_port/tools/build_codec_extension.sh
+      - name: Verify checkout asset isolation before Godot import
+        run: ./godot_port/tests/asset_free_checkout_guard.sh "$GITHUB_WORKSPACE" "$RUNNER_TEMP"
       - name: Import project and register native codec extension
         run: |
           "$GODOT_BIN" --headless --editor --path godot_port --import
