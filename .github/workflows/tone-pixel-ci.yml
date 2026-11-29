@@ -1,0 +1,32 @@
+name: Tone shader pixel regression
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  rendered-pixels:
+    name: Rendered pixels (Godot 4.7, Xvfb + Mesa llvmpipe)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    env:
+      YOSUGA_GAME_DIR: ''
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v4
+      - name: Install X11, Xvfb and Mesa software OpenGL
+        run: |
+          sudo apt-get update
+          sudo apt-get install --no-install-recommends -y xvfb xauth libgl1-mesa-dri libglx-mesa0 mesa-utils
+      - name: Install pinned official Godot 4.7
+        run: ./godot_port/tools/install_ci_godot.sh
+      - name: Check patch whitespace and shell syntax
+        run: |
+          git diff --check
+          bash -n godot_port/tests/run_tone_pixel_ci.sh
+      - name: Run rendered-pixel smoke in three isolated processes
+        run: ./godot_port/tests/run_tone_pixel_ci.sh

@@ -51,13 +51,13 @@ Use a synthetic 1×1 RGBA texture, one mesh primitive with a uniform vertex tint
 - child `M = (1.0, 0.5, 0.8, 0.5)`
 - child `S = (0.5, 1.0, 0.5, 0.5)`
 
-Before custom tone, Godot contract expectation is `I = T ⊙ V ⊙ P ⊙ M ⊙ S = (0.1, 0.15, 0.02, 0.025)`. Component calculations: red `.8*.5*.5*1*.5=.1`; green `.4*1*.75*.5*1=.15`; blue `.2*.25*1*.8*.5=.02`; alpha `.5*.8*.5*.5*.5*.5=.025`.
+Before custom tone, Godot contract expectation is `I = T ⊙ V ⊙ P ⊙ M ⊙ S = (0.1, 0.15, 0.02, 0.05)`. Component calculations: red `.8*.5*.5*1*.5=.1`; green `.4*1*.75*.5*1=.15`; blue `.2*.25*1*.8*.5=.02`; alpha `.5*.8*.5*.5*.5=.05`.
 
 For a simple deterministic tone operation on the sampled `T`, use `F(x) = (1-r, 1-g, 1-b, a)` (invert RGB; preserve alpha), so `F(T)=(.2,.6,.8,.5)`. Apply this tone to raw sampled `T` inside `fragment()` before final output. Predictions:
 
 - Direct replacement `COLOR = F(T)`: `(.2,.6,.8,.5)`. All `V/P/M/S` factors absent.
-- Intended preservation of tint/modulation without multiplying texture twice: capture vertex-stage `COLOR` in a `varying` and assign `COLOR = F(T) ⊙ captured_canvas_color`. With `captured_canvas_color=V⊙P⊙M⊙S`, expected `(.025,.225,.08,.025)`.
-- Literal effect-shader pattern `COLOR = F(T) * COLOR`, using Godot fragment input `COLOR=I`: `(.02,.09,.016,.0125)`. This retains all canvas factors but also multiplies by `T` again: `.2*.1=.02`, `.6*.15=.09`, `.8*.02=.016`, `.5*.025=.0125`.
+- Intended preservation of tint/modulation without multiplying texture twice: capture vertex-stage `COLOR` in a `varying` and assign `COLOR = F(T) ⊙ captured_canvas_color`. With `captured_canvas_color=V⊙P⊙M⊙S`, expected `(.025,.225,.08,.05)`. The input fragment alpha is `.5*.8*.5*.5*.5=.05`, and the intended output alpha remains `.05`.
+- Literal effect-shader pattern `COLOR = F(T) * COLOR`, using Godot fragment input `COLOR=I`: `(.02,.09,.016,.025)`. This retains all canvas factors but also multiplies by `T` again: `.2*.1=.02`, `.6*.15=.09`, `.8*.02=.016`, `.5*.05=.025` (literal extra-texture multiplication alpha).
 
 These are formula-derived values from the Godot documented contract and stated synthetic operation, **not measured samples**. Blending/compositing may alter framebuffer output; the fixture must isolate the rendered pixel or account for blend state. For shader order, implement `F(T)` then apply captured tint; mask and fade below are additional explicitly defined alpha stages.
 
@@ -72,7 +72,7 @@ These are prospective regressions for deterministic project shader behavior; non
 ### A. Tone + vertex tint + parent/child modulation
 
 - **Setup:** synthetic 1×1 texture `T` and the `V/P/M/S` values above; use the invert-RGB tone transform above. Render once with the current direct assignment, once with a test-only varying-preservation variant, and once with the literal effect multiplication pattern. Nearest filter, unlit CanvasItem, no blending against nontransparent background; read one RGBA pixel from a supported viewport.
-- **Assertions:** expected current direct output `(0.2,.6,.8,.5)`; expected preserving variant `(.025,.225,.08,.025)`; literal `F(T)*COLOR` expected `(.02,.09,.016,.0125)`, within target precision. This distinguishes dropped modulation from retained modulation and extra texture multiplication.
+- **Assertions:** expected current direct output `(0.2,.6,.8,.5)`; expected preserving variant `(.025,.225,.08,.05)`; literal `F(T)*COLOR` expected `(.02,.09,.016,.025)`, within target precision. This distinguishes dropped modulation from retained modulation and extra texture multiplication.
 - **Unresolved:** actual target/render-target color-space conversion and blend configuration must be controlled; choose a linear test target and establish readback precision before interpreting values.
 
 ### B. Tone + Alpha Mask
