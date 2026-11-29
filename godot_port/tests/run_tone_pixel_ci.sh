@@ -3,11 +3,16 @@ set -euo pipefail
 
 script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
 repo_root="$(cd "$script_dir/../.." && pwd -P)"
+scan_root_input="${RUNNER_TEMP:-${TMPDIR:-/tmp}}"
+"$script_dir/asset_free_checkout_guard.sh" "$repo_root" "$scan_root_input"
+export YOSUGA_GAME_DIR=""
+
 godot_bin="${GODOT_BIN:-godot}"
-command -v "$godot_bin" >/dev/null || { echo "Godot executable not found: $godot_bin" >&2; exit 2; }
-command -v xvfb-run >/dev/null || { echo "xvfb-run is required" >&2; exit 2; }
-command -v timeout >/dev/null || { echo "timeout is required" >&2; exit 2; }
-readonly run_root="$(mktemp -d "${RUNNER_TEMP:-${TMPDIR:-/tmp}}/yzk-tone-pixel.XXXXXX")"
+command -v -- "$godot_bin" >/dev/null || { echo "Godot executable not found: $godot_bin" >&2; exit 2; }
+command -v -- xvfb-run >/dev/null || { echo "xvfb-run is required" >&2; exit 2; }
+command -v -- timeout >/dev/null || { echo "timeout is required" >&2; exit 2; }
+run_parent="$(realpath -e -- "$scan_root_input")"
+readonly run_root="$(mktemp -d --tmpdir="$run_parent" yzk-tone-pixel.XXXXXX)"
 cleanup() { rm -rf -- "$run_root"; }
 trap cleanup EXIT
 
@@ -44,3 +49,5 @@ for run in 1 2 3; do
   fi
   echo "PASS pixel process $run (actual device: Mesa llvmpipe)"
 done
+
+"$script_dir/asset_free_checkout_guard.sh" "$repo_root" "$scan_root_input"

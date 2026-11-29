@@ -27,6 +27,10 @@ jobs:
       - name: Check patch whitespace and shell syntax
         run: |
           git diff --check
+          bash -n godot_port/tests/asset_free_checkout_guard.sh
           bash -n godot_port/tests/run_tone_pixel_ci.sh
+          bash -n godot_port/tests/tone_pixel_asset_guard_smoke.sh
+      - name: Verify asset-isolation guard fails closed
+        run: ./godot_port/tests/tone_pixel_asset_guard_smoke.sh
       - name: Run rendered-pixel smoke in three isolated processes
         run: ./godot_port/tests/run_tone_pixel_ci.sh
