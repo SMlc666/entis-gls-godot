@@ -2219,6 +2219,12 @@ float tone_coord(float value) {
 	return (floor(clamp(value, 0.0, 1.0) * 255.0 + 0.5) + 0.5) / 256.0;
 }
 
+varying vec4 canvas_color;
+
+void vertex() {
+	canvas_color = COLOR;
+}
+
 void fragment() {
 	vec2 source_uv = UV;
 	if (sprite_tile_image) source_uv = fract(UV * sprite_repeat_scale + sprite_scroll_uv);
@@ -2265,7 +2271,7 @@ void fragment() {
 		float mask_factor = clamp(floor(mask_value * alpha_mask_range + 0.5) + alpha_base, 0.0, 255.0) / 255.0;
 		c.a *= mask_factor;
 	}
-	COLOR = c;
+	COLOR = c * canvas_color;
 }
 """
 
