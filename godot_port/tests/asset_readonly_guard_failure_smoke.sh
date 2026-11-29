@@ -3,7 +3,10 @@ set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 RUNNER="$SCRIPT_DIR/run_story_save_cross_process_smoke.sh"
+PROJECT_DIR="$(cd "$SCRIPT_DIR/.." && pwd -P)"
+REPO_ROOT="$(git -C "$PROJECT_DIR" rev-parse --show-toplevel)"
 FIXTURE_ROOT="$(mktemp -d "${TMPDIR:-/tmp}/yzk-asset-readonly-guard.XXXXXX")"
+chmod 755 "$FIXTURE_ROOT"
 PRESERVED_ROOTS=()
 
 cleanup() {
@@ -120,6 +123,71 @@ run_symlink_path_case() {
 }
 
 run_failure_case "missing-Godot preflight" "/definitely/missing/godot" "Godot executable not found"
+
+# Model a clean checkout: the isolated project contains no generated .godot cache.
+CLEAN_ROOT="$FIXTURE_ROOT/clean-checkout"
+mkdir -p "$CLEAN_ROOT/project/tests" "$FIXTURE_ROOT/clean-runs"
+cp "$RUNNER" "$CLEAN_ROOT/project/tests/run_story_save_cross_process_smoke.sh"
+git -C "$CLEAN_ROOT" init -q
+set +e
+clean_output="$(GODOT_BIN="/bin/true" Y2K_RUN_PARENT="$FIXTURE_ROOT/clean-runs" \
+  Y2K_KEEP_TEST_ARTIFACTS=1 "$CLEAN_ROOT/project/tests/run_story_save_cross_process_smoke.sh" "$GAME_DIR" 2>&1)"
+clean_status=$?
+set -e
+clean_run_root="$(printf '%s\n' "$clean_output" | sed -n 's/^Test artifacts preserved at: //p' | tail -n 1)"
+[[ -n "$clean_run_root" ]] && PRESERVED_ROOTS+=("$clean_run_root")
+if [[ "$clean_status" -eq 0 || ! -d "$clean_run_root/project/.godot" ]] \
+    || ! grep -Fq 'Story save child exited with status' <<< "$clean_output"; then
+  echo 'FAIL Clean-checkout story staging did not create its writable .godot cache' >&2
+  printf '%s\n' "$clean_output" >&2
+  exit 1
+fi
+printf 'PASS clean-checkout story staging creates absent copied .godot cache before permissions.\n'
+
+# An explicit parent is authoritative: protected, nonexistent, and uncreatable choices fail closed.
+for candidate in "$REPO_ROOT" "$PROJECT_DIR" "$GAME_DIR" "$FIXTURE_ROOT/missing-parent"; do
+  set +e
+  output="$(Y2K_RUN_PARENT="$candidate" Y2K_KEEP_TEST_ARTIFACTS=1 "$RUNNER" "$GAME_DIR" 2>&1)"
+  status=$?
+  set -e
+  if [[ "$status" -eq 0 ]] || ! grep -Eq 'FAIL Y2K_RUN_PARENT|FAIL Could not create run root under Y2K_RUN_PARENT' <<< "$output"; then
+    echo "FAIL Explicit unsafe Y2K_RUN_PARENT was not rejected: $candidate" >&2
+    printf '%s\n' "$output" >&2
+    exit 1
+  fi
+  if grep -q 'Test artifacts preserved at:' <<< "$output"; then
+    echo "FAIL Unsafe Y2K_RUN_PARENT created a run root: $candidate" >&2
+    printf '%s\n' "$output" >&2
+    exit 1
+  fi
+done
+printf 'PASS protected and nonexistent explicit Y2K_RUN_PARENT values rejected before staging.\n'
+
+# Force stat to fail only for the runner metadata query. A successful printf after it
+# must not mask the metadata pipeline failure.
+STAT_BIN="$FIXTURE_ROOT/stat-bin"
+mkdir -p "$STAT_BIN"
+REAL_STAT="$(command -v stat)"
+cat > "$STAT_BIN/stat" <<'EOF'
+#!/usr/bin/env bash
+if [[ "${1:-}" == "-c" ]]; then
+  echo 'synthetic stat failure' >&2
+  exit 73
+fi
+exec "$REAL_STAT" "$@"
+EOF
+chmod 755 "$STAT_BIN/stat"
+set +e
+output="$(PATH="$STAT_BIN:$PATH" REAL_STAT="$REAL_STAT" Y2K_RUN_PARENT="$FIXTURE_ROOT" \
+  Y2K_KEEP_TEST_ARTIFACTS=1 "$RUNNER" "$GAME_DIR" 2>&1)"
+status=$?
+set -e
+if [[ "$status" -eq 0 ]] || ! grep -Fq 'Could not create original game asset metadata baseline' <<< "$output"; then
+  echo 'FAIL Story runner accepted injected stat failure' >&2
+  printf '%s\n' "$output" >&2
+  exit 1
+fi
+printf 'PASS story runner rejects injected stat failure.\n'
 run_failure_case "child-exit" "/bin/false" "Story save child exited with status"
 run_symlink_path_case
 if [[ "$EUID" -eq 0 ]]; then

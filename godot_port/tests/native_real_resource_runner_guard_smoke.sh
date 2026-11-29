@@ -2,6 +2,7 @@
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
+REPO_ROOT="$(git -C "$SCRIPT_DIR/.." rev-parse --show-toplevel)"
 RUNNER="$SCRIPT_DIR/run_native_real_resource_smokes.sh"
 FIXTURE_ROOT="$(mktemp -d "${TMPDIR:-/tmp}/yzk-real-resource-runner-guard.XXXXXX")"
 chmod 755 "$FIXTURE_ROOT"
@@ -100,6 +101,29 @@ remember_runner_root() {
 
 # Bad CLI and symlinked source paths must reject before staging or invoking Godot.
 require_failure "missing argument" "Usage:" "$RUNNER"
+
+# Explicit parent values never fall back to a default external location.
+for candidate in "$REPO_ROOT" "$SCRIPT_DIR/.." "$GAME_DIR" "$FIXTURE_ROOT/missing-parent"; do
+  require_failure "explicit unsafe run parent ($candidate)" "FAIL" \
+    env GODOT_BIN="$FAKE_SUCCESS" Y2K_RUN_PARENT="$candidate" "$RUNNER" "$GAME_DIR"
+done
+
+# Inject stat failure in the protected-asset metadata scan; the loop's printf must not mask it.
+REAL_STAT="$(command -v stat)"
+STAT_BIN="$FIXTURE_ROOT/stat-bin"
+mkdir -p "$STAT_BIN"
+cat > "$STAT_BIN/stat" <<'EOF'
+#!/usr/bin/env bash
+if [[ "${1:-}" == "-c" ]]; then
+  echo 'synthetic stat failure' >&2
+  exit 73
+fi
+exec "$REAL_STAT" "$@"
+EOF
+chmod 755 "$STAT_BIN/stat"
+require_failure "native runner injected stat failure" "Could not create original game asset metadata baseline" \
+  env PATH="$STAT_BIN:$PATH" REAL_STAT="$REAL_STAT" GODOT_BIN="$FAKE_SUCCESS" \
+    Y2K_RUN_PARENT="$RUN_PARENT" "$RUNNER" "$GAME_DIR"
 ln -s "$GAME_DIR" "$FIXTURE_ROOT/game-link"
 require_failure "symlinked source component" "Refusing symlinked game-directory path component" \
   env GODOT_BIN="$FAKE_SUCCESS" Y2K_RUN_PARENT="$RUN_PARENT" "$RUNNER" "$FIXTURE_ROOT/game-link"

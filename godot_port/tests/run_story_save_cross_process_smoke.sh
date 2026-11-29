@@ -45,7 +45,7 @@ if GAME_INPUT_SYMLINK="$(find_symlink_component "$GAME_ARG")"; then
 fi
 GAME_DIR="$(realpath -e -- "$GAME_ARG")"
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-PROJECT_DIR="$(cd "$SCRIPT_DIR/.." && pwd)"
+PROJECT_DIR="$(cd "$SCRIPT_DIR/.." && pwd -P)"
 GODOT_BIN="${GODOT_BIN:-godot}"
 KEEP_ARTIFACTS="${Y2K_KEEP_TEST_ARTIFACTS:-0}"
 
@@ -85,10 +85,19 @@ asset_metadata_value() {
     find . -type f \( -iname '*.noa' -o -iname '*.csx' -o -iname '*.mei' -o -iname '*.eri' -o -iname '*.mio' \) -print0 \
       | LC_ALL=C sort -z \
       | while IFS= read -r -d '' path; do
-          metadata="$(stat -c '%a %u %g %s %y %z %d %i %h' -- "$path")"
+          if ! metadata="$(stat -c '%a %u %g %s %y %z %d %i %h' -- "$path")"; then
+            echo "FAIL Could not stat protected asset: $path" >&2
+            exit 1
+          fi
           printf '%s\t%q\n' "$metadata" "$path"
         done
   )
+}
+
+path_is_within() {
+  local path="${1%/}/"
+  local parent="${2%/}/"
+  [[ "$path" == "$parent"* ]]
 }
 
 ASSETS_BEFORE=""
@@ -99,18 +108,23 @@ cleanup() {
   local status=$?
   local assets_after=""
   local metadata_after=""
+  local evidence_write_failed=0
   trap - EXIT
 
   if [[ -n "$ASSETS_BEFORE" ]]; then
     if assets_after="$(asset_manifest_value "$GAME_DIR" 2>/dev/null)"; then
       if [[ "$RUN_ROOT" && -d "$RUN_ROOT" ]]; then
-        printf '%s\n' "$assets_after" > "$RUN_ROOT/assets-after-exit.sha256"
+        if ! printf '%s\n' "$assets_after" > "$RUN_ROOT/assets-after-exit.sha256"; then
+          echo "FAIL Could not write source asset exit manifest" >&2
+          status=1
+          evidence_write_failed=1
+        fi
       fi
-      if [[ "$assets_after" == "$ASSETS_BEFORE" ]]; then
+      if [[ "$assets_after" == "$ASSETS_BEFORE" && "$evidence_write_failed" -eq 0 ]]; then
         printf 'PASS original game asset content unchanged on exit (%s entries; manifest sha256 %s).\n' \
           "$(wc -l <<< "$ASSETS_BEFORE" | tr -d ' ')" \
           "$(printf '%s\n' "$ASSETS_BEFORE" | sha256sum | cut -d' ' -f1)"
-      else
+      elif [[ "$assets_after" != "$ASSETS_BEFORE" ]]; then
         echo "FAIL Original game asset content manifest changed on exit" >&2
         if [[ "$RUN_ROOT" && -f "$RUN_ROOT/assets-before.sha256" && -f "$RUN_ROOT/assets-after-exit.sha256" ]]; then
           diff -u "$RUN_ROOT/assets-before.sha256" "$RUN_ROOT/assets-after-exit.sha256" >&2 || true
@@ -131,11 +145,15 @@ cleanup() {
   if [[ -n "$METADATA_BEFORE" ]]; then
     if metadata_after="$(asset_metadata_value "$GAME_DIR" 2>/dev/null)"; then
       if [[ "$RUN_ROOT" && -d "$RUN_ROOT" ]]; then
-        printf '%s\n' "$metadata_after" > "$RUN_ROOT/asset-metadata-after-exit.tsv"
+        if ! printf '%s\n' "$metadata_after" > "$RUN_ROOT/asset-metadata-after-exit.tsv"; then
+          echo "FAIL Could not write source asset metadata exit manifest" >&2
+          status=1
+          evidence_write_failed=1
+        fi
       fi
-      if [[ "$metadata_after" == "$METADATA_BEFORE" ]]; then
+      if [[ "$metadata_after" == "$METADATA_BEFORE" && "$evidence_write_failed" -eq 0 ]]; then
         echo "PASS original asset permissions/ownership/identity metadata unchanged on exit."
-      else
+      elif [[ "$metadata_after" != "$METADATA_BEFORE" ]]; then
         echo "FAIL Original game asset metadata changed on exit" >&2
         if [[ "$RUN_ROOT" && -f "$RUN_ROOT/asset-metadata-before.tsv" && -f "$RUN_ROOT/asset-metadata-after-exit.tsv" ]]; then
           diff -u "$RUN_ROOT/asset-metadata-before.tsv" "$RUN_ROOT/asset-metadata-after-exit.tsv" >&2 || true
@@ -188,20 +206,60 @@ if [[ "$ASSET_COUNT" -eq 0 ]]; then
   exit 1
 fi
 
-RUN_PARENT_CANDIDATES=("${Y2K_RUN_PARENT:-}" "/home" "${TMPDIR:-/tmp}" "/tmp" "/var/tmp")
+REPO_ROOT="$(git -C "$PROJECT_DIR" rev-parse --show-toplevel)"
+REPO_ROOT="$(cd "$REPO_ROOT" && pwd -P)"
+if [[ ${Y2K_RUN_PARENT+x} ]]; then
+  RUN_PARENT_CANDIDATES=("$Y2K_RUN_PARENT")
+else
+  RUN_PARENT_CANDIDATES=("/home" "${TMPDIR:-/tmp}" "/tmp" "/var/tmp")
+fi
 for candidate in "${RUN_PARENT_CANDIDATES[@]}"; do
-  [[ -n "$candidate" && -d "$candidate" && -w "$candidate" && -x "$candidate" ]] || continue
-  if RUN_ROOT="$(mktemp -d "$candidate/yzk-story-save-cross-process.XXXXXX" 2>/dev/null)"; then
+  if [[ ! -d "$candidate" || ! -w "$candidate" || ! -x "$candidate" ]]; then
+    if [[ ${Y2K_RUN_PARENT+x} ]]; then
+      echo "FAIL Y2K_RUN_PARENT must be an existing writable/searchable directory: $candidate" >&2
+      exit 2
+    fi
+    continue
+  fi
+  if ! candidate_real="$(realpath -e -- "$candidate")"; then
+    if [[ ${Y2K_RUN_PARENT+x} ]]; then
+      echo "FAIL Could not canonicalize Y2K_RUN_PARENT: $candidate" >&2
+      exit 2
+    fi
+    continue
+  fi
+  if path_is_within "$candidate_real" "$REPO_ROOT" || path_is_within "$candidate_real" "$PROJECT_DIR" \
+      || path_is_within "$candidate_real" "$GAME_DIR"; then
+    if [[ ${Y2K_RUN_PARENT+x} ]]; then
+      echo "FAIL Y2K_RUN_PARENT overlaps a protected repository/project/game tree: $candidate_real" >&2
+      exit 2
+    fi
+    continue
+  fi
+  if RUN_ROOT="$(mktemp -d "$candidate_real/yzk-story-save-cross-process.XXXXXX" 2>/dev/null)"; then
     break
+  fi
+  if [[ ${Y2K_RUN_PARENT+x} ]]; then
+    echo "FAIL Could not create run root under Y2K_RUN_PARENT: $candidate_real" >&2
+    exit 2
   fi
 done
 if [[ -z "$RUN_ROOT" ]]; then
   echo "FAIL Could not create a sandbox run root; source manifests will still be checked on exit" >&2
   exit 2
 fi
-chmod 700 "$RUN_ROOT"
-printf '%s\n' "$ASSETS_BEFORE" > "$RUN_ROOT/assets-before.sha256"
-printf '%s\n' "$METADATA_BEFORE" > "$RUN_ROOT/asset-metadata-before.tsv"
+if ! chmod 700 "$RUN_ROOT"; then
+  echo "FAIL Could not secure run root: $RUN_ROOT" >&2
+  exit 2
+fi
+if ! printf '%s\n' "$ASSETS_BEFORE" > "$RUN_ROOT/assets-before.sha256"; then
+  echo "FAIL Could not write source asset baseline" >&2
+  exit 2
+fi
+if ! printf '%s\n' "$METADATA_BEFORE" > "$RUN_ROOT/asset-metadata-before.tsv"; then
+  echo "FAIL Could not write source asset metadata baseline" >&2
+  exit 2
+fi
 
 if ! command -v "$GODOT_BIN" >/dev/null 2>&1; then
   echo "FAIL Godot executable not found: $GODOT_BIN" >&2
@@ -250,6 +308,7 @@ SCRIPT_COPY="$PROJECT_COPY/tests/native_story_save_cross_process_smoke.gd"
 # from changing source files or their inode metadata.
 cp -a --reflink=auto -- "$GAME_DIR" "$GAME_COPY"
 cp -a --reflink=auto -- "$PROJECT_DIR" "$PROJECT_COPY"
+mkdir -p "$PROJECT_COPY/.godot"
 chmod -R a-w -- "$GAME_COPY" "$PROJECT_COPY"
 if [[ "$EUID" -eq 0 ]]; then
   chown -R "$TEST_UID:$TEST_GID" "$PROJECT_COPY/.godot"
@@ -261,7 +320,10 @@ if [[ "$EUID" -eq 0 ]]; then
   chown -R "$TEST_UID:$TEST_GID" "$RUN_ROOT/home" "$RUN_ROOT/xdg-config" "$RUN_ROOT/xdg-data" "$RUN_ROOT/xdg-cache"
 fi
 
-asset_manifest_value "$GAME_COPY" > "$RUN_ROOT/assets-staged.sha256"
+if ! asset_manifest_value "$GAME_COPY" > "$RUN_ROOT/assets-staged.sha256"; then
+  echo "FAIL Could not write staged asset manifest" >&2
+  exit 2
+fi
 if ! cmp -s "$RUN_ROOT/assets-before.sha256" "$RUN_ROOT/assets-staged.sha256"; then
   echo "FAIL Staged game resources do not match the original asset manifest" >&2
   diff -u "$RUN_ROOT/assets-before.sha256" "$RUN_ROOT/assets-staged.sha256" >&2 || true
@@ -308,6 +370,10 @@ LAST_CHILD_PID=""
 run_child() {
   local stage="$1"
   local log_path="$2"
+  if ! : > "$log_path"; then
+    echo "FAIL Could not create child log: $log_path" >&2
+    return 1
+  fi
   if [[ "$RUN_AS_UNPRIVILEGED" -eq 1 ]]; then
     (
       cd "$PROJECT_COPY"

@@ -100,7 +100,10 @@ asset_metadata_value() {
     find . -type f \( -iname '*.noa' -o -iname '*.csx' -o -iname '*.mei' -o -iname '*.eri' -o -iname '*.mio' \) -print0 \
       | LC_ALL=C sort -z \
       | while IFS= read -r -d '' path; do
-          metadata="$(stat -c '%a %u %g %s %y %z %d %i %h' -- "$path")"
+          if ! metadata="$(stat -c '%a %u %g %s %y %z %d %i %h' -- "$path")"; then
+            echo "FAIL Could not stat protected asset: $path" >&2
+            exit 1
+          fi
           printf '%s\t%q\n' "$metadata" "$path"
         done
   )
@@ -125,18 +128,23 @@ cleanup() {
   local status=$?
   local assets_after=""
   local metadata_after=""
+  local evidence_write_failed=0
   trap - EXIT
 
   if [[ -n "$ASSETS_BEFORE" ]]; then
     if assets_after="$(asset_manifest_value "$GAME_DIR" 2>/dev/null)"; then
       if [[ "$RUN_ROOT" && -d "$RUN_ROOT" ]]; then
-        printf '%s\n' "$assets_after" > "$RUN_ROOT/reports/source-assets.after.sha256"
+        if ! printf '%s\n' "$assets_after" > "$RUN_ROOT/reports/source-assets.after.sha256"; then
+          echo "FAIL Could not write source asset exit manifest" >&2
+          status=1
+          evidence_write_failed=1
+        fi
       fi
-      if [[ "$assets_after" == "$ASSETS_BEFORE" ]]; then
+      if [[ "$assets_after" == "$ASSETS_BEFORE" && "$evidence_write_failed" -eq 0 ]]; then
         printf 'PASS original game asset content unchanged on exit (%s entries; manifest sha256 %s).\n' \
           "$(wc -l <<< "$ASSETS_BEFORE" | tr -d ' ')" \
           "$(printf '%s\n' "$ASSETS_BEFORE" | sha256sum | cut -d' ' -f1)"
-      else
+      elif [[ "$assets_after" != "$ASSETS_BEFORE" ]]; then
         echo "FAIL Original game asset content manifest changed on exit" >&2
         if [[ "$RUN_ROOT" && -f "$RUN_ROOT/reports/source-assets.before.sha256" \
             && -f "$RUN_ROOT/reports/source-assets.after.sha256" ]]; then
@@ -156,11 +164,15 @@ cleanup() {
   if [[ -n "$METADATA_BEFORE" ]]; then
     if metadata_after="$(asset_metadata_value "$GAME_DIR" 2>/dev/null)"; then
       if [[ "$RUN_ROOT" && -d "$RUN_ROOT" ]]; then
-        printf '%s\n' "$metadata_after" > "$RUN_ROOT/reports/source-assets.metadata.after.tsv"
+        if ! printf '%s\n' "$metadata_after" > "$RUN_ROOT/reports/source-assets.metadata.after.tsv"; then
+          echo "FAIL Could not write source asset metadata exit manifest" >&2
+          status=1
+          evidence_write_failed=1
+        fi
       fi
-      if [[ "$metadata_after" == "$METADATA_BEFORE" ]]; then
+      if [[ "$metadata_after" == "$METADATA_BEFORE" && "$evidence_write_failed" -eq 0 ]]; then
         echo "PASS original asset permissions/ownership/identity metadata unchanged on exit."
-      else
+      elif [[ "$metadata_after" != "$METADATA_BEFORE" ]]; then
         echo "FAIL Original game asset metadata changed on exit" >&2
         if [[ "$RUN_ROOT" && -f "$RUN_ROOT/reports/source-assets.metadata.before.tsv" \
             && -f "$RUN_ROOT/reports/source-assets.metadata.after.tsv" ]]; then
@@ -258,7 +270,7 @@ if [[ "$EUID" -eq 0 ]]; then
 fi
 
 RUN_PARENT_CANDIDATES=()
-if [[ -n "${Y2K_RUN_PARENT:-}" ]]; then
+if [[ ${Y2K_RUN_PARENT+x} ]]; then
   RUN_PARENT_CANDIDATES=("$Y2K_RUN_PARENT")
 else
   RUN_PARENT_CANDIDATES=("/home" "${TMPDIR:-/tmp}" "/tmp" "/var/tmp")
@@ -284,10 +296,19 @@ fi
 chmod 700 "$RUN_ROOT"
 mkdir -p "$RUN_ROOT/reports" "$RUN_ROOT/tmp" "$RUN_ROOT/home" "$RUN_ROOT/xdg-config" \
   "$RUN_ROOT/xdg-data" "$RUN_ROOT/xdg-cache" "$RUN_ROOT/xdg-state"
-printf '%s\n' "$ASSETS_BEFORE" > "$RUN_ROOT/reports/source-assets.before.sha256"
-printf '%s\n' "$METADATA_BEFORE" > "$RUN_ROOT/reports/source-assets.metadata.before.tsv"
-printf 'Godot: %s\nProtected source assets: %s\n' "$GODOT_VERSION" "$ASSET_COUNT" \
-  > "$RUN_ROOT/reports/summary.txt"
+if ! printf '%s\n' "$ASSETS_BEFORE" > "$RUN_ROOT/reports/source-assets.before.sha256"; then
+  echo "FAIL Could not write source asset baseline" >&2
+  exit 2
+fi
+if ! printf '%s\n' "$METADATA_BEFORE" > "$RUN_ROOT/reports/source-assets.metadata.before.tsv"; then
+  echo "FAIL Could not write source asset metadata baseline" >&2
+  exit 2
+fi
+if ! printf 'Godot: %s\nProtected source assets: %s\n' "$GODOT_VERSION" "$ASSET_COUNT" \
+    > "$RUN_ROOT/reports/summary.txt"; then
+  echo "FAIL Could not write runner summary baseline" >&2
+  exit 2
+fi
 
 if [[ "$RUN_AS_UNPRIVILEGED" -eq 1 ]]; then
   chgrp "$TEST_GID" "$RUN_ROOT"
@@ -316,7 +337,10 @@ if [[ "$RUN_AS_UNPRIVILEGED" -eq 1 ]]; then
 fi
 chmod -R u+rwX -- "$PROJECT_COPY/.godot"
 
-asset_manifest_value "$GAME_COPY" > "$RUN_ROOT/reports/assets-staged.sha256"
+if ! asset_manifest_value "$GAME_COPY" > "$RUN_ROOT/reports/assets-staged.sha256"; then
+  echo "FAIL Could not write staged asset manifest" >&2
+  exit 2
+fi
 if ! cmp -s "$RUN_ROOT/reports/source-assets.before.sha256" "$RUN_ROOT/reports/assets-staged.sha256"; then
   echo "FAIL Staged game resources do not match the original source manifest" >&2
   diff -u "$RUN_ROOT/reports/source-assets.before.sha256" "$RUN_ROOT/reports/assets-staged.sha256" >&2 || true
@@ -362,6 +386,10 @@ status=0
 for name in "${tests[@]}"; do
   log="$RUN_ROOT/reports/$name.log"
   script="res://tests/${name}_smoke.gd"
+  if ! : > "$log"; then
+    echo "FAIL Could not create smoke log: $log" >&2
+    exit 2
+  fi
   printf 'Running %s\n' "$script"
   if run_as_test_user bash -c 'cd -- "$1" || exit 125; shift; exec "$@"' _ "$PROJECT_COPY" \
       env HOME="$RUN_ROOT/home" TMPDIR="$RUN_ROOT/tmp" \
@@ -379,7 +407,10 @@ for name in "${tests[@]}"; do
       break
     fi
     printf 'PASS %s\n' "$name"
-    printf 'PASS %s\n' "$name" >> "$RUN_ROOT/reports/summary.txt"
+    if ! printf 'PASS %s\n' "$name" >> "$RUN_ROOT/reports/summary.txt"; then
+      echo "FAIL Could not append $name result to runner summary" >&2
+      exit 2
+    fi
   else
     exit_code=$?
     echo "FAIL $name exited $exit_code; log=$log" >&2
@@ -392,7 +423,11 @@ if [[ "$status" -ne 0 ]]; then
   exit "$status"
 fi
 printf 'PASS real-resource native smoke allowlist (%s tests).\n' "${#tests[@]}"
-printf 'PASS real-resource native smoke allowlist (%s tests).\n' "${#tests[@]}" >> "$RUN_ROOT/reports/summary.txt"
+if ! printf 'PASS real-resource native smoke allowlist (%s tests).\n' "${#tests[@]}" \
+    >> "$RUN_ROOT/reports/summary.txt"; then
+  echo "FAIL Could not append allowlist result to runner summary" >&2
+  exit 2
+fi
 if [[ "$KEEP_ARTIFACTS" == "1" ]]; then
   printf 'Test artifacts retained at: %s\n' "$RUN_ROOT"
 fi
