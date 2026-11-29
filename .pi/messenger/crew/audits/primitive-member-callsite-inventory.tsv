@@ -1,33 +1,33 @@
 owner_function	image_offset	method_name	argc	receiver_provenance	receiver_type
-fabs	0x1312	Abs	1	formal-x:real@0x12F3	Real
-log	0x134A	Log	1	formal-x:real@0x132D	Real
-log10	0x1391	Log	2	formal-x:real@0x1365	Real
-pow	0x13D7	Power	2	formal-x:real@0x13AC	Real
-sqrt	0x1415	Sqrt	1	formal-x:real@0x13F6	Real
-sin	0x144F	Sin	1	formal-x:real@0x1432	Real
-cos	0x1487	Cos	1	formal-x:real@0x146A	Real
-tan	0x14BF	Tan	1	formal-x:real@0x14A2	Real
-asin	0x14F9	ASin	1	formal-x:real@0x14DA	Real
-acos	0x1535	ACos	1	formal-x:real@0x1516	Real
-atan	0x1571	ATan	1	formal-x:real@0x1552	Real
-atan2	0x15BD	ATan	2	formal-x:real@0x158E	Real
-Vector2D::Revolve	0x1B6B	Cos	1	declared-local-rad:real@0x1B18	UNKNOWN
-Vector2D::Revolve	0x1B8D	Sin	1	declared-local-rad:real@0x1B18	UNKNOWN
-Vector2D::Revolve	0x1BC3	Sin	1	declared-local-rad:real@0x1B18	UNKNOWN
-Vector2D::Revolve	0x1BE5	Cos	1	declared-local-rad:real@0x1B18	UNKNOWN
+fabs	0x1312	Abs	1	local-ref-index0@0x130B -> enter-local:x:real@0x12F3	Real
+log	0x134A	Log	1	local-ref-index0@0x1343 -> enter-local:x:real@0x132D	Real
+log10	0x1391	Log	2	local-ref-index0@0x137F -> enter-local:x:real@0x1365	Real
+pow	0x13D7	Power	2	local-ref-index0@0x13C9 -> enter-local:x:real@0x13AC	Real
+sqrt	0x1415	Sqrt	1	local-ref-index0@0x140E -> enter-local:x:real@0x13F6	Real
+sin	0x144F	Sin	1	local-ref-index0@0x1448 -> enter-local:x:real@0x1432	Real
+cos	0x1487	Cos	1	local-ref-index0@0x1480 -> enter-local:x:real@0x146A	Real
+tan	0x14BF	Tan	1	local-ref-index0@0x14B8 -> enter-local:x:real@0x14A2	Real
+asin	0x14F9	ASin	1	local-ref-index0@0x14F2 -> enter-local:x:real@0x14DA	Real
+acos	0x1535	ACos	1	local-ref-index0@0x152E -> enter-local:x:real@0x1516	Real
+atan	0x1571	ATan	1	local-ref-index0@0x156A -> enter-local:x:real@0x1552	Real
+atan2	0x15BD	ATan	2	local-ref-index0@0x15AF -> enter-local:x:real@0x158E	Real
+Vector2D::Revolve	0x1B6B	Cos	1	local-ref-index3@0x1B64 -> assigned@0x1B49 from operation@0x1B47	UNKNOWN
+Vector2D::Revolve	0x1B8D	Sin	1	local-ref-index3@0x1B86 -> assigned@0x1B49 from operation@0x1B47	UNKNOWN
+Vector2D::Revolve	0x1BC3	Sin	1	local-ref-index3@0x1BBC -> assigned@0x1B49 from operation@0x1B47	UNKNOWN
+Vector2D::Revolve	0x1BE5	Cos	1	local-ref-index3@0x1BDE -> assigned@0x1B49 from operation@0x1B47	UNKNOWN
 Vector2D::Abs	0x1C68	Sqrt	1	operation@0x1C66	UNKNOWN
 Vector::Abs	0x1F8E	Sqrt	1	operation@0x1F8C	UNKNOWN
-BezierR64::pt	0x23F3	Power	2	formal-t:real@0x22E1	Real
+BezierR64::pt	0x23F3	Power	2	local-ref-index1@0x23E5 -> enter-local:t:real@0x22E1	Real
 BezierR64::pt	0x243A	Power	2	operation@0x2426	UNKNOWN
 Bezier2D::SetCurve	0x2956	Revolve	2	operation@0x294D	UNKNOWN
 Bezier2D::SetCurve	0x29E8	Revolve	2	operation@0x29DF	UNKNOWN
-Bezier2D::pt	0x2B40	Power	2	formal-t:real@0x2A29	Real
+Bezier2D::pt	0x2B40	Power	2	local-ref-index1@0x2B32 -> enter-local:t:real@0x2A29	Real
 Bezier2D::pt	0x2B87	Power	2	operation@0x2B73	UNKNOWN
-Bezier3D::pt	0x3271	Power	2	formal-t:real@0x315E	Real
+Bezier3D::pt	0x3271	Power	2	local-ref-index1@0x3263 -> enter-local:t:real@0x315E	Real
 Bezier3D::pt	0x32B8	Power	2	operation@0x32A4	UNKNOWN
-IsHitSprite	0x3522	GetRectangle	1	formal-spr:reference@0x34C1	UNKNOWN
-StringToNum	0x3DDF	GetLength	1	formal-strNum:reference@0x3D79	UNKNOWN
-StringToNum	0x3E29	Char	2	formal-strNum:reference@0x3D79	UNKNOWN
+IsHitSprite	0x3522	GetRectangle	1	local-ref-index0@0x351B -> enter-local:spr:reference@0x34C1	UNKNOWN
+StringToNum	0x3DDF	GetLength	1	local-ref-index0@0x3DD8 -> enter-local:strNum:reference@0x3D79	UNKNOWN
+StringToNum	0x3E29	Char	2	local-ref-index0@0x3E1B -> CFG-edge-invalidated@0x3DFD	UNKNOWN
 Flag::create	0x41F8	Remove	1	load-mode2@0x41E9	UNKNOWN
 Flag::clear	0x438E	GetLength	1	load-mode2@0x437F	UNKNOWN
 Flag::check	0x44AD	TestBit	2	element-indirect@0x44A5	UNKNOWN
@@ -41,57 +41,57 @@ NovelLogManager::add	0x4F72	GetLength	1	element@0x4F64	UNKNOWN
 NovelLogManager::newPage	0x54D9	Remove	1	element@0x54CB	UNKNOWN
 NovelLogManager::newPage	0x551F	Remove	1	element@0x5511	UNKNOWN
 NovelLogManager::newPage	0x5567	Remove	1	element@0x5557	UNKNOWN
-AddjustString	0x5613	GetLength	1	formal-src:string@0x55C0	String
-AddjustString	0x56AC	Middle	3	formal-src:string@0x55C0	String
-AddjustString	0x5718	Middle	3	formal-src:string@0x55C0	String
+AddjustString	0x5613	GetLength	1	local-ref-index0@0x560C -> enter-local:src:string@0x55C0	String
+AddjustString	0x56AC	Middle	3	local-ref-index0@0x5697 -> CFG-edge-invalidated@0x568A	UNKNOWN
+AddjustString	0x5718	Middle	3	local-ref-index0@0x5703 -> CFG-edge-invalidated@0x56F6	UNKNOWN
 WaitUntilSpriteActive	0x57D1	FlushJoyButtonPushed	1	load-mode4@0x57CA	UNKNOWN
-WaitUntilSpriteActive	0x580B	IsActivation	1	formal-refSprite:reference@0x5743	UNKNOWN
+WaitUntilSpriteActive	0x580B	IsActivation	1	local-ref-index0@0x5804 -> enter-local:refSprite:reference@0x5743	UNKNOWN
 WaitUntilSpriteActive	0x5848	GetJoyButtonPushed	2	load-mode4@0x583A	UNKNOWN
-WaitUntilSpriteActive	0x58C5	FlushActivation	1	formal-refSprite:reference@0x5743	UNKNOWN
-RGB	0x5955	ShiftLeft	2	formal-r:integer@0x5923	Integer
-RGB	0x597F	ShiftLeft	2	formal-g:integer@0x5923	Integer
-RGBA	0x59EC	ShiftLeft	2	formal-a:integer@0x59B1	Integer
-RGBA	0x5A16	ShiftLeft	2	formal-r:integer@0x59B1	Integer
-RGBA	0x5A42	ShiftLeft	2	formal-g:integer@0x59B1	Integer
+WaitUntilSpriteActive	0x58C5	FlushActivation	1	local-ref-index0@0x58BE -> CFG-edge-invalidated@0x58B9	UNKNOWN
+RGB	0x5955	ShiftLeft	2	local-ref-index0@0x5947 -> enter-local:r:integer@0x5923	Integer
+RGB	0x597F	ShiftLeft	2	local-ref-index1@0x5971 -> enter-local:g:integer@0x5923	Integer
+RGBA	0x59EC	ShiftLeft	2	local-ref-index3@0x59DE -> enter-local:a:integer@0x59B1	Integer
+RGBA	0x5A16	ShiftLeft	2	local-ref-index0@0x5A08 -> enter-local:r:integer@0x59B1	Integer
+RGBA	0x5A42	ShiftLeft	2	local-ref-index1@0x5A34 -> enter-local:g:integer@0x59B1	Integer
 MakeRandom	0x5B48	ShiftRight	2	operation@0x5B3D	UNKNOWN
-PlayMovie	0x5BFA	OpenMovie	2	declared-local-movie:MovieSprite@0x5BC1	UNKNOWN
+PlayMovie	0x5BFA	OpenMovie	2	local-ref-index2@0x5BEC -> new-local:movie:MovieSprite@0x5BC1	UNKNOWN
 PlayMovie	0x5C7C	Lock	1	load-mode4@0x5C75	UNKNOWN
 PlayMovie	0x5CA4	AddSprite	3	load-mode4@0x5C8F	UNKNOWN
-PlayMovie	0x5CCF	GetInfo	1	declared-local-movie:MovieSprite@0x5BC1	UNKNOWN
-PlayMovie	0x5CF8	GetParameter	2	declared-local-movie:MovieSprite@0x5BC1	UNKNOWN
-PlayMovie	0x5DE9	SetParameter	2	declared-local-movie:MovieSprite@0x5BC1	UNKNOWN
+PlayMovie	0x5CCF	GetInfo	1	local-ref-index2@0x5CC8 -> CFG-edge-invalidated@0x5C18	UNKNOWN
+PlayMovie	0x5CF8	GetParameter	2	local-ref-index2@0x5CEA -> CFG-edge-invalidated@0x5C18	UNKNOWN
+PlayMovie	0x5DE9	SetParameter	2	local-ref-index2@0x5DDB -> CFG-edge-invalidated@0x5C18	UNKNOWN
 PlayMovie	0x5E13	Unlock	1	load-mode4@0x5E0C	UNKNOWN
 PlayMovie	0x5E38	ShowCursor	2	load-mode4@0x5E2A	UNKNOWN
-PlayMovie	0x5E88	PlayMovie	3	declared-local-movie:MovieSprite@0x5BC1	UNKNOWN
+PlayMovie	0x5E88	PlayMovie	3	local-ref-index2@0x5E73 -> CFG-edge-invalidated@0x5C18	UNKNOWN
 PlayMovie	0x5ED9	FlushJoyButtonPushed	1	load-mode4@0x5ED2	UNKNOWN
-PlayMovie	0x5F13	IsMoviePlaying	1	declared-local-movie:MovieSprite@0x5BC1	UNKNOWN
+PlayMovie	0x5F13	IsMoviePlaying	1	local-ref-index2@0x5F0C -> CFG-edge-invalidated@0x5C18	UNKNOWN
 PlayMovie	0x5F69	GetJoyButtonPushed	2	load-mode4@0x5F5B	UNKNOWN
 PlayMovie	0x5FA5	GetJoyButtonPushed	2	load-mode4@0x5F97	UNKNOWN
 PlayMovie	0x5FFC	GetCommand	4	load-mode4@0x5FE0	UNKNOWN
-PlayMovie	0x6033	StopMovie	1	declared-local-movie:MovieSprite@0x5BC1	UNKNOWN
+PlayMovie	0x6033	StopMovie	1	local-ref-index2@0x602C -> CFG-edge-invalidated@0x6027	UNKNOWN
 PlayMovie	0x6057	Lock	1	load-mode4@0x6050	UNKNOWN
 PlayMovie	0x6078	DetachSprite	2	load-mode4@0x606A	UNKNOWN
 PlayMovie	0x60A2	UpdateRect	1	load-mode4@0x609B	UNKNOWN
 PlayMovie	0x60C8	Unlock	1	load-mode4@0x60C1	UNKNOWN
 PlayMovie	0x60ED	ShowCursor	2	load-mode4@0x60DF	UNKNOWN
-PlayMovie	0x6113	CloseMovie	1	declared-local-movie:MovieSprite@0x5BC1	UNKNOWN
-CreateRGBImage	0x619E	Release	1	formal-spr:reference@0x613C	UNKNOWN
-CreateRGBImage	0x61D3	CreateSprite	4	formal-spr:reference@0x613C	UNKNOWN
-CreateRGBImage	0x6207	SetBackColor	3	formal-spr:reference@0x613C	UNKNOWN
-CreateRGBImage	0x6268	FillRect	3	formal-spr:reference@0x613C	UNKNOWN
-SaveSprite	0x69C3	GetType	1	formal-spr:reference@0x697F	UNKNOWN
-SaveSprite	0x6A2F	Open	3	declared-local-file:File@0x69FF	UNKNOWN
-SaveSprite	0x6A50	SaveThumbnailImage	2	declared-local-file:File@0x69FF	UNKNOWN
-SaveSprite	0x6A86	Close	1	declared-local-file:File@0x69FF	UNKNOWN
+PlayMovie	0x6113	CloseMovie	1	local-ref-index2@0x610C -> CFG-edge-invalidated@0x6027	UNKNOWN
+CreateRGBImage	0x619E	Release	1	local-ref-index0@0x6197 -> enter-local:spr:reference@0x613C	UNKNOWN
+CreateRGBImage	0x61D3	CreateSprite	4	local-ref-index0@0x61B7 -> enter-local:spr:reference@0x613C	UNKNOWN
+CreateRGBImage	0x6207	SetBackColor	3	local-ref-index0@0x61F6 -> enter-local:spr:reference@0x613C	UNKNOWN
+CreateRGBImage	0x6268	FillRect	3	local-ref-index0@0x622A -> enter-local:spr:reference@0x613C	UNKNOWN
+SaveSprite	0x69C3	GetType	1	local-ref-index0@0x69BC -> enter-local:spr:reference@0x697F	UNKNOWN
+SaveSprite	0x6A2F	Open	3	local-ref-index2@0x6A1A -> new-local:file:File@0x69FF	UNKNOWN
+SaveSprite	0x6A50	SaveThumbnailImage	2	local-ref-index2@0x6A42 -> new-local:file:File@0x69FF	UNKNOWN
+SaveSprite	0x6A86	Close	1	local-ref-index2@0x6A7F -> new-local:file:File@0x69FF	UNKNOWN
 Initialize	0x738B	LoadResource	2	load-mode4@0x736B	UNKNOWN
 Initialize	0x744E	CreateDisplay	3	load-mode4@0x743D	UNKNOWN
 Initialize	0x7497	CreateDisplay	5	load-mode4@0x7478	UNKNOWN
 Initialize	0x7536	SetOptionalFuncFlag	2	load-mode4@0x7528	UNKNOWN
 Initialize	0x7644	ShowCursor	2	load-mode4@0x7636	UNKNOWN
-Initialize	0x76F3	SetTotalVolume	3	declared-local-rs:Resource@0x76BF	UNKNOWN
-Initialize	0x772F	SetTotalVolume	3	declared-local-rs:Resource@0x76BF	UNKNOWN
-Initialize	0x776B	SetTotalVolume	3	declared-local-rs:Resource@0x76BF	UNKNOWN
-Initialize	0x77A7	SetTotalVolume	3	declared-local-rs:Resource@0x76BF	UNKNOWN
+Initialize	0x76F3	SetTotalVolume	3	local-ref-index3@0x76DE -> new-local:rs:Resource@0x76BF	UNKNOWN
+Initialize	0x772F	SetTotalVolume	3	local-ref-index3@0x771A -> new-local:rs:Resource@0x76BF	UNKNOWN
+Initialize	0x776B	SetTotalVolume	3	local-ref-index3@0x7756 -> new-local:rs:Resource@0x76BF	UNKNOWN
+Initialize	0x77A7	SetTotalVolume	3	local-ref-index3@0x7792 -> new-local:rs:Resource@0x76BF	UNKNOWN
 InitScenarioData	0x797F	create	2	element@0x796A	UNKNOWN
 InitScenarioData	0x79BE	create	2	element@0x799D	UNKNOWN
 InitScenarioData	0x79F7	create	2	element@0x79DC	UNKNOWN
@@ -105,9 +105,9 @@ InitSystemData	0x7E56	create	2	element@0x7E2F	UNKNOWN
 InitSystemData	0x7E99	create	2	element@0x7E74	UNKNOWN
 InitSystemData	0x7F5F	init	1	element-indirect@0x7F5E	UNKNOWN
 LoadConfigData	0x8077	IsExisting	2	load-immediate@0x804D	UNKNOWN
-Postprocessing	0x8770	Open	3	declared-local-file:File@0x872E	UNKNOWN
-Postprocessing	0x8791	DumpObject	2	declared-local-file:File@0x872E	UNKNOWN
-Postprocessing	0x87B7	Close	1	declared-local-file:File@0x872E	UNKNOWN
+Postprocessing	0x8770	Open	3	local-ref-index0@0x8749 -> new-local:file:File@0x872E	UNKNOWN
+Postprocessing	0x8791	DumpObject	2	local-ref-index0@0x8783 -> new-local:file:File@0x872E	UNKNOWN
+Postprocessing	0x87B7	Close	1	local-ref-index0@0x87B0 -> new-local:file:File@0x872E	UNKNOWN
 ChangeDisplay	0x88A3	ChangeDisplaySize	3	load-mode4@0x888E	UNKNOWN
 ChangeDisplay	0x88DE	ChangeCooperationLevel	2	load-mode4@0x88D0	UNKNOWN
 ChangeDisplay	0x8928	ChangeCooperationLevel	2	load-mode4@0x891A	UNKNOWN
@@ -121,8 +121,8 @@ SetupAdvScreen	0x8ECD	create	1	load-mode3@0x8EC6	UNKNOWN
 DestroyAdvScreen	0x8F61	destroy	1	load-mode3@0x8F5A	UNKNOWN
 ScenarioLoop	0x9029	setToneFilter	2	load-mode3@0x900F	UNKNOWN
 ScenarioLoop	0x9066	setCg	2	load-mode3@0x904E	UNKNOWN
-ScenarioLoop	0x91CB	Replace	3	declared-local-tempCall:string@0x9158	UNKNOWN
-ScenarioLoop	0x91ED	Call	1	declared-local-tempCall:string@0x9158	UNKNOWN
+ScenarioLoop	0x91CB	Replace	3	local-ref-index1@0x91B2 -> assigned@0x91A8 from operation@0x91A6	UNKNOWN
+ScenarioLoop	0x91ED	Call	1	local-ref-index1@0x91E6 -> assigned@0x91E3 from call-result@0x91CB	UNKNOWN
 ScenarioLoop	0x9234	setToneFilter	2	load-mode3@0x921A	UNKNOWN
 ScenarioLoop	0x9260	hideMessage	1	load-mode3@0x9259	UNKNOWN
 ScenarioLoop	0x9299	setCg	2	load-mode3@0x9281	UNKNOWN
@@ -152,18 +152,18 @@ ChkRecollectFlag	0xA55D	check	2	element@0xA536	UNKNOWN
 CheckCgFlag	0xA5F5	check	2	element@0xA5DC	UNKNOWN
 SetCgFlag	0xA689	set	2	element@0xA670	UNKNOWN
 ResetCgFlag	0xA713	reset	2	element@0xA6FA	UNKNOWN
-CheckBu	0xA798	Find	2	formal-src:reference@0xA731	UNKNOWN
-SaveObject	0xAAC0	Open	3	declared-local-file:File@0xAA90	UNKNOWN
-SaveObject	0xAAEF	SaveObject	2	declared-local-file:File@0xAA90	UNKNOWN
-LoadObject	0xAB7C	Open	2	declared-local-file:File@0xAB53	UNKNOWN
-LoadObject	0xABAB	LoadObject	2	declared-local-file:File@0xAB53	UNKNOWN
-DumpContext	0xAC30	Open	3	declared-local-file:File@0xAC00	UNKNOWN
-DumpContext	0xAC58	DumpContext	1	declared-local-file:File@0xAC00	UNKNOWN
-OutputLogText	0xACF0	Open	3	declared-local-file:File@0xACC0	UNKNOWN
-OutputLogText	0xAD1D	Open	3	declared-local-file:File@0xACC0	UNKNOWN
-OutputLogText	0xAD53	Seek	3	declared-local-file:File@0xACC0	UNKNOWN
-OutputLogText	0xAD74	WriteText	2	declared-local-file:File@0xACC0	UNKNOWN
-OutputLogText	0xAD98	Close	1	declared-local-file:File@0xACC0	UNKNOWN
+CheckBu	0xA798	Find	2	local-ref-index0@0xA78A -> enter-local:src:reference@0xA731	UNKNOWN
+SaveObject	0xAAC0	Open	3	local-ref-index2@0xAAAB -> new-local:file:File@0xAA90	UNKNOWN
+SaveObject	0xAAEF	SaveObject	2	local-ref-index2@0xAAE1 -> CFG-edge-invalidated@0xAAD2	UNKNOWN
+LoadObject	0xAB7C	Open	2	local-ref-index2@0xAB6E -> new-local:file:File@0xAB53	UNKNOWN
+LoadObject	0xABAB	LoadObject	2	local-ref-index2@0xAB9D -> CFG-edge-invalidated@0xAB8E	UNKNOWN
+DumpContext	0xAC30	Open	3	local-ref-index1@0xAC1B -> new-local:file:File@0xAC00	UNKNOWN
+DumpContext	0xAC58	DumpContext	1	local-ref-index1@0xAC51 -> CFG-edge-invalidated@0xAC42	UNKNOWN
+OutputLogText	0xACF0	Open	3	local-ref-index2@0xACDB -> new-local:file:File@0xACC0	UNKNOWN
+OutputLogText	0xAD1D	Open	3	local-ref-index2@0xAD08 -> CFG-edge-invalidated@0xAD02	UNKNOWN
+OutputLogText	0xAD53	Seek	3	local-ref-index2@0xAD3E -> CFG-edge-invalidated@0xAD2F	UNKNOWN
+OutputLogText	0xAD74	WriteText	2	local-ref-index2@0xAD66 -> CFG-edge-invalidated@0xAD2F	UNKNOWN
+OutputLogText	0xAD98	Close	1	local-ref-index2@0xAD91 -> CFG-edge-invalidated@0xAD2F	UNKNOWN
 ShowCursor	0xADF0	ShowCursor	2	load-mode4@0xADE2	UNKNOWN
 HitWait	0xAEF0	GetJoyButtonPushed	2	load-mode4@0xAEE2	UNKNOWN
 HitWait	0xAF35	GetJoyButtonPushed	2	load-mode4@0xAF27	UNKNOWN
@@ -177,7 +177,7 @@ BustupManager::clear	0xCC39	clear	1	element-indirect@0xCC38	UNKNOWN
 BustupManager::clear	0xCCC6	clear	1	element-indirect@0xCCC5	UNKNOWN
 BustupManager::leave	0xCE73	set	5	element@0xCE20	UNKNOWN
 BustupManager::down	0xD2EF	set	5	element@0xD29E	UNKNOWN
-BustupManager::adjustPosition	0xDEA2	Swap	3	declared-local-id_rel:array@0xDBA6	UNKNOWN
+BustupManager::adjustPosition	0xDEA2	Swap	3	local-ref-index1@0xDE8D -> CFG-edge-invalidated@0xDE87	UNKNOWN
 BustupManager::adjustSprPosition	0xE2ED	GetInfo	1	element-indirect@0xE2EC	UNKNOWN
 BustupManager::adjustSprPosition	0xE469	MovePosition	3	element-indirect@0xE3EA	UNKNOWN
 AdvScreen::create	0xEC69	CreateSprite	4	load-mode2@0xEC29	UNKNOWN
@@ -240,12 +240,12 @@ AdvScreen::update	0x114E9	vertUnit	1	load-mode2@0x114D0	UNKNOWN
 AdvScreen::update	0x11543	SetParameter	2	load-mode2@0x11521	UNKNOWN
 AdvScreen::update	0x11627	MovePosition	3	load-mode2@0x115C0	UNKNOWN
 AdvScreen::update	0x11810	GetParameter	2	element-indirect@0x11808	UNKNOWN
-AdvScreen::update	0x11948	SetLinear	5	declared-local-info:reference@0x11718	UNKNOWN
-AdvScreen::update	0x11A73	SetAcceleration	3	declared-local-info:reference@0x11718	UNKNOWN
+AdvScreen::update	0x11948	SetLinear	5	local-ref-index7@0x11852 -> new-local:bz:Bezier2D@0x11833	UNKNOWN
+AdvScreen::update	0x11A73	SetAcceleration	3	local-ref-index7@0x11A36 -> new-local:bz:Bezier2D@0x11833	UNKNOWN
 AdvScreen::update	0x11AD0	SetBezierCurve	2	element-indirect@0x11AC8	UNKNOWN
 AdvScreen::update	0x11BB5	GetParameter	2	element-indirect@0x11BAD	UNKNOWN
-AdvScreen::update	0x11D24	SetLinear	5	declared-local-info:reference@0x11718	UNKNOWN
-AdvScreen::update	0x11E88	SetAcceleration	3	declared-local-info:reference@0x11718	UNKNOWN
+AdvScreen::update	0x11D24	SetLinear	5	local-ref-index7@0x11BF7 -> new-local:bz:Bezier2D@0x11BD8	UNKNOWN
+AdvScreen::update	0x11E88	SetAcceleration	3	local-ref-index7@0x11E49 -> new-local:bz:Bezier2D@0x11BD8	UNKNOWN
 AdvScreen::update	0x11EE5	SetBezierCurve	2	element-indirect@0x11EDD	UNKNOWN
 AdvScreen::update	0x11F71	DetachSprite	2	load-mode2@0x11F29	UNKNOWN
 AdvScreen::update	0x12039	DetachSprite	2	load-mode2@0x11FE7	UNKNOWN
@@ -266,8 +266,8 @@ AdvScreen::update	0x12AA0	AddSprite	3	load-mode4@0x12A63	UNKNOWN
 AdvScreen::update	0x12B04	IsActivation	1	load-mode2@0x12AF3	UNKNOWN
 AdvScreen::update	0x12B46	FlushActivation	1	load-mode2@0x12B35	UNKNOWN
 AdvScreen::update	0x12BBB	GetParameter	2	load-mode2@0x12BA3	UNKNOWN
-AdvScreen::update	0x12CA4	SetLinear	5	declared-local-info:reference@0x11718	UNKNOWN
-AdvScreen::update	0x12CF8	SetAcceleration	3	declared-local-info:reference@0x11718	UNKNOWN
+AdvScreen::update	0x12CA4	SetLinear	5	local-ref-index7@0x12BFD -> new-local:bz:Bezier2D@0x12BDE	UNKNOWN
+AdvScreen::update	0x12CF8	SetAcceleration	3	local-ref-index7@0x12CC1 -> new-local:bz:Bezier2D@0x12BDE	UNKNOWN
 AdvScreen::update	0x12D39	SetBezierCurve	2	load-mode2@0x12D21	UNKNOWN
 AdvScreen::update	0x12D68	Unlock	1	load-mode4@0x12D61	UNKNOWN
 AdvScreen::update	0x12DB5	SetBlendingEnvelope	2	element-indirect@0x12DAD	UNKNOWN
@@ -424,8 +424,8 @@ AdvScreen::setupSelectItem	0x18FC3	SetSpriteText	3	element-indirect@0x18F8A	UNKN
 AdvScreen::setupSelectItem	0x19010	SetTransparency	2	element-indirect@0x19008	UNKNOWN
 AdvScreen::setupSelectItem	0x19061	SetVisible	2	element-indirect@0x19059	UNKNOWN
 AdvScreen::setupSelectItem	0x190AF	AddSprite	3	load-mode4@0x19080	UNKNOWN
-AdvScreen::showSelectItem	0x1918B	SetLinear	5	declared-local-bzMag:Bezier2D@0x19133	UNKNOWN
-AdvScreen::showSelectItem	0x191C5	SetAcceleration	3	declared-local-bzMag:Bezier2D@0x19133	UNKNOWN
+AdvScreen::showSelectItem	0x1918B	SetLinear	5	local-ref-index1@0x19158 -> new-local:bzMag:Bezier2D@0x19133	UNKNOWN
+AdvScreen::showSelectItem	0x191C5	SetAcceleration	3	local-ref-index1@0x191A8 -> new-local:bzMag:Bezier2D@0x19133	UNKNOWN
 AdvScreen::showSelectItem	0x191F5	Lock	1	load-mode4@0x191EE	UNKNOWN
 AdvScreen::showSelectItem	0x19270	GetLength	1	load-mode2@0x19255	UNKNOWN
 AdvScreen::showSelectItem	0x192BC	SetBlendingEnvelope	2	element-indirect@0x192B4	UNKNOWN
@@ -453,129 +453,129 @@ AdvScreen::callESCMenu	0x19A26	destroy	1	load-mode2@0x19A0D	UNKNOWN
 AdvScreen::callHistory	0x19ACF	num	1	element@0x19ABB	UNKNOWN
 AdvScreen::callHistory	0x19B2A	transparencySelect	2	load-mode2@0x19B20	UNKNOWN
 AdvScreen::callHistory	0x19B75	hideBlink	1	load-mode2@0x19B5E	UNKNOWN
-AdvScreen::callHistory	0x19BC4	create	1	declared-local-win:HistoryWindow@0x19B92	UNKNOWN
-AdvScreen::callHistory	0x19BE2	show	1	declared-local-win:HistoryWindow@0x19B92	UNKNOWN
-AdvScreen::callHistory	0x19C1D	run	1	declared-local-win:HistoryWindow@0x19B92	UNKNOWN
+AdvScreen::callHistory	0x19BC4	create	1	local-ref-index1@0x19BBD -> new-local:win:HistoryWindow@0x19B92	UNKNOWN
+AdvScreen::callHistory	0x19BE2	show	1	local-ref-index1@0x19BDB -> new-local:win:HistoryWindow@0x19B92	UNKNOWN
+AdvScreen::callHistory	0x19C1D	run	1	local-ref-index1@0x19C16 -> new-local:win:HistoryWindow@0x19B92	UNKNOWN
 AdvScreen::callHistory	0x19C61	transparencySelect	2	load-mode2@0x19C57	UNKNOWN
 AdvScreen::callHistory	0x19CAC	showBlink	1	load-mode2@0x19C95	UNKNOWN
-AdvScreen::callHistory	0x19CF8	hide	2	declared-local-win:HistoryWindow@0x19B92	UNKNOWN
-AdvScreen::callHistory	0x19D12	destroy	1	declared-local-win:HistoryWindow@0x19B92	UNKNOWN
-AdvScreen::callLoadSave	0x19DD9	GetLength	1	formal-arrayShowSpr:reference@0x19D34	UNKNOWN
+AdvScreen::callHistory	0x19CF8	hide	2	local-ref-index1@0x19CEA -> CFG-edge-invalidated@0x19C90	UNKNOWN
+AdvScreen::callHistory	0x19D12	destroy	1	local-ref-index1@0x19D0B -> CFG-edge-invalidated@0x19C90	UNKNOWN
+AdvScreen::callLoadSave	0x19DD9	GetLength	1	local-ref-index3@0x19DD2 -> enter-local:arrayShowSpr:reference@0x19D34	UNKNOWN
 AdvScreen::callLoadSave	0x19EC4	GetLength	1	load-mode2@0x19EA9	UNKNOWN
 AdvScreen::callLoadSave	0x19F76	enable	2	load-mode2@0x19F58	UNKNOWN
-AdvScreen::callLoadSave	0x19FC8	create	2	declared-local-i:integer@0x19E90	UNKNOWN
-AdvScreen::callLoadSave	0x19FE6	show	1	declared-local-i:integer@0x19E90	UNKNOWN
+AdvScreen::callLoadSave	0x19FC8	create	2	local-ref-index5@0x19FBA -> new-local:win:LoadSaveWindow@0x19F8D	UNKNOWN
+AdvScreen::callLoadSave	0x19FE6	show	1	local-ref-index5@0x19FDF -> new-local:win:LoadSaveWindow@0x19F8D	UNKNOWN
 AdvScreen::callLoadSave	0x1A010	hide	1	load-mode2@0x19FF9	UNKNOWN
-AdvScreen::callLoadSave	0x1A0A4	run	3	declared-local-i:integer@0x19E90	UNKNOWN
+AdvScreen::callLoadSave	0x1A0A4	run	3	local-ref-index5@0x1A08F -> CFG-edge-invalidated@0x1A046	UNKNOWN
 AdvScreen::callLoadSave	0x1A12C	show	1	load-mode2@0x1A115	UNKNOWN
-AdvScreen::callLoadSave	0x1A14D	hide	2	declared-local-i:integer@0x19E90	UNKNOWN
-AdvScreen::callLoadSave	0x1A167	destroy	1	declared-local-i:integer@0x19E90	UNKNOWN
+AdvScreen::callLoadSave	0x1A14D	hide	2	local-ref-index5@0x1A13F -> CFG-edge-invalidated@0x1A0D9	UNKNOWN
+AdvScreen::callLoadSave	0x1A167	destroy	1	local-ref-index5@0x1A160 -> CFG-edge-invalidated@0x1A0D9	UNKNOWN
 AdvScreen::callLoadSave	0x1A19E	enable	2	load-mode2@0x1A180	UNKNOWN
 AdvScreen::callConfig	0x1A225	enable	2	load-mode2@0x1A207	UNKNOWN
-AdvScreen::callConfig	0x1A26C	create	1	declared-local-win:ConfigWindow@0x1A23C	UNKNOWN
-AdvScreen::callConfig	0x1A28A	show	1	declared-local-win:ConfigWindow@0x1A23C	UNKNOWN
-AdvScreen::callConfig	0x1A310	run	1	declared-local-win:ConfigWindow@0x1A23C	UNKNOWN
-AdvScreen::callConfig	0x1A38F	hide	2	declared-local-win:ConfigWindow@0x1A23C	UNKNOWN
-AdvScreen::callConfig	0x1A3A9	destroy	1	declared-local-win:ConfigWindow@0x1A23C	UNKNOWN
+AdvScreen::callConfig	0x1A26C	create	1	local-ref-index1@0x1A265 -> new-local:win:ConfigWindow@0x1A23C	UNKNOWN
+AdvScreen::callConfig	0x1A28A	show	1	local-ref-index1@0x1A283 -> new-local:win:ConfigWindow@0x1A23C	UNKNOWN
+AdvScreen::callConfig	0x1A310	run	1	local-ref-index1@0x1A309 -> CFG-edge-invalidated@0x1A2C0	UNKNOWN
+AdvScreen::callConfig	0x1A38F	hide	2	local-ref-index1@0x1A381 -> CFG-edge-invalidated@0x1A345	UNKNOWN
+AdvScreen::callConfig	0x1A3A9	destroy	1	local-ref-index1@0x1A3A2 -> CFG-edge-invalidated@0x1A345	UNKNOWN
 AdvScreen::callConfig	0x1A3E0	enable	2	load-mode2@0x1A3C2	UNKNOWN
-AdvScreen::loadCg	0x1A480	LoadImage	2	formal-spr:reference@0x1A409	UNKNOWN
-AdvScreen::loadCg	0x1A53D	Left	2	formal-filename:string@0x1A409	String
+AdvScreen::loadCg	0x1A480	LoadImage	2	local-ref-index1@0x1A461 -> enter-local:spr:reference@0x1A409	UNKNOWN
+AdvScreen::loadCg	0x1A53D	Left	2	local-ref-index2@0x1A52F -> CFG-edge-invalidated@0x1A4BB	UNKNOWN
 AdvScreen::loadCg	0x1A560	IsExisting	2	load-immediate@0x1A520	UNKNOWN
-AdvScreen::loadCg	0x1A599	Left	2	formal-filename:string@0x1A409	String
-AdvScreen::loadCg	0x1A5BC	LoadImage	2	declared-local-sprTemp:Sprite@0x1A4FB	UNKNOWN
-AdvScreen::loadCg	0x1A5FB	Left	2	formal-filename:string@0x1A409	String
+AdvScreen::loadCg	0x1A599	Left	2	local-ref-index2@0x1A58B -> CFG-edge-invalidated@0x1A57E	UNKNOWN
+AdvScreen::loadCg	0x1A5BC	LoadImage	2	local-ref-index4@0x1A584 -> CFG-edge-invalidated@0x1A57E	UNKNOWN
+AdvScreen::loadCg	0x1A5FB	Left	2	local-ref-index2@0x1A5ED -> CFG-edge-invalidated@0x1A5D9	UNKNOWN
 AdvScreen::loadCg	0x1A61E	IsExisting	2	load-immediate@0x1A5DE	UNKNOWN
-AdvScreen::loadCg	0x1A657	Left	2	formal-filename:string@0x1A409	String
-AdvScreen::loadCg	0x1A67A	LoadImage	2	declared-local-sprTemp:Sprite@0x1A4FB	UNKNOWN
-AdvScreen::loadCg	0x1A6AA	Char	2	formal-filename:string@0x1A409	String
-AdvScreen::loadCg	0x1A6EF	LoadImage	2	declared-local-sprTemp:Sprite@0x1A4FB	UNKNOWN
-AdvScreen::loadCg	0x1A735	LoadImage	2	declared-local-sprTemp:Sprite@0x1A4FB	UNKNOWN
-AdvScreen::loadCg	0x1A760	GetParameter	2	declared-local-sprTemp:Sprite@0x1A4FB	UNKNOWN
-AdvScreen::loadCg	0x1A7AF	CreateSprite	4	formal-spr:reference@0x1A409	UNKNOWN
-AdvScreen::loadCg	0x1A82B	DrawImage	3	formal-spr:reference@0x1A409	UNKNOWN
-AdvScreen::loadCg	0x1A85D	SetBackColor	3	formal-spr:reference@0x1A409	UNKNOWN
-AdvScreen::loadCg	0x1AAAB	DrawText	3	formal-spr:reference@0x1A409	UNKNOWN
-AdvScreen::loadCg	0x1AB36	SetBackColor	3	formal-spr:reference@0x1A409	UNKNOWN
-AdvScreen::loadBustup	0x1AC4B	LoadImage	2	formal-spr:reference@0x1AB62	UNKNOWN
+AdvScreen::loadCg	0x1A657	Left	2	local-ref-index2@0x1A649 -> CFG-edge-invalidated@0x1A63C	UNKNOWN
+AdvScreen::loadCg	0x1A67A	LoadImage	2	local-ref-index4@0x1A642 -> CFG-edge-invalidated@0x1A63C	UNKNOWN
+AdvScreen::loadCg	0x1A6AA	Char	2	local-ref-index2@0x1A69C -> CFG-edge-invalidated@0x1A697	UNKNOWN
+AdvScreen::loadCg	0x1A6EF	LoadImage	2	local-ref-index4@0x1A6CB -> CFG-edge-invalidated@0x1A6C5	UNKNOWN
+AdvScreen::loadCg	0x1A735	LoadImage	2	local-ref-index4@0x1A711 -> CFG-edge-invalidated@0x1A70C	UNKNOWN
+AdvScreen::loadCg	0x1A760	GetParameter	2	local-ref-index4@0x1A752 -> CFG-edge-invalidated@0x1A70C	UNKNOWN
+AdvScreen::loadCg	0x1A7AF	CreateSprite	4	local-ref-index1@0x1A783 -> CFG-edge-invalidated@0x1A70C	UNKNOWN
+AdvScreen::loadCg	0x1A82B	DrawImage	3	local-ref-index1@0x1A816 -> CFG-edge-invalidated@0x1A70C	UNKNOWN
+AdvScreen::loadCg	0x1A85D	SetBackColor	3	local-ref-index1@0x1A848 -> CFG-edge-invalidated@0x1A70C	UNKNOWN
+AdvScreen::loadCg	0x1AAAB	DrawText	3	local-ref-index1@0x1AA85 -> CFG-edge-invalidated@0x1A70C	UNKNOWN
+AdvScreen::loadCg	0x1AB36	SetBackColor	3	local-ref-index1@0x1AB21 -> CFG-edge-invalidated@0x1A70C	UNKNOWN
+AdvScreen::loadBustup	0x1AC4B	LoadImage	2	local-ref-index1@0x1AC16 -> enter-local:spr:reference@0x1AB62	UNKNOWN
 AdvScreen::loadBustup	0x1ACE2	Find	2	element@0x1ACC1	UNKNOWN
-AdvScreen::loadBustup	0x1AD29	LoadImage	2	declared-local-sprTemp:Sprite@0x1AC95	UNKNOWN
+AdvScreen::loadBustup	0x1AD29	LoadImage	2	local-ref-index5@0x1AD03 -> CFG-edge-invalidated@0x1ACFD	UNKNOWN
 AdvScreen::loadBustup	0x1AD73	Find	2	element@0x1AD52	UNKNOWN
-AdvScreen::loadBustup	0x1ADBA	LoadImage	2	declared-local-sprTemp:Sprite@0x1AC95	UNKNOWN
+AdvScreen::loadBustup	0x1ADBA	LoadImage	2	local-ref-index5@0x1AD94 -> CFG-edge-invalidated@0x1AD8E	UNKNOWN
 AdvScreen::loadBustup	0x1AE04	Find	2	element@0x1ADE3	UNKNOWN
-AdvScreen::loadBustup	0x1AE4B	LoadImage	2	declared-local-sprTemp:Sprite@0x1AC95	UNKNOWN
+AdvScreen::loadBustup	0x1AE4B	LoadImage	2	local-ref-index5@0x1AE25 -> CFG-edge-invalidated@0x1AE1F	UNKNOWN
 AdvScreen::loadBustup	0x1AE95	Find	2	element@0x1AE74	UNKNOWN
-AdvScreen::loadBustup	0x1AEDC	LoadImage	2	declared-local-sprTemp:Sprite@0x1AC95	UNKNOWN
+AdvScreen::loadBustup	0x1AEDC	LoadImage	2	local-ref-index5@0x1AEB6 -> CFG-edge-invalidated@0x1AEB0	UNKNOWN
 AdvScreen::loadBustup	0x1AF26	Find	2	element@0x1AF05	UNKNOWN
-AdvScreen::loadBustup	0x1AF6D	LoadImage	2	declared-local-sprTemp:Sprite@0x1AC95	UNKNOWN
+AdvScreen::loadBustup	0x1AF6D	LoadImage	2	local-ref-index5@0x1AF47 -> CFG-edge-invalidated@0x1AF41	UNKNOWN
 AdvScreen::loadBustup	0x1AFB7	Find	2	element@0x1AF96	UNKNOWN
-AdvScreen::loadBustup	0x1AFFE	LoadImage	2	declared-local-sprTemp:Sprite@0x1AC95	UNKNOWN
+AdvScreen::loadBustup	0x1AFFE	LoadImage	2	local-ref-index5@0x1AFD8 -> CFG-edge-invalidated@0x1AFD2	UNKNOWN
 AdvScreen::loadBustup	0x1B048	Find	2	element@0x1B027	UNKNOWN
-AdvScreen::loadBustup	0x1B08F	LoadImage	2	declared-local-sprTemp:Sprite@0x1AC95	UNKNOWN
+AdvScreen::loadBustup	0x1B08F	LoadImage	2	local-ref-index5@0x1B069 -> CFG-edge-invalidated@0x1B063	UNKNOWN
 AdvScreen::loadBustup	0x1B0D9	Find	2	element@0x1B0B8	UNKNOWN
-AdvScreen::loadBustup	0x1B120	LoadImage	2	declared-local-sprTemp:Sprite@0x1AC95	UNKNOWN
+AdvScreen::loadBustup	0x1B120	LoadImage	2	local-ref-index5@0x1B0FA -> CFG-edge-invalidated@0x1B0F4	UNKNOWN
 AdvScreen::loadBustup	0x1B16A	Find	2	element@0x1B149	UNKNOWN
-AdvScreen::loadBustup	0x1B1B1	LoadImage	2	declared-local-sprTemp:Sprite@0x1AC95	UNKNOWN
+AdvScreen::loadBustup	0x1B1B1	LoadImage	2	local-ref-index5@0x1B18B -> CFG-edge-invalidated@0x1B185	UNKNOWN
 AdvScreen::loadBustup	0x1B1FB	Find	2	element@0x1B1DA	UNKNOWN
-AdvScreen::loadBustup	0x1B236	LoadImage	2	declared-local-sprTemp:Sprite@0x1AC95	UNKNOWN
-AdvScreen::loadBustup	0x1B272	LoadImage	2	declared-local-sprTemp:Sprite@0x1AC95	UNKNOWN
-AdvScreen::loadBustup	0x1B29D	GetInfo	1	declared-local-sprTemp:Sprite@0x1AC95	UNKNOWN
-AdvScreen::loadBustup	0x1B2C6	GetParameter	2	declared-local-sprTemp:Sprite@0x1AC95	UNKNOWN
-AdvScreen::loadBustup	0x1B33F	CreateSprite	4	formal-spr:reference@0x1AB62	UNKNOWN
-AdvScreen::loadBustup	0x1B3BB	DrawImage	3	formal-spr:reference@0x1AB62	UNKNOWN
-AdvScreen::loadBustup	0x1B3ED	SetBackColor	3	formal-spr:reference@0x1AB62	UNKNOWN
-AdvScreen::loadBustup	0x1B69E	DrawText	3	formal-spr:reference@0x1AB62	UNKNOWN
-AdvScreen::loadBustup	0x1B738	GetInfo	1	formal-spr:reference@0x1AB62	UNKNOWN
-AdvScreen::loadBustup	0x1B761	GetParameter	2	formal-spr:reference@0x1AB62	UNKNOWN
-AdvScreen::loadBustup	0x1B859	SetParameter	2	formal-spr:reference@0x1AB62	UNKNOWN
-AdvScreen::loadBustup	0x1B891	SetBackColor	3	formal-spr:reference@0x1AB62	UNKNOWN
-AdvScreen::addjustMessage_	0x1B9F8	Char	2	formal-mess:reference@0x1B954	UNKNOWN
-AdvScreen::addjustMessage_	0x1BA4B	Middle	3	formal-mess:reference@0x1B954	UNKNOWN
-AdvScreen::addjustMessage_	0x1BA98	GetLength	1	formal-mess:reference@0x1B954	UNKNOWN
-AdvScreen::addjustMessage_	0x1BAD8	Middle	3	formal-mess:reference@0x1B954	UNKNOWN
-AdvScreen::addjustMessage_	0x1BB33	Middle	3	formal-mess:reference@0x1B954	UNKNOWN
-AdvScreen::addjustMessage_	0x1BB76	GetLength	1	formal-mess:reference@0x1B954	UNKNOWN
-AdvScreen::addjustMessage_	0x1BBC8	Middle	3	formal-mess:reference@0x1B954	UNKNOWN
-AdvScreen::addjustMessage_	0x1BC24	Replace	3	formal-mess:reference@0x1B954	UNKNOWN
-AdvScreen::addjustMessage	0x1BCFD	GetLength	1	formal-mess:reference@0x1BC59	UNKNOWN
-AdvScreen::addjustMessage	0x1BD22	Left	2	formal-mess:reference@0x1BC59	UNKNOWN
-AdvScreen::addjustMessage_think	0x1BE10	Char	2	formal-mess:reference@0x1BD40	UNKNOWN
-AdvScreen::addjustMessage_think	0x1BE63	Middle	3	formal-mess:reference@0x1BD40	UNKNOWN
-AdvScreen::addjustMessage_think	0x1BE96	GetLength	1	formal-mess:reference@0x1BD40	UNKNOWN
-AdvScreen::addjustMessage_think	0x1BECB	GetLength	1	formal-mess:reference@0x1BD40	UNKNOWN
-AdvScreen::addjustMessage_think	0x1BF4F	Char	2	formal-mess:reference@0x1BD40	UNKNOWN
-AdvScreen::addjustMessage_think	0x1BF6F	Char	2	declared-local-char:string@0x1BDB0	UNKNOWN
-AdvScreen::addjustMessage_think	0x1BFAE	Middle	3	formal-mess:reference@0x1BD40	UNKNOWN
+AdvScreen::loadBustup	0x1B236	LoadImage	2	local-ref-index5@0x1B21C -> CFG-edge-invalidated@0x1B216	UNKNOWN
+AdvScreen::loadBustup	0x1B272	LoadImage	2	local-ref-index5@0x1B258 -> CFG-edge-invalidated@0x1B253	UNKNOWN
+AdvScreen::loadBustup	0x1B29D	GetInfo	1	local-ref-index5@0x1B296 -> CFG-edge-invalidated@0x1B253	UNKNOWN
+AdvScreen::loadBustup	0x1B2C6	GetParameter	2	local-ref-index5@0x1B2B8 -> CFG-edge-invalidated@0x1B253	UNKNOWN
+AdvScreen::loadBustup	0x1B33F	CreateSprite	4	local-ref-index1@0x1B2E9 -> CFG-edge-invalidated@0x1B253	UNKNOWN
+AdvScreen::loadBustup	0x1B3BB	DrawImage	3	local-ref-index1@0x1B3A6 -> CFG-edge-invalidated@0x1B253	UNKNOWN
+AdvScreen::loadBustup	0x1B3ED	SetBackColor	3	local-ref-index1@0x1B3D8 -> CFG-edge-invalidated@0x1B253	UNKNOWN
+AdvScreen::loadBustup	0x1B69E	DrawText	3	local-ref-index1@0x1B662 -> CFG-edge-invalidated@0x1B253	UNKNOWN
+AdvScreen::loadBustup	0x1B738	GetInfo	1	local-ref-index1@0x1B731 -> CFG-edge-invalidated@0x1B253	UNKNOWN
+AdvScreen::loadBustup	0x1B761	GetParameter	2	local-ref-index1@0x1B753 -> CFG-edge-invalidated@0x1B253	UNKNOWN
+AdvScreen::loadBustup	0x1B859	SetParameter	2	local-ref-index1@0x1B84B -> CFG-edge-invalidated@0x1B253	UNKNOWN
+AdvScreen::loadBustup	0x1B891	SetBackColor	3	local-ref-index1@0x1B87C -> CFG-edge-invalidated@0x1B253	UNKNOWN
+AdvScreen::addjustMessage_	0x1B9F8	Char	2	local-ref-index1@0x1B9EA -> enter-local:mess:reference@0x1B954	UNKNOWN
+AdvScreen::addjustMessage_	0x1BA4B	Middle	3	local-ref-index1@0x1BA36 -> CFG-edge-invalidated@0x1BA2A	UNKNOWN
+AdvScreen::addjustMessage_	0x1BA98	GetLength	1	local-ref-index1@0x1BA91 -> CFG-edge-invalidated@0x1BA84	UNKNOWN
+AdvScreen::addjustMessage_	0x1BAD8	Middle	3	local-ref-index1@0x1BAC3 -> CFG-edge-invalidated@0x1BAB6	UNKNOWN
+AdvScreen::addjustMessage_	0x1BB33	Middle	3	local-ref-index1@0x1BB1E -> CFG-edge-invalidated@0x1BB12	UNKNOWN
+AdvScreen::addjustMessage_	0x1BB76	GetLength	1	local-ref-index1@0x1BB6F -> CFG-edge-invalidated@0x1BB12	UNKNOWN
+AdvScreen::addjustMessage_	0x1BBC8	Middle	3	local-ref-index1@0x1BBAA -> CFG-edge-invalidated@0x1BB94	UNKNOWN
+AdvScreen::addjustMessage_	0x1BC24	Replace	3	local-ref-index1@0x1BC0B -> CFG-edge-invalidated@0x1BBFF	UNKNOWN
+AdvScreen::addjustMessage	0x1BCFD	GetLength	1	local-ref-index1@0x1BCF6 -> enter-local:mess:reference@0x1BC59	UNKNOWN
+AdvScreen::addjustMessage	0x1BD22	Left	2	local-ref-index1@0x1BCEF -> enter-local:mess:reference@0x1BC59	UNKNOWN
+AdvScreen::addjustMessage_think	0x1BE10	Char	2	local-ref-index1@0x1BE02 -> enter-local:mess:reference@0x1BD40	UNKNOWN
+AdvScreen::addjustMessage_think	0x1BE63	Middle	3	local-ref-index1@0x1BE4E -> CFG-edge-invalidated@0x1BE42	UNKNOWN
+AdvScreen::addjustMessage_think	0x1BE96	GetLength	1	local-ref-index1@0x1BE8F -> CFG-edge-invalidated@0x1BE42	UNKNOWN
+AdvScreen::addjustMessage_think	0x1BECB	GetLength	1	local-ref-index1@0x1BEC4 -> CFG-edge-invalidated@0x1BE42	UNKNOWN
+AdvScreen::addjustMessage_think	0x1BF4F	Char	2	local-ref-index1@0x1BF38 -> CFG-edge-invalidated@0x1BF32	UNKNOWN
+AdvScreen::addjustMessage_think	0x1BF6F	Char	2	local-ref-index3@0x1BF61 -> CFG-edge-invalidated@0x1BF32	UNKNOWN
+AdvScreen::addjustMessage_think	0x1BFAE	Middle	3	local-ref-index1@0x1BF90 -> CFG-edge-invalidated@0x1BF83	UNKNOWN
 AdvScreen::addjustMessage_think	0x1C07B	GetLength	1	load-mode3@0x1C074	UNKNOWN
-AdvScreen::addjustMessage_think	0x1C0B6	Char	2	formal-mess:reference@0x1BD40	UNKNOWN
+AdvScreen::addjustMessage_think	0x1C0B6	Char	2	local-ref-index1@0x1C09F -> CFG-edge-invalidated@0x1C099	UNKNOWN
 AdvScreen::addjustMessage_think	0x1C0D6	Char	2	load-mode3@0x1C0C8	UNKNOWN
-AdvScreen::addjustMessage_think	0x1C14E	Middle	3	formal-mess:reference@0x1BD40	UNKNOWN
-AdvScreen::addjustMessage_think	0x1C19C	Middle	3	formal-mess:reference@0x1BD40	UNKNOWN
-AdvScreen::addjustMessage_think	0x1C209	Replace	3	declared-local-temp:string@0x1BDA1	UNKNOWN
-AdvScreen::addjustMessage_talk	0x1C324	Char	2	formal-mess:reference@0x1C23E	UNKNOWN
-AdvScreen::addjustMessage_talk	0x1C377	Middle	3	formal-mess:reference@0x1C23E	UNKNOWN
-AdvScreen::addjustMessage_talk	0x1C3AA	GetLength	1	formal-mess:reference@0x1C23E	UNKNOWN
-AdvScreen::addjustMessage_talk	0x1C3DF	GetLength	1	formal-mess:reference@0x1C23E	UNKNOWN
-AdvScreen::addjustMessage_talk	0x1C4B8	Char	2	formal-mess:reference@0x1C23E	UNKNOWN
-AdvScreen::addjustMessage_talk	0x1C4D8	Char	2	declared-local-char:string@0x1C2AC	UNKNOWN
-AdvScreen::addjustMessage_talk	0x1C52D	Middle	3	formal-mess:reference@0x1C23E	UNKNOWN
-AdvScreen::addjustMessage_talk	0x1C579	Middle	3	formal-mess:reference@0x1C23E	UNKNOWN
+AdvScreen::addjustMessage_think	0x1C14E	Middle	3	local-ref-index1@0x1C139 -> CFG-edge-invalidated@0x1C12C	UNKNOWN
+AdvScreen::addjustMessage_think	0x1C19C	Middle	3	local-ref-index1@0x1C17E -> CFG-edge-invalidated@0x1C172	UNKNOWN
+AdvScreen::addjustMessage_think	0x1C209	Replace	3	local-ref-index2@0x1C1F0 -> CFG-edge-invalidated@0x1C1E4	UNKNOWN
+AdvScreen::addjustMessage_talk	0x1C324	Char	2	local-ref-index1@0x1C316 -> enter-local:mess:reference@0x1C23E	UNKNOWN
+AdvScreen::addjustMessage_talk	0x1C377	Middle	3	local-ref-index1@0x1C362 -> CFG-edge-invalidated@0x1C356	UNKNOWN
+AdvScreen::addjustMessage_talk	0x1C3AA	GetLength	1	local-ref-index1@0x1C3A3 -> CFG-edge-invalidated@0x1C356	UNKNOWN
+AdvScreen::addjustMessage_talk	0x1C3DF	GetLength	1	local-ref-index1@0x1C3D8 -> CFG-edge-invalidated@0x1C356	UNKNOWN
+AdvScreen::addjustMessage_talk	0x1C4B8	Char	2	local-ref-index1@0x1C4A1 -> CFG-edge-invalidated@0x1C49B	UNKNOWN
+AdvScreen::addjustMessage_talk	0x1C4D8	Char	2	local-ref-index3@0x1C4CA -> CFG-edge-invalidated@0x1C49B	UNKNOWN
+AdvScreen::addjustMessage_talk	0x1C52D	Middle	3	local-ref-index1@0x1C50F -> CFG-edge-invalidated@0x1C502	UNKNOWN
+AdvScreen::addjustMessage_talk	0x1C579	Middle	3	local-ref-index1@0x1C55B -> CFG-edge-invalidated@0x1C546	UNKNOWN
 AdvScreen::addjustMessage_talk	0x1C648	GetLength	1	load-mode3@0x1C641	UNKNOWN
-AdvScreen::addjustMessage_talk	0x1C683	Char	2	formal-mess:reference@0x1C23E	UNKNOWN
+AdvScreen::addjustMessage_talk	0x1C683	Char	2	local-ref-index1@0x1C66C -> CFG-edge-invalidated@0x1C666	UNKNOWN
 AdvScreen::addjustMessage_talk	0x1C6A3	Char	2	load-mode3@0x1C695	UNKNOWN
-AdvScreen::addjustMessage_talk	0x1C731	Middle	3	formal-mess:reference@0x1C23E	UNKNOWN
-AdvScreen::addjustMessage_talk	0x1C77F	Middle	3	formal-mess:reference@0x1C23E	UNKNOWN
-AdvScreen::addjustMessage_talk	0x1C7F4	Middle	3	formal-mess:reference@0x1C23E	UNKNOWN
-AdvScreen::addjustMessage_talk	0x1C84D	Middle	3	formal-mess:reference@0x1C23E	UNKNOWN
-AdvScreen::addjustMessage_talk	0x1C8E3	Replace	3	declared-local-temp:string@0x1C29D	UNKNOWN
-AdvScreen::copyAdvScreen	0x1C970	Release	1	formal-spr:reference@0x1C918	UNKNOWN
-AdvScreen::copyAdvScreen	0x1C9B5	CreateSprite	4	formal-spr:reference@0x1C918	UNKNOWN
+AdvScreen::addjustMessage_talk	0x1C731	Middle	3	local-ref-index1@0x1C71C -> CFG-edge-invalidated@0x1C70F	UNKNOWN
+AdvScreen::addjustMessage_talk	0x1C77F	Middle	3	local-ref-index1@0x1C761 -> CFG-edge-invalidated@0x1C755	UNKNOWN
+AdvScreen::addjustMessage_talk	0x1C7F4	Middle	3	local-ref-index1@0x1C7DF -> CFG-edge-invalidated@0x1C7C9	UNKNOWN
+AdvScreen::addjustMessage_talk	0x1C84D	Middle	3	local-ref-index1@0x1C82F -> CFG-edge-invalidated@0x1C81A	UNKNOWN
+AdvScreen::addjustMessage_talk	0x1C8E3	Replace	3	local-ref-index2@0x1C8CA -> CFG-edge-invalidated@0x1C8BE	UNKNOWN
+AdvScreen::copyAdvScreen	0x1C970	Release	1	local-ref-index1@0x1C969 -> enter-local:spr:reference@0x1C918	UNKNOWN
+AdvScreen::copyAdvScreen	0x1C9B5	CreateSprite	4	local-ref-index1@0x1C989 -> enter-local:spr:reference@0x1C918	UNKNOWN
 AdvScreen::copyAdvScreen	0x1C9DF	Lock	1	load-mode4@0x1C9D8	UNKNOWN
 AdvScreen::copyAdvScreen	0x1CA20	isShow	1	element@0x1CA0A	UNKNOWN
 AdvScreen::copyAdvScreen	0x1CA69	hide	2	element@0x1CA4C	UNKNOWN
 AdvScreen::copyAdvScreen	0x1CB5A	SetVisible	2	element-indirect@0x1CB52	UNKNOWN
 AdvScreen::copyAdvScreen	0x1CB97	Refresh	1	load-mode4@0x1CB90	UNKNOWN
 AdvScreen::copyAdvScreen	0x1CBFD	GetParameter	2	load-mode2@0x1CBDB	UNKNOWN
-AdvScreen::copyAdvScreen	0x1CC6C	DrawImage	3	formal-spr:reference@0x1C918	UNKNOWN
+AdvScreen::copyAdvScreen	0x1CC6C	DrawImage	3	local-ref-index1@0x1CC43 -> CFG-edge-invalidated@0x1CB8B	UNKNOWN
 AdvScreen::copyAdvScreen	0x1CCC3	show	2	element@0x1CCA6	UNKNOWN
 AdvScreen::copyAdvScreen	0x1CDA2	SetVisible	2	element-indirect@0x1CD9A	UNKNOWN
 AdvScreen::copyAdvScreen	0x1CDDF	Unlock	1	load-mode4@0x1CDD8	UNKNOWN
@@ -584,74 +584,74 @@ AdvScreen::copyBustup	0x1CE8B	SetVisible	2	load-mode2@0x1CE73	UNKNOWN
 AdvScreen::copyBustup	0x1CF65	SetVisible	2	element-indirect@0x1CF5D	UNKNOWN
 AdvScreen::copyBustup	0x1CFA2	Refresh	1	load-mode4@0x1CF9B	UNKNOWN
 AdvScreen::copyBustup	0x1D014	GetInfo	1	element-indirect@0x1D013	UNKNOWN
-AdvScreen::copyBustup	0x1D036	Release	1	formal-sprDst:reference@0x1CDFF	UNKNOWN
-AdvScreen::copyBustup	0x1D0A5	CreateSprite	4	formal-sprDst:reference@0x1CDFF	UNKNOWN
+AdvScreen::copyBustup	0x1D036	Release	1	local-ref-index2@0x1D02F -> CFG-edge-invalidated@0x1CF96	UNKNOWN
+AdvScreen::copyBustup	0x1D0A5	CreateSprite	4	local-ref-index2@0x1D04F -> CFG-edge-invalidated@0x1CF96	UNKNOWN
 AdvScreen::copyBustup	0x1D127	GetParameter	2	element-indirect@0x1D11F	UNKNOWN
 AdvScreen::copyBustup	0x1D2E3	GetParameter	2	load-mode2@0x1D2C1	UNKNOWN
-AdvScreen::copyBustup	0x1D33D	DrawImage	5	formal-sprDst:reference@0x1CDFF	UNKNOWN
+AdvScreen::copyBustup	0x1D33D	DrawImage	5	local-ref-index2@0x1D306 -> CFG-edge-invalidated@0x1CF96	UNKNOWN
 AdvScreen::copyBustup	0x1D372	SetVisible	2	load-mode2@0x1D35A	UNKNOWN
 AdvScreen::copyBustup	0x1D44B	SetVisible	2	element-indirect@0x1D443	UNKNOWN
 AdvScreen::copyBustup	0x1D488	Unlock	1	load-mode4@0x1D481	UNKNOWN
 AdvScreen::isKeyUpdateFlush	0x1D54C	IsJoyButtonPushing	2	load-mode4@0x1D53E	UNKNOWN
 AdvScreen::actionJump	0x1D6CE	GetLength	1	element@0x1D6C0	UNKNOWN
 AdvScreen::actionJump	0x1D7BA	GetLength	1	element@0x1D7AC	UNKNOWN
-AdvScreen::actionJump	0x1D820	GetParameter	2	declared-local-rTarget:reference@0x1D671	UNKNOWN
-AdvScreen::actionJump	0x1D917	SetLinear	5	declared-local-bzCurve1:Bezier2D@0x1D875	UNKNOWN
-AdvScreen::actionJump	0x1D980	SetLinear	5	declared-local-bzCurve2:Bezier2D@0x1D8A0	UNKNOWN
-AdvScreen::actionJump	0x1D9BA	SetAcceleration	3	declared-local-bzCurve1:Bezier2D@0x1D875	UNKNOWN
-AdvScreen::actionJump	0x1DA00	SetAcceleration	3	declared-local-bzCurve2:Bezier2D@0x1D8A0	UNKNOWN
-AdvScreen::actionJump	0x1DA37	SetBezierCurve	2	declared-local-rTarget:reference@0x1D671	UNKNOWN
-AdvScreen::actionJump	0x1DA6C	BeginActivation	2	declared-local-rTarget:reference@0x1D671	UNKNOWN
-AdvScreen::actionJump	0x1DAE6	SetBezierCurve	2	declared-local-rTarget:reference@0x1D671	UNKNOWN
-AdvScreen::actionJump	0x1DB1B	BeginActivation	2	declared-local-rTarget:reference@0x1D671	UNKNOWN
+AdvScreen::actionJump	0x1D820	GetParameter	2	local-ref-index2@0x1D812 -> CFG-edge-invalidated@0x1D7D8	UNKNOWN
+AdvScreen::actionJump	0x1D917	SetLinear	5	local-ref-index6@0x1D8CB -> new-local:bzCurve1:Bezier2D@0x1D875	UNKNOWN
+AdvScreen::actionJump	0x1D980	SetLinear	5	local-ref-index7@0x1D934 -> new-local:bzCurve2:Bezier2D@0x1D8A0	UNKNOWN
+AdvScreen::actionJump	0x1D9BA	SetAcceleration	3	local-ref-index6@0x1D99D -> new-local:bzCurve1:Bezier2D@0x1D875	UNKNOWN
+AdvScreen::actionJump	0x1DA00	SetAcceleration	3	local-ref-index7@0x1D9E3 -> new-local:bzCurve2:Bezier2D@0x1D8A0	UNKNOWN
+AdvScreen::actionJump	0x1DA37	SetBezierCurve	2	local-ref-index2@0x1DA29 -> CFG-edge-invalidated@0x1D7D8	UNKNOWN
+AdvScreen::actionJump	0x1DA6C	BeginActivation	2	local-ref-index2@0x1DA5E -> CFG-edge-invalidated@0x1D7D8	UNKNOWN
+AdvScreen::actionJump	0x1DAE6	SetBezierCurve	2	local-ref-index2@0x1DAD8 -> CFG-edge-invalidated@0x1D7D8	UNKNOWN
+AdvScreen::actionJump	0x1DB1B	BeginActivation	2	local-ref-index2@0x1DB0D -> CFG-edge-invalidated@0x1D7D8	UNKNOWN
 AdvScreen::actionShake	0x1DC38	GetLength	1	element@0x1DC2A	UNKNOWN
 AdvScreen::actionShake	0x1DD24	GetLength	1	element@0x1DD16	UNKNOWN
-AdvScreen::actionShake	0x1DD8A	GetParameter	2	declared-local-rTarget:reference@0x1DBDB	UNKNOWN
-AdvScreen::actionShake	0x1DEE9	SetLinear	5	declared-local-bzCurve1:Bezier2D@0x1DDF1	UNKNOWN
-AdvScreen::actionShake	0x1DF5B	SetLinear	5	declared-local-bzCurve2:Bezier2D@0x1DE1C	UNKNOWN
-AdvScreen::actionShake	0x1DFCD	SetLinear	5	declared-local-bzCurve3:Bezier2D@0x1DE47	UNKNOWN
-AdvScreen::actionShake	0x1E036	SetLinear	5	declared-local-bzCurve4:Bezier2D@0x1DE72	UNKNOWN
-AdvScreen::actionShake	0x1E070	SetAcceleration	3	declared-local-bzCurve1:Bezier2D@0x1DDF1	UNKNOWN
-AdvScreen::actionShake	0x1E0B6	SetAcceleration	3	declared-local-bzCurve2:Bezier2D@0x1DE1C	UNKNOWN
-AdvScreen::actionShake	0x1E0FC	SetAcceleration	3	declared-local-bzCurve3:Bezier2D@0x1DE47	UNKNOWN
-AdvScreen::actionShake	0x1E142	SetAcceleration	3	declared-local-bzCurve4:Bezier2D@0x1DE72	UNKNOWN
-AdvScreen::actionShake	0x1E191	SetBezierCurve	2	declared-local-rTarget:reference@0x1DBDB	UNKNOWN
-AdvScreen::actionShake	0x1E1C6	BeginActivation	2	declared-local-rTarget:reference@0x1DBDB	UNKNOWN
-AdvScreen::actionShake	0x1E270	SetBezierCurve	2	declared-local-rTarget:reference@0x1DBDB	UNKNOWN
-AdvScreen::actionShake	0x1E2AE	BeginActivation	2	declared-local-rTarget:reference@0x1DBDB	UNKNOWN
-AdvScreen::actionShake	0x1E34F	SetBezierCurve	2	declared-local-rTarget:reference@0x1DBDB	UNKNOWN
-AdvScreen::actionShake	0x1E38D	BeginActivation	2	declared-local-rTarget:reference@0x1DBDB	UNKNOWN
-AdvScreen::actionShake	0x1E40C	SetBezierCurve	2	declared-local-rTarget:reference@0x1DBDB	UNKNOWN
-AdvScreen::actionShake	0x1E441	BeginActivation	2	declared-local-rTarget:reference@0x1DBDB	UNKNOWN
-AdvScreen::effectQuake	0x1E696	SetTransparency	2	declared-local-spr:Sprite@0x1E63A	UNKNOWN
-AdvScreen::effectQuake	0x1E6CD	SetVisible	2	declared-local-spr:Sprite@0x1E63A	UNKNOWN
+AdvScreen::actionShake	0x1DD8A	GetParameter	2	local-ref-index2@0x1DD7C -> CFG-edge-invalidated@0x1DD42	UNKNOWN
+AdvScreen::actionShake	0x1DEE9	SetLinear	5	local-ref-index7@0x1DE9D -> new-local:bzCurve1:Bezier2D@0x1DDF1	UNKNOWN
+AdvScreen::actionShake	0x1DF5B	SetLinear	5	local-ref-index8@0x1DF06 -> new-local:bzCurve2:Bezier2D@0x1DE1C	UNKNOWN
+AdvScreen::actionShake	0x1DFCD	SetLinear	5	local-ref-index9@0x1DF78 -> new-local:bzCurve3:Bezier2D@0x1DE47	UNKNOWN
+AdvScreen::actionShake	0x1E036	SetLinear	5	local-ref-index10@0x1DFEA -> new-local:bzCurve4:Bezier2D@0x1DE72	UNKNOWN
+AdvScreen::actionShake	0x1E070	SetAcceleration	3	local-ref-index7@0x1E053 -> new-local:bzCurve1:Bezier2D@0x1DDF1	UNKNOWN
+AdvScreen::actionShake	0x1E0B6	SetAcceleration	3	local-ref-index8@0x1E099 -> new-local:bzCurve2:Bezier2D@0x1DE1C	UNKNOWN
+AdvScreen::actionShake	0x1E0FC	SetAcceleration	3	local-ref-index9@0x1E0DF -> new-local:bzCurve3:Bezier2D@0x1DE47	UNKNOWN
+AdvScreen::actionShake	0x1E142	SetAcceleration	3	local-ref-index10@0x1E125 -> new-local:bzCurve4:Bezier2D@0x1DE72	UNKNOWN
+AdvScreen::actionShake	0x1E191	SetBezierCurve	2	local-ref-index2@0x1E183 -> CFG-edge-invalidated@0x1DD42	UNKNOWN
+AdvScreen::actionShake	0x1E1C6	BeginActivation	2	local-ref-index2@0x1E1B8 -> CFG-edge-invalidated@0x1DD42	UNKNOWN
+AdvScreen::actionShake	0x1E270	SetBezierCurve	2	local-ref-index2@0x1E262 -> CFG-edge-invalidated@0x1E25C	UNKNOWN
+AdvScreen::actionShake	0x1E2AE	BeginActivation	2	local-ref-index2@0x1E297 -> CFG-edge-invalidated@0x1E25C	UNKNOWN
+AdvScreen::actionShake	0x1E34F	SetBezierCurve	2	local-ref-index2@0x1E341 -> CFG-edge-invalidated@0x1E33B	UNKNOWN
+AdvScreen::actionShake	0x1E38D	BeginActivation	2	local-ref-index2@0x1E376 -> CFG-edge-invalidated@0x1E33B	UNKNOWN
+AdvScreen::actionShake	0x1E40C	SetBezierCurve	2	local-ref-index2@0x1E3FE -> CFG-edge-invalidated@0x1E3F9	UNKNOWN
+AdvScreen::actionShake	0x1E441	BeginActivation	2	local-ref-index2@0x1E433 -> CFG-edge-invalidated@0x1E3F9	UNKNOWN
+AdvScreen::effectQuake	0x1E696	SetTransparency	2	local-ref-index7@0x1E688 -> assigned@0x1E685 from load-mode2@0x1E674	UNKNOWN
+AdvScreen::effectQuake	0x1E6CD	SetVisible	2	local-ref-index7@0x1E6BF -> assigned@0x1E685 from load-mode2@0x1E674	UNKNOWN
 AdvScreen::effectQuake	0x1E715	AddSprite	3	load-mode2@0x1E6EC	UNKNOWN
-AdvScreen::effectQuake	0x1E7A6	GetParameter	2	declared-local-rTarget:reference@0x1E625	UNKNOWN
-AdvScreen::effectQuake	0x1E90E	SetLinear	5	declared-local-bzCurve1:Bezier2D@0x1E7FB	UNKNOWN
-AdvScreen::effectQuake	0x1E992	SetLinear	5	declared-local-bzCurve2:Bezier2D@0x1E826	UNKNOWN
-AdvScreen::effectQuake	0x1EA16	SetLinear	5	declared-local-bzCurve3:Bezier2D@0x1E851	UNKNOWN
-AdvScreen::effectQuake	0x1EA9A	SetLinear	5	declared-local-bzCurve4:Bezier2D@0x1E87C	UNKNOWN
-AdvScreen::effectQuake	0x1EAEC	SetBezierCurve	2	declared-local-rTarget:reference@0x1E625	UNKNOWN
-AdvScreen::effectQuake	0x1EB21	BeginActivation	2	declared-local-rTarget:reference@0x1E625	UNKNOWN
-AdvScreen::effectQuake	0x1EBB1	SetBezierCurve	2	declared-local-rTarget:reference@0x1E625	UNKNOWN
-AdvScreen::effectQuake	0x1EBEF	BeginActivation	2	declared-local-rTarget:reference@0x1E625	UNKNOWN
-AdvScreen::effectQuake	0x1EC90	SetBezierCurve	2	declared-local-rTarget:reference@0x1E625	UNKNOWN
-AdvScreen::effectQuake	0x1ECCE	BeginActivation	2	declared-local-rTarget:reference@0x1E625	UNKNOWN
-AdvScreen::effectQuake	0x1ED4D	SetBezierCurve	2	declared-local-rTarget:reference@0x1E625	UNKNOWN
-AdvScreen::effectQuake	0x1ED82	BeginActivation	2	declared-local-rTarget:reference@0x1E625	UNKNOWN
-AdvScreen::effectQuake	0x1EE12	SetVisible	2	declared-local-spr:Sprite@0x1E63A	UNKNOWN
+AdvScreen::effectQuake	0x1E7A6	GetParameter	2	local-ref-index6@0x1E798 -> assigned@0x1E76A from load-mode2@0x1E74F	UNKNOWN
+AdvScreen::effectQuake	0x1E90E	SetLinear	5	local-ref-index10@0x1E8A7 -> new-local:bzCurve1:Bezier2D@0x1E7FB	UNKNOWN
+AdvScreen::effectQuake	0x1E992	SetLinear	5	local-ref-index11@0x1E92B -> new-local:bzCurve2:Bezier2D@0x1E826	UNKNOWN
+AdvScreen::effectQuake	0x1EA16	SetLinear	5	local-ref-index12@0x1E9AF -> new-local:bzCurve3:Bezier2D@0x1E851	UNKNOWN
+AdvScreen::effectQuake	0x1EA9A	SetLinear	5	local-ref-index13@0x1EA33 -> new-local:bzCurve4:Bezier2D@0x1E87C	UNKNOWN
+AdvScreen::effectQuake	0x1EAEC	SetBezierCurve	2	local-ref-index6@0x1EADE -> CFG-edge-invalidated@0x1EAC7	UNKNOWN
+AdvScreen::effectQuake	0x1EB21	BeginActivation	2	local-ref-index6@0x1EB13 -> CFG-edge-invalidated@0x1EAC7	UNKNOWN
+AdvScreen::effectQuake	0x1EBB1	SetBezierCurve	2	local-ref-index6@0x1EBA3 -> CFG-edge-invalidated@0x1EB9D	UNKNOWN
+AdvScreen::effectQuake	0x1EBEF	BeginActivation	2	local-ref-index6@0x1EBD8 -> CFG-edge-invalidated@0x1EB9D	UNKNOWN
+AdvScreen::effectQuake	0x1EC90	SetBezierCurve	2	local-ref-index6@0x1EC82 -> CFG-edge-invalidated@0x1EC7C	UNKNOWN
+AdvScreen::effectQuake	0x1ECCE	BeginActivation	2	local-ref-index6@0x1ECB7 -> CFG-edge-invalidated@0x1EC7C	UNKNOWN
+AdvScreen::effectQuake	0x1ED4D	SetBezierCurve	2	local-ref-index6@0x1ED3F -> CFG-edge-invalidated@0x1ED3A	UNKNOWN
+AdvScreen::effectQuake	0x1ED82	BeginActivation	2	local-ref-index6@0x1ED74 -> CFG-edge-invalidated@0x1ED3A	UNKNOWN
+AdvScreen::effectQuake	0x1EE12	SetVisible	2	local-ref-index7@0x1EE04 -> CFG-edge-invalidated@0x1EDFE	UNKNOWN
 AdvScreen::effectQuake	0x1EE53	DetachSprite	2	load-mode2@0x1EE31	UNKNOWN
-AdvScreen::effectFlush	0x1F224	LoadImage	2	declared-local-spr:Sprite@0x1EEEE	UNKNOWN
+AdvScreen::effectFlush	0x1F224	LoadImage	2	local-ref-index4@0x1F205 -> CFG-edge-invalidated@0x1F200	UNKNOWN
 AdvScreen::effectFlush	0x1F256	AddSprite	3	load-mode4@0x1F241	UNKNOWN
-AdvScreen::effectFlush	0x1F281	SetVisible	2	declared-local-spr:Sprite@0x1EEEE	UNKNOWN
-AdvScreen::effectFlush	0x1F2CC	SetBlendingEnvelope	2	declared-local-spr:Sprite@0x1EEEE	UNKNOWN
-AdvScreen::effectFlush	0x1F30B	BeginActivation	2	declared-local-spr:Sprite@0x1EEEE	UNKNOWN
+AdvScreen::effectFlush	0x1F281	SetVisible	2	local-ref-index4@0x1F273 -> CFG-edge-invalidated@0x1F200	UNKNOWN
+AdvScreen::effectFlush	0x1F2CC	SetBlendingEnvelope	2	local-ref-index4@0x1F2BE -> CFG-edge-invalidated@0x1F200	UNKNOWN
+AdvScreen::effectFlush	0x1F30B	BeginActivation	2	local-ref-index4@0x1F2FD -> CFG-edge-invalidated@0x1F200	UNKNOWN
 AdvScreen::effectFlush	0x1F385	DetachSprite	2	load-mode4@0x1F377	UNKNOWN
 AdvScreen::scroll	0x1F455	IsActivation	1	load-mode2@0x1F444	UNKNOWN
 AdvScreen::scroll	0x1F497	FlushActivation	1	load-mode2@0x1F486	UNKNOWN
 AdvScreen::scroll	0x1F50C	GetParameter	2	load-mode2@0x1F4F4	UNKNOWN
-AdvScreen::scroll	0x1F5B1	SetLinear	5	declared-local-bz:Bezier2D@0x1F52F	UNKNOWN
-AdvScreen::scroll	0x1F5E3	SetAcceleration	3	declared-local-bz:Bezier2D@0x1F52F	UNKNOWN
+AdvScreen::scroll	0x1F5B1	SetLinear	5	local-ref-index7@0x1F54E -> new-local:bz:Bezier2D@0x1F52F	UNKNOWN
+AdvScreen::scroll	0x1F5E3	SetAcceleration	3	local-ref-index7@0x1F5CE -> new-local:bz:Bezier2D@0x1F52F	UNKNOWN
 AdvScreen::scroll	0x1F624	SetBezierCurve	2	load-mode2@0x1F60C	UNKNOWN
 AdvScreen::scroll	0x1F6B9	IsJoyButtonPushing	2	load-mode4@0x1F6AB	UNKNOWN
 AdvScreen::scroll	0x1F71A	BeginActivation	2	load-mode2@0x1F702	UNKNOWN
@@ -667,12 +667,12 @@ AdvScreen::zoom	0x1FC01	GetParameter	2	load-mode2@0x1FBDF	UNKNOWN
 AdvScreen::zoom	0x1FC87	isZoom	1	load-mode2@0x1FC6E	UNKNOWN
 AdvScreen::zoom	0x1FCF3	horzUnit	1	load-mode2@0x1FCDA	UNKNOWN
 AdvScreen::zoom	0x1FD30	vertUnit	1	load-mode2@0x1FD17	UNKNOWN
-AdvScreen::zoom	0x1FDE6	SetLinear	5	declared-local-bzMov:Bezier2D@0x1FC24	UNKNOWN
-AdvScreen::zoom	0x1FE56	SetLinear	5	declared-local-bzMag:Bezier2D@0x1FC49	UNKNOWN
-AdvScreen::zoom	0x1FF3B	SetLinear	5	declared-local-bzMov:Bezier2D@0x1FC24	UNKNOWN
-AdvScreen::zoom	0x1FFB3	SetLinear	5	declared-local-bzMag:Bezier2D@0x1FC49	UNKNOWN
-AdvScreen::zoom	0x20004	SetAcceleration	3	declared-local-bzMov:Bezier2D@0x1FC24	UNKNOWN
-AdvScreen::zoom	0x20046	SetAcceleration	3	declared-local-bzMag:Bezier2D@0x1FC49	UNKNOWN
+AdvScreen::zoom	0x1FDE6	SetLinear	5	local-ref-index8@0x1FD4D -> CFG-edge-invalidated@0x1FCA6	UNKNOWN
+AdvScreen::zoom	0x1FE56	SetLinear	5	local-ref-index9@0x1FE03 -> CFG-edge-invalidated@0x1FCA6	UNKNOWN
+AdvScreen::zoom	0x1FF3B	SetLinear	5	local-ref-index8@0x1FE94 -> CFG-edge-invalidated@0x1FE8F	UNKNOWN
+AdvScreen::zoom	0x1FFB3	SetLinear	5	local-ref-index9@0x1FF58 -> CFG-edge-invalidated@0x1FE8F	UNKNOWN
+AdvScreen::zoom	0x20004	SetAcceleration	3	local-ref-index8@0x1FFEB -> CFG-edge-invalidated@0x1FE8F	UNKNOWN
+AdvScreen::zoom	0x20046	SetAcceleration	3	local-ref-index9@0x2002D -> CFG-edge-invalidated@0x1FE8F	UNKNOWN
 AdvScreen::zoom	0x2009B	SetBezierCurve	4	load-mode2@0x2006F	UNKNOWN
 AdvScreen::zoom	0x200E4	BeginActivation	2	load-mode2@0x200C2	UNKNOWN
 AdvScreen::zoom	0x20142	isSkip	1	load-mode3@0x2013B	UNKNOWN
@@ -687,23 +687,23 @@ AdvScreen::createToneFilter	0x20684	SetGeneralTone	10	element-indirect@0x2063B	U
 AdvScreen::createToneFilter	0x2078B	SetGeneralTone	10	element-indirect@0x20742	UNKNOWN
 AdvScreen::createToneFilter	0x2088D	SetGeneralTone	10	element-indirect@0x20829	UNKNOWN
 AdvScreen::createToneFilter	0x2098B	SetGeneralTone	10	element-indirect@0x20927	UNKNOWN
-AdvScreen::setToneFilter	0x20A15	MakeUpper	1	formal-type:string@0x209BB	String
+AdvScreen::setToneFilter	0x20A15	MakeUpper	1	local-ref-index1@0x20A0E -> enter-local:type:string@0x209BB	String
 AdvScreen::setToneFilter	0x20ABA	GetType	1	element-indirect@0x20AB9	UNKNOWN
 AdvScreen::beginAnimation	0x20DA5	SetEffectParameter	2	load-mode2@0x20D6D	UNKNOWN
 AdvScreen::beginAnimation	0x20EA5	BeginAnimation	3	element-indirect@0x20E78	UNKNOWN
 AdvScreen::endAnimation	0x21064	SetEffectParameter	2	load-mode2@0x2104C	UNKNOWN
 AdvScreen::endAnimation	0x21147	BeginAnimation	3	element-indirect@0x21138	UNKNOWN
 AdvScreen::endAnimation	0x2119B	EndAnimation	1	element-indirect@0x2119A	UNKNOWN
-PlayBgm	0x21443	MakeUpper	1	formal-file:string@0x21403	String
+PlayBgm	0x21443	MakeUpper	1	local-ref-index0@0x2143C -> enter-local:file:string@0x21403	String
 PlayBgm	0x216C5	LoadSound	3	element@0x2169A	UNKNOWN
 PlayBgm	0x21729	SetVolume	3	element@0x21707	UNKNOWN
 PlayBgm	0x217BE	PlayFrom	6	element@0x21755	UNKNOWN
-PlayBgm	0x21856	SetLinear	5	declared-local-bzVol:Bezier2D@0x217E2	UNKNOWN
+PlayBgm	0x21856	SetLinear	5	local-ref-index2@0x21807 -> new-local:bzVol:Bezier2D@0x217E2	UNKNOWN
 PlayBgm	0x2189C	SetVolumeEnvelope	3	element@0x21882	UNKNOWN
 PlayBgm	0x2191C	SetVolume	3	element@0x218DE	UNKNOWN
 PlayBgm	0x219B1	PlayFrom	6	element@0x21948	UNKNOWN
 StopBgm	0x21AE1	GetVolume	3	element@0x21AC7	UNKNOWN
-StopBgm	0x21B29	SetLinear	5	declared-local-bzVol:Bezier2D@0x21A67	UNKNOWN
+StopBgm	0x21B29	SetLinear	5	local-ref-index2@0x21AFE -> new-local:bzVol:Bezier2D@0x21A67	UNKNOWN
 StopBgm	0x21B6F	SetVolumeEnvelope	3	element@0x21B55	UNKNOWN
 StopBgm	0x21C09	Stop	1	element@0x21BFD	UNKNOWN
 StopBgm	0x21C37	Release	1	element@0x21C2B	UNKNOWN
@@ -724,7 +724,7 @@ BgmRelease	0x22F01	Stop	1	element@0x22EF5	UNKNOWN
 BgmRelease	0x22F2F	Release	1	element@0x22F23	UNKNOWN
 BgmRelease	0x22F63	Stop	1	element@0x22F57	UNKNOWN
 BgmRelease	0x22F91	Release	1	element@0x22F85	UNKNOWN
-PlayEnvSe	0x22FF1	MakeUpper	1	formal-file:string@0x22FB3	String
+PlayEnvSe	0x22FF1	MakeUpper	1	local-ref-index0@0x22FEA -> enter-local:file:string@0x22FB3	String
 PlayEnvSe	0x2304E	GetType	1	element-indirect@0x2304D	UNKNOWN
 PlayEnvSe	0x2309A	Stop	1	element@0x2308E	UNKNOWN
 PlayEnvSe	0x230BB	Remove	2	load-mode3@0x230AD	UNKNOWN
@@ -732,23 +732,23 @@ PlayEnvSe	0x23138	IsPlaying	1	element@0x2312C	UNKNOWN
 PlayEnvSe	0x2329B	LoadSound	2	element@0x23277	UNKNOWN
 PlayEnvSe	0x232FF	SetVolume	3	element@0x232DD	UNKNOWN
 PlayEnvSe	0x23345	Play	3	element@0x2332B	UNKNOWN
-PlayEnvSe	0x233D1	SetLinear	5	declared-local-bzVol:Bezier2D@0x23361	UNKNOWN
+PlayEnvSe	0x233D1	SetLinear	5	local-ref-index2@0x23386 -> new-local:bzVol:Bezier2D@0x23361	UNKNOWN
 PlayEnvSe	0x23417	SetVolumeEnvelope	3	element@0x233FD	UNKNOWN
 PlayEnvSe	0x23493	SetVolume	3	element@0x23459	UNKNOWN
 PlayEnvSe	0x234D9	Play	3	element@0x234BF	UNKNOWN
-StopEnvSe	0x2354E	MakeUpper	1	formal-file:string@0x234F5	String
+StopEnvSe	0x2354E	MakeUpper	1	local-ref-index0@0x23547 -> enter-local:file:string@0x234F5	String
 StopEnvSe	0x2358F	IsEmpty	2	load-mode3@0x23581	UNKNOWN
 StopEnvSe	0x2364D	GetLength	1	load-mode3@0x23646	UNKNOWN
 StopEnvSe	0x2369C	GetTagName	2	load-mode3@0x2368E	UNKNOWN
 StopEnvSe	0x23756	GetVolume	3	element@0x2373C	UNKNOWN
-StopEnvSe	0x2379E	SetLinear	5	declared-local-bzVol:Bezier2D@0x236DC	UNKNOWN
+StopEnvSe	0x2379E	SetLinear	5	local-ref-index6@0x23773 -> new-local:bzVol:Bezier2D@0x236DC	UNKNOWN
 StopEnvSe	0x237E4	SetVolumeEnvelope	3	element@0x237CA	UNKNOWN
 StopEnvSe	0x2386D	Stop	1	element@0x23861	UNKNOWN
 StopEnvSe	0x2389B	Release	1	element@0x2388F	UNKNOWN
-StopEnvSe	0x23911	GetLength	1	declared-local-strRemove:array@0x235DE	UNKNOWN
+StopEnvSe	0x23911	GetLength	1	local-ref-index3@0x2390A -> CFG-edge-invalidated@0x238ED	UNKNOWN
 StopEnvSe	0x2394B	Remove	2	load-mode3@0x23935	UNKNOWN
 StopEnvSe	0x23A50	GetVolume	3	element@0x23A36	UNKNOWN
-StopEnvSe	0x23A98	SetLinear	5	declared-local-strRemove:array@0x235DE	UNKNOWN
+StopEnvSe	0x23A98	SetLinear	5	local-ref-index3@0x23A6D -> new-local:bzVol:Bezier2D@0x239D6	UNKNOWN
 StopEnvSe	0x23ADE	SetVolumeEnvelope	3	element@0x23AC4	UNKNOWN
 StopEnvSe	0x23B67	Stop	1	element@0x23B5B	UNKNOWN
 StopEnvSe	0x23B95	Release	1	element@0x23B89	UNKNOWN
@@ -806,104 +806,104 @@ IsPlayVoice	0x24D4D	IsPlaying	1	load-mode3@0x24D46	UNKNOWN
 SetVoiceVolume	0x24DB9	SetVolume	3	load-mode3@0x24DA4	UNKNOWN
 GetVoicePlayingPosition	0x24E8A	GetInfo	1	load-mode3@0x24E83	UNKNOWN
 main	0x2506F	DetachAllSprite	1	load-mode4@0x25068	UNKNOWN
-Logo	0x255AA	LoadResource	2	declared-local-titleSkin:ResourceManager@0x2554F	UNKNOWN
-Logo	0x25641	AttachImage	2	declared-local-sprBase:Sprite@0x255CD	UNKNOWN
-Logo	0x25670	SetTransparency	2	declared-local-sprBase:Sprite@0x255CD	UNKNOWN
-Logo	0x256A7	SetVisible	2	declared-local-sprBase:Sprite@0x255CD	UNKNOWN
+Logo	0x255AA	LoadResource	2	local-ref-index0@0x2558A -> new-local:titleSkin:ResourceManager@0x2554F	UNKNOWN
+Logo	0x25641	AttachImage	2	local-ref-index1@0x25617 -> new-local:sprBase:Sprite@0x255CD	UNKNOWN
+Logo	0x25670	SetTransparency	2	local-ref-index1@0x25662 -> new-local:sprBase:Sprite@0x255CD	UNKNOWN
+Logo	0x256A7	SetVisible	2	local-ref-index1@0x25699 -> new-local:sprBase:Sprite@0x255CD	UNKNOWN
 Logo	0x256DB	AddSprite	3	load-mode4@0x256C6	UNKNOWN
-Logo	0x25706	SetBlendingEnvelope	2	declared-local-sprBase:Sprite@0x255CD	UNKNOWN
-Logo	0x25745	BeginActivation	2	declared-local-sprBase:Sprite@0x255CD	UNKNOWN
-Logo	0x25954	GetLength	1	declared-local-brandCall:array@0x25825	UNKNOWN
-Logo	0x259D6	AttachImage	2	declared-local-sprLogo:Sprite@0x255F2	UNKNOWN
-Logo	0x25A05	SetTransparency	2	declared-local-sprLogo:Sprite@0x255F2	UNKNOWN
-Logo	0x25A3C	SetVisible	2	declared-local-sprLogo:Sprite@0x255F2	UNKNOWN
-Logo	0x25A8E	GetInfo	1	declared-local-sprLogo:Sprite@0x255F2	UNKNOWN
-Logo	0x25B2C	MovePosition	3	declared-local-sprLogo:Sprite@0x255F2	UNKNOWN
+Logo	0x25706	SetBlendingEnvelope	2	local-ref-index1@0x256F8 -> new-local:sprBase:Sprite@0x255CD	UNKNOWN
+Logo	0x25745	BeginActivation	2	local-ref-index1@0x25737 -> new-local:sprBase:Sprite@0x255CD	UNKNOWN
+Logo	0x25954	GetLength	1	local-ref-index4@0x2594D -> compound-assignment@0x25943	UNKNOWN
+Logo	0x259D6	AttachImage	2	local-ref-index2@0x259AC -> CFG-edge-invalidated@0x25816	UNKNOWN
+Logo	0x25A05	SetTransparency	2	local-ref-index2@0x259F7 -> CFG-edge-invalidated@0x25816	UNKNOWN
+Logo	0x25A3C	SetVisible	2	local-ref-index2@0x25A2E -> CFG-edge-invalidated@0x25816	UNKNOWN
+Logo	0x25A8E	GetInfo	1	local-ref-index2@0x25A87 -> CFG-edge-invalidated@0x25816	UNKNOWN
+Logo	0x25B2C	MovePosition	3	local-ref-index2@0x25AA9 -> CFG-edge-invalidated@0x25816	UNKNOWN
 Logo	0x25B6D	AddSprite	3	load-mode4@0x25B4F	UNKNOWN
-Logo	0x25B98	SetBlendingEnvelope	2	declared-local-sprLogo:Sprite@0x255F2	UNKNOWN
-Logo	0x25BD7	BeginActivation	2	declared-local-sprLogo:Sprite@0x255F2	UNKNOWN
-Logo	0x25C9F	SetBlendingEnvelope	2	declared-local-sprBase:Sprite@0x255CD	UNKNOWN
-Logo	0x25CDE	BeginActivation	2	declared-local-sprBase:Sprite@0x255CD	UNKNOWN
-Logo	0x25D15	SetBlendingEnvelope	2	declared-local-sprLogo:Sprite@0x255F2	UNKNOWN
-Logo	0x25D54	BeginActivation	2	declared-local-sprLogo:Sprite@0x255F2	UNKNOWN
+Logo	0x25B98	SetBlendingEnvelope	2	local-ref-index2@0x25B8A -> CFG-edge-invalidated@0x25816	UNKNOWN
+Logo	0x25BD7	BeginActivation	2	local-ref-index2@0x25BC9 -> CFG-edge-invalidated@0x25816	UNKNOWN
+Logo	0x25C9F	SetBlendingEnvelope	2	local-ref-index1@0x25C91 -> CFG-edge-invalidated@0x25C8B	UNKNOWN
+Logo	0x25CDE	BeginActivation	2	local-ref-index1@0x25CD0 -> CFG-edge-invalidated@0x25C8B	UNKNOWN
+Logo	0x25D15	SetBlendingEnvelope	2	local-ref-index2@0x25D07 -> CFG-edge-invalidated@0x25C8B	UNKNOWN
+Logo	0x25D54	BeginActivation	2	local-ref-index2@0x25D46 -> CFG-edge-invalidated@0x25C8B	UNKNOWN
 Logo	0x25DC7	Lock	1	load-mode4@0x25DC0	UNKNOWN
-Logo	0x25DE8	SetVisible	2	declared-local-sprBase:Sprite@0x255CD	UNKNOWN
-Logo	0x25E15	SetVisible	2	declared-local-sprLogo:Sprite@0x255F2	UNKNOWN
+Logo	0x25DE8	SetVisible	2	local-ref-index1@0x25DDA -> CFG-edge-invalidated@0x25C8B	UNKNOWN
+Logo	0x25E15	SetVisible	2	local-ref-index2@0x25E07 -> CFG-edge-invalidated@0x25C8B	UNKNOWN
 Logo	0x25E3B	Unlock	1	load-mode4@0x25E34	UNKNOWN
 Logo	0x25E60	DetachSprite	2	load-mode4@0x25E52	UNKNOWN
 Logo	0x25E91	DetachSprite	2	load-mode4@0x25E83	UNKNOWN
-Logo	0x25EBB	DeleteContents	1	declared-local-titleSkin:ResourceManager@0x2554F	UNKNOWN
-Title	0x25FAE	LoadResource	2	declared-local-titleSkin:ResourceManager@0x25F53	UNKNOWN
-Title	0x26095	AttachImage	2	declared-local-sprBase:Sprite@0x25FD1	UNKNOWN
+Logo	0x25EBB	DeleteContents	1	local-ref-index0@0x25EB4 -> CFG-edge-invalidated@0x25C8B	UNKNOWN
+Title	0x25FAE	LoadResource	2	local-ref-index0@0x25F8E -> new-local:titleSkin:ResourceManager@0x25F53	UNKNOWN
+Title	0x26095	AttachImage	2	local-ref-index1@0x2606B -> new-local:sprBase:Sprite@0x25FD1	UNKNOWN
 Title	0x260CB	AddSprite	3	load-mode4@0x260B6	UNKNOWN
-Title	0x260F6	SetTransparency	2	declared-local-sprBase:Sprite@0x25FD1	UNKNOWN
-Title	0x2612D	SetVisible	2	declared-local-sprBase:Sprite@0x25FD1	UNKNOWN
-Title	0x26176	AttachImage	2	declared-local-sprLogo:Sprite@0x25FF6	UNKNOWN
+Title	0x260F6	SetTransparency	2	local-ref-index1@0x260E8 -> new-local:sprBase:Sprite@0x25FD1	UNKNOWN
+Title	0x2612D	SetVisible	2	local-ref-index1@0x2611F -> new-local:sprBase:Sprite@0x25FD1	UNKNOWN
+Title	0x26176	AttachImage	2	local-ref-index2@0x2614C -> new-local:sprLogo:Sprite@0x25FF6	UNKNOWN
 Title	0x261AC	AddSprite	3	load-mode4@0x26197	UNKNOWN
-Title	0x261D7	SetTransparency	2	declared-local-sprLogo:Sprite@0x25FF6	UNKNOWN
-Title	0x26215	MovePosition	3	declared-local-sprLogo:Sprite@0x25FF6	UNKNOWN
-Title	0x26246	SetVisible	2	declared-local-sprLogo:Sprite@0x25FF6	UNKNOWN
-Title	0x262A5	AttachImage	2	declared-local-sprSubLogo:Sprite@0x2601B	UNKNOWN
+Title	0x261D7	SetTransparency	2	local-ref-index2@0x261C9 -> new-local:sprLogo:Sprite@0x25FF6	UNKNOWN
+Title	0x26215	MovePosition	3	local-ref-index2@0x26200 -> new-local:sprLogo:Sprite@0x25FF6	UNKNOWN
+Title	0x26246	SetVisible	2	local-ref-index2@0x26238 -> new-local:sprLogo:Sprite@0x25FF6	UNKNOWN
+Title	0x262A5	AttachImage	2	local-ref-index3@0x2627B -> CFG-edge-invalidated@0x26275	UNKNOWN
 Title	0x262E4	AddSprite	3	load-mode4@0x262C6	UNKNOWN
-Title	0x2630F	SetTransparency	2	declared-local-sprSubLogo:Sprite@0x2601B	UNKNOWN
-Title	0x2634D	MovePosition	3	declared-local-sprSubLogo:Sprite@0x2601B	UNKNOWN
-Title	0x2637E	SetVisible	2	declared-local-sprSubLogo:Sprite@0x2601B	UNKNOWN
-Title	0x263E2	AttachImage	2	declared-local-sprSubLogo:Sprite@0x2601B	UNKNOWN
+Title	0x2630F	SetTransparency	2	local-ref-index3@0x26301 -> CFG-edge-invalidated@0x26275	UNKNOWN
+Title	0x2634D	MovePosition	3	local-ref-index3@0x26338 -> CFG-edge-invalidated@0x26275	UNKNOWN
+Title	0x2637E	SetVisible	2	local-ref-index3@0x26370 -> CFG-edge-invalidated@0x26275	UNKNOWN
+Title	0x263E2	AttachImage	2	local-ref-index3@0x263B8 -> CFG-edge-invalidated@0x263B2	UNKNOWN
 Title	0x26421	AddSprite	3	load-mode4@0x26403	UNKNOWN
-Title	0x2644C	SetTransparency	2	declared-local-sprSubLogo:Sprite@0x2601B	UNKNOWN
-Title	0x2648A	MovePosition	3	declared-local-sprSubLogo:Sprite@0x2601B	UNKNOWN
-Title	0x264BB	SetVisible	2	declared-local-sprSubLogo:Sprite@0x2601B	UNKNOWN
-Title	0x26523	CreateFormPage	3	declared-local-titleSkin:ResourceManager@0x25F53	UNKNOWN
-Title	0x26592	CreateFormPage	3	declared-local-titleSkin:ResourceManager@0x25F53	UNKNOWN
-Title	0x26624	CreateFormPage	3	declared-local-titleSkin:ResourceManager@0x25F53	UNKNOWN
-Title	0x2669D	CreateFormPage	3	declared-local-titleSkin:ResourceManager@0x25F53	UNKNOWN
-Title	0x266F6	CreateFormPage	3	declared-local-titleSkin:ResourceManager@0x25F53	UNKNOWN
-Title	0x26732	MovePosition	3	declared-local-sprMenu:Sprite@0x26046	UNKNOWN
+Title	0x2644C	SetTransparency	2	local-ref-index3@0x2643E -> CFG-edge-invalidated@0x263B2	UNKNOWN
+Title	0x2648A	MovePosition	3	local-ref-index3@0x26475 -> CFG-edge-invalidated@0x263B2	UNKNOWN
+Title	0x264BB	SetVisible	2	local-ref-index3@0x264AD -> CFG-edge-invalidated@0x263B2	UNKNOWN
+Title	0x26523	CreateFormPage	3	local-ref-index0@0x264F0 -> CFG-edge-invalidated@0x264EA	UNKNOWN
+Title	0x26592	CreateFormPage	3	local-ref-index0@0x26565 -> CFG-edge-invalidated@0x2655F	UNKNOWN
+Title	0x26624	CreateFormPage	3	local-ref-index0@0x265ED -> CFG-edge-invalidated@0x265E7	UNKNOWN
+Title	0x2669D	CreateFormPage	3	local-ref-index0@0x26666 -> CFG-edge-invalidated@0x26660	UNKNOWN
+Title	0x266F6	CreateFormPage	3	local-ref-index0@0x266C9 -> CFG-edge-invalidated@0x266C4	UNKNOWN
+Title	0x26732	MovePosition	3	local-ref-index4@0x2671D -> CFG-edge-invalidated@0x266C4	UNKNOWN
 Title	0x2676A	AddSprite	3	load-mode4@0x26755	UNKNOWN
-Title	0x267D7	CreateMessage	3	declared-local-msprVersion:MessageSprite@0x26787	UNKNOWN
-Title	0x2682F	AttachMessageStyle	3	declared-local-msprVersion:MessageSprite@0x26787	UNKNOWN
-Title	0x2687A	SetDefaultMsgSpeed	4	declared-local-msprVersion:MessageSprite@0x26787	UNKNOWN
-Title	0x268D0	MovePosition	3	declared-local-msprVersion:MessageSprite@0x26787	UNKNOWN
-Title	0x26927	OutputMessage	2	declared-local-msprVersion:MessageSprite@0x26787	UNKNOWN
-Title	0x26985	OutputMessage	2	declared-local-msprVersion:MessageSprite@0x26787	UNKNOWN
-Title	0x269CD	OutputMessage	2	declared-local-msprVersion:MessageSprite@0x26787	UNKNOWN
-Title	0x26A00	SetTransparency	2	declared-local-msprVersion:MessageSprite@0x26787	UNKNOWN
-Title	0x26A37	SetVisible	2	declared-local-msprVersion:MessageSprite@0x26787	UNKNOWN
+Title	0x267D7	CreateMessage	3	local-ref-index5@0x267C2 -> new-local:msprVersion:MessageSprite@0x26787	UNKNOWN
+Title	0x2682F	AttachMessageStyle	3	local-ref-index5@0x267FC -> new-local:msprVersion:MessageSprite@0x26787	UNKNOWN
+Title	0x2687A	SetDefaultMsgSpeed	4	local-ref-index5@0x2685E -> new-local:msprVersion:MessageSprite@0x26787	UNKNOWN
+Title	0x268D0	MovePosition	3	local-ref-index5@0x268A9 -> new-local:msprVersion:MessageSprite@0x26787	UNKNOWN
+Title	0x26927	OutputMessage	2	local-ref-index5@0x26909 -> CFG-edge-invalidated@0x26903	UNKNOWN
+Title	0x26985	OutputMessage	2	local-ref-index5@0x26967 -> CFG-edge-invalidated@0x26961	UNKNOWN
+Title	0x269CD	OutputMessage	2	local-ref-index5@0x269AF -> CFG-edge-invalidated@0x269AA	UNKNOWN
+Title	0x26A00	SetTransparency	2	local-ref-index5@0x269F2 -> CFG-edge-invalidated@0x269AA	UNKNOWN
+Title	0x26A37	SetVisible	2	local-ref-index5@0x26A29 -> CFG-edge-invalidated@0x269AA	UNKNOWN
 Title	0x26A6B	AddSprite	3	load-mode4@0x26A56	UNKNOWN
-Title	0x26A96	SetBlendingEnvelope	2	declared-local-msprVersion:MessageSprite@0x26787	UNKNOWN
-Title	0x26AD5	BeginActivation	2	declared-local-msprVersion:MessageSprite@0x26787	UNKNOWN
-Title	0x26B0C	SetTransparency	2	declared-local-sprMenu:Sprite@0x26046	UNKNOWN
-Title	0x26B43	SetVisible	2	declared-local-sprMenu:Sprite@0x26046	UNKNOWN
-Title	0x26C91	GetLength	1	declared-local-brandCall:array@0x26B62	UNKNOWN
-Title	0x26CF7	SetBlendingEnvelope	2	declared-local-sprMenu:Sprite@0x26046	UNKNOWN
-Title	0x26D36	BeginActivation	2	declared-local-sprMenu:Sprite@0x26046	UNKNOWN
-Title	0x26D6D	SetBlendingEnvelope	2	declared-local-sprLogo:Sprite@0x25FF6	UNKNOWN
-Title	0x26DAC	BeginActivation	2	declared-local-sprLogo:Sprite@0x25FF6	UNKNOWN
-Title	0x26DE3	SetBlendingEnvelope	2	declared-local-sprSubLogo:Sprite@0x2601B	UNKNOWN
-Title	0x26E22	BeginActivation	2	declared-local-sprSubLogo:Sprite@0x2601B	UNKNOWN
-Title	0x26E59	SetBlendingEnvelope	2	declared-local-sprBase:Sprite@0x25FD1	UNKNOWN
-Title	0x26E98	BeginActivation	2	declared-local-sprBase:Sprite@0x25FD1	UNKNOWN
+Title	0x26A96	SetBlendingEnvelope	2	local-ref-index5@0x26A88 -> CFG-edge-invalidated@0x269AA	UNKNOWN
+Title	0x26AD5	BeginActivation	2	local-ref-index5@0x26AC7 -> CFG-edge-invalidated@0x269AA	UNKNOWN
+Title	0x26B0C	SetTransparency	2	local-ref-index4@0x26AFE -> CFG-edge-invalidated@0x269AA	UNKNOWN
+Title	0x26B43	SetVisible	2	local-ref-index4@0x26B35 -> CFG-edge-invalidated@0x269AA	UNKNOWN
+Title	0x26C91	GetLength	1	local-ref-index6@0x26C8A -> compound-assignment@0x26C80	UNKNOWN
+Title	0x26CF7	SetBlendingEnvelope	2	local-ref-index4@0x26CE9 -> CFG-edge-invalidated@0x269AA	UNKNOWN
+Title	0x26D36	BeginActivation	2	local-ref-index4@0x26D28 -> CFG-edge-invalidated@0x269AA	UNKNOWN
+Title	0x26D6D	SetBlendingEnvelope	2	local-ref-index2@0x26D5F -> CFG-edge-invalidated@0x269AA	UNKNOWN
+Title	0x26DAC	BeginActivation	2	local-ref-index2@0x26D9E -> CFG-edge-invalidated@0x269AA	UNKNOWN
+Title	0x26DE3	SetBlendingEnvelope	2	local-ref-index3@0x26DD5 -> CFG-edge-invalidated@0x269AA	UNKNOWN
+Title	0x26E22	BeginActivation	2	local-ref-index3@0x26E14 -> CFG-edge-invalidated@0x269AA	UNKNOWN
+Title	0x26E59	SetBlendingEnvelope	2	local-ref-index1@0x26E4B -> CFG-edge-invalidated@0x269AA	UNKNOWN
+Title	0x26E98	BeginActivation	2	local-ref-index1@0x26E8A -> CFG-edge-invalidated@0x269AA	UNKNOWN
 Title	0x26F5B	FlushJoyButtonPushed	1	load-mode4@0x26F54	UNKNOWN
 Title	0x26F9C	FlushCommandQueue	2	load-mode4@0x26F8E	UNKNOWN
-Title	0x2716E	create	2	declared-local-win:LoadSaveWindow@0x27133	UNKNOWN
-Title	0x27193	SetBlendingEnvelope	2	declared-local-sprMenu:Sprite@0x26046	UNKNOWN
-Title	0x271D2	BeginActivation	2	declared-local-sprMenu:Sprite@0x26046	UNKNOWN
-Title	0x27202	show	1	declared-local-win:LoadSaveWindow@0x27133	UNKNOWN
-Title	0x27223	run	1	declared-local-win:LoadSaveWindow@0x27133	UNKNOWN
-Title	0x27244	hide	2	declared-local-win:LoadSaveWindow@0x27133	UNKNOWN
-Title	0x2725E	destroy	1	declared-local-win:LoadSaveWindow@0x27133	UNKNOWN
-Title	0x272B2	SetBlendingEnvelope	2	declared-local-sprMenu:Sprite@0x26046	UNKNOWN
-Title	0x272F1	BeginActivation	2	declared-local-sprMenu:Sprite@0x26046	UNKNOWN
+Title	0x2716E	create	2	local-ref-index10@0x27160 -> new-local:win:LoadSaveWindow@0x27133	UNKNOWN
+Title	0x27193	SetBlendingEnvelope	2	local-ref-index4@0x27185 -> CFG-edge-invalidated@0x27124	UNKNOWN
+Title	0x271D2	BeginActivation	2	local-ref-index4@0x271C4 -> CFG-edge-invalidated@0x27124	UNKNOWN
+Title	0x27202	show	1	local-ref-index10@0x271FB -> new-local:win:LoadSaveWindow@0x27133	UNKNOWN
+Title	0x27223	run	1	local-ref-index10@0x2721C -> new-local:win:LoadSaveWindow@0x27133	UNKNOWN
+Title	0x27244	hide	2	local-ref-index10@0x27236 -> new-local:win:LoadSaveWindow@0x27133	UNKNOWN
+Title	0x2725E	destroy	1	local-ref-index10@0x27257 -> new-local:win:LoadSaveWindow@0x27133	UNKNOWN
+Title	0x272B2	SetBlendingEnvelope	2	local-ref-index4@0x272A4 -> CFG-edge-invalidated@0x2729F	UNKNOWN
+Title	0x272F1	BeginActivation	2	local-ref-index4@0x272E3 -> CFG-edge-invalidated@0x2729F	UNKNOWN
 Title	0x27328	FlushCommandQueue	2	load-mode4@0x2731A	UNKNOWN
-Title	0x2741C	SetBlendingEnvelope	2	declared-local-sprMenu:Sprite@0x26046	UNKNOWN
-Title	0x2745B	BeginActivation	2	declared-local-sprMenu:Sprite@0x26046	UNKNOWN
-Title	0x274C4	create	2	declared-local-win:LoadSaveWindow@0x27133	UNKNOWN
-Title	0x274E2	show	1	declared-local-win:LoadSaveWindow@0x27133	UNKNOWN
-Title	0x274FC	run	1	declared-local-win:LoadSaveWindow@0x27133	UNKNOWN
-Title	0x2751B	SetBlendingEnvelope	2	declared-local-sprMenu:Sprite@0x26046	UNKNOWN
-Title	0x2755A	BeginActivation	2	declared-local-sprMenu:Sprite@0x26046	UNKNOWN
-Title	0x27591	hide	2	declared-local-win:LoadSaveWindow@0x27133	UNKNOWN
-Title	0x275AB	destroy	1	declared-local-win:LoadSaveWindow@0x27133	UNKNOWN
+Title	0x2741C	SetBlendingEnvelope	2	local-ref-index4@0x2740E -> CFG-edge-invalidated@0x27408	UNKNOWN
+Title	0x2745B	BeginActivation	2	local-ref-index4@0x2744D -> CFG-edge-invalidated@0x27408	UNKNOWN
+Title	0x274C4	create	2	local-ref-index10@0x274B6 -> new-local:win:ConfigWindow@0x2748D	UNKNOWN
+Title	0x274E2	show	1	local-ref-index10@0x274DB -> new-local:win:ConfigWindow@0x2748D	UNKNOWN
+Title	0x274FC	run	1	local-ref-index10@0x274F5 -> new-local:win:ConfigWindow@0x2748D	UNKNOWN
+Title	0x2751B	SetBlendingEnvelope	2	local-ref-index4@0x2750D -> CFG-edge-invalidated@0x27408	UNKNOWN
+Title	0x2755A	BeginActivation	2	local-ref-index4@0x2754C -> CFG-edge-invalidated@0x27408	UNKNOWN
+Title	0x27591	hide	2	local-ref-index10@0x27583 -> new-local:win:ConfigWindow@0x2748D	UNKNOWN
+Title	0x275AB	destroy	1	local-ref-index10@0x275A4 -> new-local:win:ConfigWindow@0x2748D	UNKNOWN
 Title	0x275D2	FlushCommandQueue	2	load-mode4@0x275C4	UNKNOWN
 Title	0x276FF	FlushCommandQueue	2	load-mode4@0x276F1	UNKNOWN
 Title	0x2776F	GetJoyButtonPushed	2	load-mode4@0x27761	UNKNOWN
@@ -914,22 +914,22 @@ Title	0x27A87	GetLength	1	element@0x27A79	UNKNOWN
 Title	0x27B47	GetLength	1	element@0x27B39	UNKNOWN
 Title	0x27C03	GetJoyButtonPushed	2	load-mode4@0x27BF5	UNKNOWN
 Title	0x27CD0	GetJoyButtonPushed	2	load-mode4@0x27CC2	UNKNOWN
-Title	0x27DB3	SetBlendingEnvelope	2	declared-local-msprVersion:MessageSprite@0x26787	UNKNOWN
-Title	0x27DF2	SetBlendingEnvelope	2	declared-local-sprLogo:Sprite@0x25FF6	UNKNOWN
-Title	0x27E31	SetBlendingEnvelope	2	declared-local-sprSubLogo:Sprite@0x2601B	UNKNOWN
-Title	0x27E70	SetBlendingEnvelope	2	declared-local-sprBase:Sprite@0x25FD1	UNKNOWN
-Title	0x27EAF	SetBlendingEnvelope	2	declared-local-sprMenu:Sprite@0x26046	UNKNOWN
-Title	0x27F3A	BeginActivation	2	declared-local-msprVersion:MessageSprite@0x26787	UNKNOWN
-Title	0x27F71	BeginActivation	2	declared-local-sprLogo:Sprite@0x25FF6	UNKNOWN
-Title	0x27FA8	BeginActivation	2	declared-local-sprSubLogo:Sprite@0x2601B	UNKNOWN
-Title	0x27FDF	BeginActivation	2	declared-local-sprBase:Sprite@0x25FD1	UNKNOWN
-Title	0x28016	BeginActivation	2	declared-local-sprMenu:Sprite@0x26046	UNKNOWN
+Title	0x27DB3	SetBlendingEnvelope	2	local-ref-index5@0x27DA5 -> CFG-edge-invalidated@0x27D87	UNKNOWN
+Title	0x27DF2	SetBlendingEnvelope	2	local-ref-index2@0x27DE4 -> CFG-edge-invalidated@0x27D87	UNKNOWN
+Title	0x27E31	SetBlendingEnvelope	2	local-ref-index3@0x27E23 -> CFG-edge-invalidated@0x27D87	UNKNOWN
+Title	0x27E70	SetBlendingEnvelope	2	local-ref-index1@0x27E62 -> CFG-edge-invalidated@0x27D87	UNKNOWN
+Title	0x27EAF	SetBlendingEnvelope	2	local-ref-index4@0x27EA1 -> CFG-edge-invalidated@0x27D87	UNKNOWN
+Title	0x27F3A	BeginActivation	2	local-ref-index5@0x27F2C -> CFG-edge-invalidated@0x27F16	UNKNOWN
+Title	0x27F71	BeginActivation	2	local-ref-index2@0x27F63 -> CFG-edge-invalidated@0x27F16	UNKNOWN
+Title	0x27FA8	BeginActivation	2	local-ref-index3@0x27F9A -> CFG-edge-invalidated@0x27F16	UNKNOWN
+Title	0x27FDF	BeginActivation	2	local-ref-index1@0x27FD1 -> CFG-edge-invalidated@0x27F16	UNKNOWN
+Title	0x28016	BeginActivation	2	local-ref-index4@0x28008 -> CFG-edge-invalidated@0x27F16	UNKNOWN
 Title	0x28090	DetachSprite	2	load-mode4@0x28082	UNKNOWN
 Title	0x280C1	DetachSprite	2	load-mode4@0x280B3	UNKNOWN
 Title	0x280F2	DetachSprite	2	load-mode4@0x280E4	UNKNOWN
 Title	0x28123	DetachSprite	2	load-mode4@0x28115	UNKNOWN
 Title	0x28154	DetachSprite	2	load-mode4@0x28146	UNKNOWN
-Title	0x2817E	DeleteContents	1	declared-local-titleSkin:ResourceManager@0x25F53	UNKNOWN
+Title	0x2817E	DeleteContents	1	local-ref-index0@0x28177 -> CFG-edge-invalidated@0x27F16	UNKNOWN
 Talk	0x28274	name	3	load-mode3@0x2825F	UNKNOWN
 Mess	0x282BA	mess	2	load-mode3@0x282AC	UNKNOWN
 Hitret	0x2832F	hitret	3	load-mode3@0x2831A	UNKNOWN
@@ -937,7 +937,7 @@ AddSelect	0x283A1	addSelect	3	load-mode3@0x2838C	UNKNOWN
 StartSelect	0x283ED	startSelect	1	load-mode3@0x283E6	UNKNOWN
 ChkSelect	0x28445	getSelectResult	1	load-mode3@0x2843E	UNKNOWN
 Font	0x284FD	font	5	load-mode3@0x284DA	UNKNOWN
-Change	0x28540	MakeUpper	1	formal-str:string@0x28519	String
+Change	0x28540	MakeUpper	1	local-ref-index0@0x28539 -> enter-local:str:string@0x28519	String
 SetCg	0x28627	setCg	6	load-mode3@0x285FD	UNKNOWN
 SetCg	0x2864A	bustupClear	2	load-mode3@0x2863C	UNKNOWN
 SetCg	0x2868E	zoom	5	load-mode3@0x2866B	UNKNOWN
@@ -973,12 +973,12 @@ Scroll	0x29FD2	scroll	6	load-mode3@0x29FA8	UNKNOWN
 WaitScroll	0x2A016	waitScroll	1	load-mode3@0x2A00F	UNKNOWN
 Zoom	0x2A0FC	zoom	8	load-mode3@0x2A0C4	UNKNOWN
 SaveBmp	0x2A1A4	copyAdvScreen	2	load-mode3@0x2A196	UNKNOWN
-SaveBmp	0x2A213	Open	3	declared-local-file:File@0x2A1C9	UNKNOWN
-SaveBmp	0x2A234	SaveThumbnailImage	2	declared-local-file:File@0x2A1C9	UNKNOWN
-SaveBmp	0x2A26A	Close	1	declared-local-file:File@0x2A1C9	UNKNOWN
-ScPlayMovie	0x2A362	SetTotalVolume	3	declared-local-rs:Resource@0x2A2DF	UNKNOWN
-ScPlayMovie	0x2A3A7	SetTotalVolume	3	declared-local-rs:Resource@0x2A2DF	UNKNOWN
-ScPlayMovie	0x2A41C	SetTotalVolume	3	declared-local-rs:Resource@0x2A2DF	UNKNOWN
+SaveBmp	0x2A213	Open	3	local-ref-index2@0x2A1E4 -> new-local:file:File@0x2A1C9	UNKNOWN
+SaveBmp	0x2A234	SaveThumbnailImage	2	local-ref-index2@0x2A226 -> new-local:file:File@0x2A1C9	UNKNOWN
+SaveBmp	0x2A26A	Close	1	local-ref-index2@0x2A263 -> new-local:file:File@0x2A1C9	UNKNOWN
+ScPlayMovie	0x2A362	SetTotalVolume	3	local-ref-index1@0x2A32E -> CFG-edge-invalidated@0x2A328	UNKNOWN
+ScPlayMovie	0x2A3A7	SetTotalVolume	3	local-ref-index1@0x2A38E -> CFG-edge-invalidated@0x2A389	UNKNOWN
+ScPlayMovie	0x2A41C	SetTotalVolume	3	local-ref-index1@0x2A403 -> CFG-edge-invalidated@0x2A389	UNKNOWN
 MessageFrame::create	0x2A844	CreateSprite	4	load-mode2@0x2A816	UNKNOWN
 MessageFrame::create	0x2A887	SetTransparency	2	load-mode2@0x2A867	UNKNOWN
 MessageFrame::create	0x2A8D0	SetVisible	2	load-mode2@0x2A8B0	UNKNOWN
@@ -1064,8 +1064,8 @@ MessageFrame::destroy	0x2C27F	Release	1	load-mode2@0x2C262	UNKNOWN
 MessageFrame::show	0x2C3C3	isSkip	1	load-mode3@0x2C3BC	UNKNOWN
 MessageFrame::show	0x2C3F2	IsJoyButtonPushing	2	load-mode4@0x2C3E4	UNKNOWN
 MessageFrame::show	0x2C448	SetTransparency	2	load-mode2@0x2C428	UNKNOWN
-MessageFrame::show	0x2C4D7	SetLinear	5	declared-local-bzMag:Bezier2D@0x2C47F	UNKNOWN
-MessageFrame::show	0x2C511	SetAcceleration	3	declared-local-bzMag:Bezier2D@0x2C47F	UNKNOWN
+MessageFrame::show	0x2C4D7	SetLinear	5	local-ref-index3@0x2C4A4 -> new-local:bzMag:Bezier2D@0x2C47F	UNKNOWN
+MessageFrame::show	0x2C511	SetAcceleration	3	local-ref-index3@0x2C4F4 -> new-local:bzMag:Bezier2D@0x2C47F	UNKNOWN
 MessageFrame::show	0x2C560	SetBezierCurve	4	load-mode2@0x2C53A	UNKNOWN
 MessageFrame::show	0x2C5A7	SetBlendingEnvelope	2	load-mode2@0x2C587	UNKNOWN
 MessageFrame::show	0x2C5F8	BeginActivation	2	load-mode2@0x2C5D8	UNKNOWN
@@ -1135,57 +1135,57 @@ MessageFrame::enableQLoad	0x2E8BE	SetTransparency	3	load-mode2@0x2E88B	UNKNOWN
 MessageFrame::enableQLoad	0x2E91A	Enable	3	load-mode2@0x2E8E7	UNKNOWN
 MessageFrame::enableQLoad	0x2E969	SetTransparency	3	load-mode2@0x2E936	UNKNOWN
 MessageFrame::enableQLoad	0x2E9C5	Enable	3	load-mode2@0x2E992	UNKNOWN
-Load	0x2ED26	Open	3	declared-local-file:File@0x2ECE5	UNKNOWN
-Load	0x2ED54	LoadObject	2	declared-local-file:File@0x2ECE5	UNKNOWN
-Load	0x2ED7B	Close	1	declared-local-file:File@0x2ECE5	UNKNOWN
+Load	0x2ED26	Open	3	local-ref-index1@0x2ED00 -> new-local:file:File@0x2ECE5	UNKNOWN
+Load	0x2ED54	LoadObject	2	local-ref-index1@0x2ED46 -> new-local:file:File@0x2ECE5	UNKNOWN
+Load	0x2ED7B	Close	1	local-ref-index1@0x2ED74 -> new-local:file:File@0x2ECE5	UNKNOWN
 Load	0x2EE7F	Lock	1	load-mode4@0x2EE78	UNKNOWN
 Save	0x2EFA0	Lock	1	load-mode4@0x2EF99	UNKNOWN
-Save	0x2EFC3	GetType	1	formal-arrayHideSpr:reference@0x2EEB3	UNKNOWN
-Save	0x2F013	GetLength	1	formal-arrayHideSpr:reference@0x2EEB3	UNKNOWN
+Save	0x2EFC3	GetType	1	local-ref-index2@0x2EFBC -> enter-local:arrayHideSpr:reference@0x2EEB3	UNKNOWN
+Save	0x2F013	GetLength	1	local-ref-index2@0x2F00C -> CFG-edge-invalidated@0x2EFEE	UNKNOWN
 Save	0x2F055	GetTransparency	1	element-indirect@0x2F054	UNKNOWN
 Save	0x2F096	SetTransparency	2	element-indirect@0x2F08E	UNKNOWN
-Save	0x2F0DC	GetType	1	formal-arrayShowSpr:reference@0x2EEB3	UNKNOWN
-Save	0x2F12C	GetLength	1	formal-arrayShowSpr:reference@0x2EEB3	UNKNOWN
+Save	0x2F0DC	GetType	1	local-ref-index3@0x2F0D5 -> CFG-edge-invalidated@0x2F0D0	UNKNOWN
+Save	0x2F12C	GetLength	1	local-ref-index3@0x2F125 -> CFG-edge-invalidated@0x2F107	UNKNOWN
 Save	0x2F16E	GetTransparency	1	element-indirect@0x2F16D	UNKNOWN
 Save	0x2F1AF	SetTransparency	2	element-indirect@0x2F1A7	UNKNOWN
 Save	0x2F1F5	Refresh	1	load-mode4@0x2F1EE	UNKNOWN
-Save	0x2F263	CreateSprite	4	declared-local-sprScreen:Sprite@0x2F20E	UNKNOWN
+Save	0x2F263	CreateSprite	4	local-ref-index7@0x2F237 -> new-local:sprScreen:Sprite@0x2F20E	UNKNOWN
 Save	0x2F2BF	GetParameter	2	load-mode4@0x2F2B1	UNKNOWN
-Save	0x2F2F7	DrawImage	3	declared-local-sprScreen:Sprite@0x2F20E	UNKNOWN
+Save	0x2F2F7	DrawImage	3	local-ref-index7@0x2F2E2 -> new-local:sprScreen:Sprite@0x2F20E	UNKNOWN
 Save	0x2F430	isToneFilter	1	load-mode3@0x2F429	UNKNOWN
 Save	0x2F47D	getToneFilter	1	load-mode3@0x2F476	UNKNOWN
 Save	0x2F4C8	getMessageView	1	load-mode3@0x2F4C1	UNKNOWN
 Save	0x2F50F	isZoom	1	load-mode3@0x2F508	UNKNOWN
 Save	0x2F54E	getZoomParam	1	load-mode3@0x2F547	UNKNOWN
 Save	0x2F616	Remove	1	element@0x2F5FE	UNKNOWN
-Save	0x2F719	Open	3	declared-local-file:File@0x2F6CF	UNKNOWN
-Save	0x2F774	SaveThumbnailImage	4	declared-local-file:File@0x2F6CF	UNKNOWN
+Save	0x2F719	Open	3	local-ref-index10@0x2F6EA -> new-local:file:File@0x2F6CF	UNKNOWN
+Save	0x2F774	SaveThumbnailImage	4	local-ref-index10@0x2F758 -> CFG-edge-invalidated@0x2F752	UNKNOWN
 Save	0x2F80D	Left	2	element@0x2F7F0	UNKNOWN
-Save	0x2F836	LoadImage	2	declared-local-sprThumb:Sprite@0x2F7B1	UNKNOWN
-Save	0x2F885	SaveThumbnailImage	4	declared-local-file:File@0x2F6CF	UNKNOWN
-Save	0x2F8C3	SaveObject	2	declared-local-file:File@0x2F6CF	UNKNOWN
-Save	0x2F8E9	Close	1	declared-local-file:File@0x2F6CF	UNKNOWN
-Save	0x2F955	GetType	1	formal-arrayHideSpr:reference@0x2EEB3	UNKNOWN
-Save	0x2F9A5	GetLength	1	formal-arrayHideSpr:reference@0x2EEB3	UNKNOWN
+Save	0x2F836	LoadImage	2	local-ref-index11@0x2F7D8 -> new-local:sprThumb:Sprite@0x2F7B1	UNKNOWN
+Save	0x2F885	SaveThumbnailImage	4	local-ref-index10@0x2F869 -> CFG-edge-invalidated@0x2F863	UNKNOWN
+Save	0x2F8C3	SaveObject	2	local-ref-index10@0x2F8B5 -> CFG-edge-invalidated@0x2F863	UNKNOWN
+Save	0x2F8E9	Close	1	local-ref-index10@0x2F8E2 -> CFG-edge-invalidated@0x2F863	UNKNOWN
+Save	0x2F955	GetType	1	local-ref-index2@0x2F94E -> CFG-edge-invalidated@0x2F90E	UNKNOWN
+Save	0x2F9A5	GetLength	1	local-ref-index2@0x2F99E -> CFG-edge-invalidated@0x2F980	UNKNOWN
 Save	0x2F9E7	SetTransparency	2	element-indirect@0x2F9D7	UNKNOWN
-Save	0x2FA2D	GetType	1	formal-arrayShowSpr:reference@0x2EEB3	UNKNOWN
-Save	0x2FA7D	GetLength	1	formal-arrayShowSpr:reference@0x2EEB3	UNKNOWN
+Save	0x2FA2D	GetType	1	local-ref-index3@0x2FA26 -> CFG-edge-invalidated@0x2FA21	UNKNOWN
+Save	0x2FA7D	GetLength	1	local-ref-index3@0x2FA76 -> CFG-edge-invalidated@0x2FA58	UNKNOWN
 Save	0x2FABF	SetTransparency	2	element-indirect@0x2FAAF	UNKNOWN
 Save	0x2FB05	Unlock	1	load-mode4@0x2FAFE	UNKNOWN
 NormalSave	0x2FCB5	get	2	element@0x2FC9A	UNKNOWN
 NormalSave	0x2FCF1	get	2	element@0x2FCD6	UNKNOWN
-NormalSave	0x2FD39	GetLength	1	declared-local-mess:string@0x2FC7D	UNKNOWN
-NormalSave	0x2FD6B	Char	2	declared-local-mess:string@0x2FC7D	UNKNOWN
-NormalSave	0x2FDBC	Middle	2	declared-local-mess:string@0x2FC7D	UNKNOWN
-NormalSave	0x2FDF3	Replace	3	declared-local-comment:string@0x2FD04	UNKNOWN
-NormalSave	0x2FE30	Replace	3	declared-local-comment:string@0x2FD04	UNKNOWN
-NormalSave	0x2FE52	GetLength	1	declared-local-comment:string@0x2FD04	UNKNOWN
-NormalSave	0x2FE92	Left	2	declared-local-comment:string@0x2FD04	UNKNOWN
+NormalSave	0x2FD39	GetLength	1	local-ref-index4@0x2FD32 -> assigned@0x2FD01 from call-result@0x2FCF1	UNKNOWN
+NormalSave	0x2FD6B	Char	2	local-ref-index4@0x2FD5D -> CFG-edge-invalidated@0x2FD57	UNKNOWN
+NormalSave	0x2FDBC	Middle	2	local-ref-index4@0x2FDAE -> CFG-edge-invalidated@0x2FDA2	UNKNOWN
+NormalSave	0x2FDF3	Replace	3	local-ref-index5@0x2FDDC -> compound-assignment@0x2FDD2	UNKNOWN
+NormalSave	0x2FE30	Replace	3	local-ref-index5@0x2FE15 -> assigned@0x2FE0B from call-result@0x2FDF3	UNKNOWN
+NormalSave	0x2FE52	GetLength	1	local-ref-index5@0x2FE4B -> assigned@0x2FE48 from call-result@0x2FE30	UNKNOWN
+NormalSave	0x2FE92	Left	2	local-ref-index5@0x2FE84 -> CFG-edge-invalidated@0x2FE77	UNKNOWN
 QuickSave	0x30180	get	2	element@0x30165	UNKNOWN
 QuickSave	0x301C8	get	2	element@0x301AD	UNKNOWN
 QuickSave	0x30204	get	2	element@0x301E9	UNKNOWN
-QuickSave	0x3021E	GetLength	1	declared-local-comment:string@0x30149	UNKNOWN
-QuickSave	0x3025E	Left	2	declared-local-comment:string@0x30149	UNKNOWN
+QuickSave	0x3021E	GetLength	1	local-ref-index0@0x30217 -> compound-assignment@0x30214	UNKNOWN
+QuickSave	0x3025E	Left	2	local-ref-index0@0x30250 -> CFG-edge-invalidated@0x30243	UNKNOWN
 EnterLoad	0x3042D	clear	1	element@0x30419	UNKNOWN
 LeaveLoad	0x30490	flushUpdate	1	load-mode3@0x30489	UNKNOWN
 LeaveLoad	0x30590	GetLength	1	element@0x30578	UNKNOWN
@@ -1253,14 +1253,14 @@ LoadSaveWindow::create	0x32018	SetVisible	2	element-indirect@0x32010	UNKNOWN
 LoadSaveWindow::create	0x32084	AddSprite	3	element-indirect@0x3205D	UNKNOWN
 LoadSaveWindow::destroy	0x32331	DetachAllSprite	1	load-mode2@0x3231C	UNKNOWN
 LoadSaveWindow::destroy	0x32378	DetachSprite	2	load-mode4@0x3235A	UNKNOWN
-LoadSaveWindow::show	0x32477	SetLinear	5	declared-local-bzMag:Bezier2D@0x3241F	UNKNOWN
-LoadSaveWindow::show	0x324B1	SetAcceleration	3	declared-local-bzMag:Bezier2D@0x3241F	UNKNOWN
+LoadSaveWindow::show	0x32477	SetLinear	5	local-ref-index1@0x32444 -> new-local:bzMag:Bezier2D@0x3241F	UNKNOWN
+LoadSaveWindow::show	0x324B1	SetAcceleration	3	local-ref-index1@0x32494 -> new-local:bzMag:Bezier2D@0x3241F	UNKNOWN
 LoadSaveWindow::show	0x324FC	SetBezierCurve	4	load-mode2@0x324DA	UNKNOWN
 LoadSaveWindow::show	0x3253F	SetBlendingEnvelope	2	load-mode2@0x32523	UNKNOWN
 LoadSaveWindow::show	0x3258C	BeginActivation	2	load-mode2@0x32570	UNKNOWN
 LoadSaveWindow::show	0x325D7	SetTransparency	2	load-mode2@0x325BB	UNKNOWN
-LoadSaveWindow::hide	0x326EB	SetLinear	5	declared-local-bzMag:Bezier2D@0x32693	UNKNOWN
-LoadSaveWindow::hide	0x32725	SetAcceleration	3	declared-local-bzMag:Bezier2D@0x32693	UNKNOWN
+LoadSaveWindow::hide	0x326EB	SetLinear	5	local-ref-index2@0x326B8 -> new-local:bzMag:Bezier2D@0x32693	UNKNOWN
+LoadSaveWindow::hide	0x32725	SetAcceleration	3	local-ref-index2@0x32708 -> new-local:bzMag:Bezier2D@0x32693	UNKNOWN
 LoadSaveWindow::hide	0x32770	SetBezierCurve	4	load-mode2@0x3274E	UNKNOWN
 LoadSaveWindow::hide	0x327B3	SetBlendingEnvelope	2	load-mode2@0x32797	UNKNOWN
 LoadSaveWindow::hide	0x32800	BeginActivation	2	load-mode2@0x327E4	UNKNOWN
@@ -1285,8 +1285,8 @@ LoadSaveWindow::setPage	0x33686	Enable	3	load-mode2@0x33646	UNKNOWN
 LoadSaveWindow::setPage	0x336BC	Unlock	1	load-mode4@0x336B5	UNKNOWN
 LoadSaveWindow::loadsave	0x33945	GetVertScrollPos	2	load-mode2@0x33915	UNKNOWN
 LoadSaveWindow::loadsave	0x339F1	GetVertScrollPos	2	load-mode2@0x339C1	UNKNOWN
-LoadSaveWindow::run	0x33AE2	GetType	1	formal-arrayHideSpr:reference@0x33A46	UNKNOWN
-LoadSaveWindow::run	0x33B34	GetLength	1	formal-arrayHideSpr:reference@0x33A46	UNKNOWN
+LoadSaveWindow::run	0x33AE2	GetType	1	local-ref-index1@0x33ADB -> enter-local:arrayHideSpr:reference@0x33A46	UNKNOWN
+LoadSaveWindow::run	0x33B34	GetLength	1	local-ref-index1@0x33B2D -> CFG-edge-invalidated@0x33B0D	UNKNOWN
 LoadSaveWindow::run	0x33BE6	FlushJoyButtonPushed	1	load-mode4@0x33BDF	UNKNOWN
 LoadSaveWindow::run	0x33C27	FlushCommandQueue	2	load-mode4@0x33C19	UNKNOWN
 LoadSaveWindow::run	0x33D96	IsMatchUsage	3	element@0x33D28	UNKNOWN
@@ -1356,7 +1356,7 @@ ConfigWindow::destroy	0x35F44	IsButtonChecked	2	load-mode2@0x35F16	UNKNOWN
 ConfigWindow::destroy	0x35FD4	GetHorzScrollPos	2	load-mode2@0x35F96	UNKNOWN
 ConfigWindow::destroy	0x36044	DetachSprite	2	load-mode4@0x36028	UNKNOWN
 ConfigWindow::applyToSysytem	0x361C5	GetHorzScrollPos	2	load-mode2@0x36195	UNKNOWN
-ConfigWindow::applyToSysytem	0x362B7	GetLength	1	declared-local-list:array@0x36256	UNKNOWN
+ConfigWindow::applyToSysytem	0x362B7	GetLength	1	local-ref-index1@0x362B0 -> new-local:list:array@0x36256	Array
 ConfigWindow::applyToSysytem	0x36383	GetHorzScrollPos	2	load-mode2@0x36355	UNKNOWN
 ConfigWindow::applyToSysytem	0x36411	GetHorzScrollPos	2	load-mode2@0x363DB	UNKNOWN
 ConfigWindow::applyToSysytem	0x364F9	GetHorzScrollPos	2	load-mode2@0x364C5	UNKNOWN
@@ -1384,8 +1384,8 @@ ConfigWindow::apply	0x36F4E	CheckButton	3	load-mode2@0x36F11	UNKNOWN
 ConfigWindow::apply	0x36FD0	CheckButton	3	load-mode2@0x36F9B	UNKNOWN
 ConfigWindow::apply	0x3702B	CheckButton	3	load-mode2@0x36FF6	UNKNOWN
 ConfigWindow::apply	0x370B1	SetHorzScrollPos	3	load-mode2@0x3704C	UNKNOWN
-ConfigWindow::show	0x371B4	SetLinear	5	declared-local-bzMag:Bezier2D@0x3715C	UNKNOWN
-ConfigWindow::show	0x371EE	SetAcceleration	3	declared-local-bzMag:Bezier2D@0x3715C	UNKNOWN
+ConfigWindow::show	0x371B4	SetLinear	5	local-ref-index1@0x37181 -> new-local:bzMag:Bezier2D@0x3715C	UNKNOWN
+ConfigWindow::show	0x371EE	SetAcceleration	3	local-ref-index1@0x371D1 -> new-local:bzMag:Bezier2D@0x3715C	UNKNOWN
 ConfigWindow::show	0x37239	SetBezierCurve	4	load-mode2@0x37217	UNKNOWN
 ConfigWindow::show	0x3727C	SetBlendingEnvelope	2	load-mode2@0x37260	UNKNOWN
 ConfigWindow::show	0x372C9	BeginActivation	2	load-mode2@0x372AD	UNKNOWN
@@ -1402,7 +1402,7 @@ ConfigWindow::run	0x37A9D	FlushCommandQueue	2	load-mode4@0x37A8F	UNKNOWN
 ConfigWindow::run	0x37B39	GetHorzScrollPos	2	load-mode2@0x37B09	UNKNOWN
 ConfigWindow::run	0x37BA1	FlushCommandQueue	2	load-mode4@0x37B93	UNKNOWN
 ConfigWindow::run	0x37C60	IsButtonChecked	2	load-mode2@0x37C2E	UNKNOWN
-ConfigWindow::run	0x37D23	GetLength	1	declared-local-list:array@0x37CC2	UNKNOWN
+ConfigWindow::run	0x37D23	GetLength	1	local-ref-index2@0x37D1C -> new-local:list:array@0x37CC2	Array
 ConfigWindow::run	0x37DCF	FlushCommandQueue	2	load-mode4@0x37DC1	UNKNOWN
 ConfigWindow::run	0x37E67	GetHorzScrollPos	2	load-mode2@0x37E39	UNKNOWN
 ConfigWindow::run	0x37ECD	FlushCommandQueue	2	load-mode4@0x37EBF	UNKNOWN
@@ -1428,48 +1428,48 @@ ConfigWindow::run	0x38AC6	Enable	2	load-mode2@0x38AAA	UNKNOWN
 ConfigWindow::voiceDetails	0x38B4C	Enable	2	load-mode2@0x38B30	UNKNOWN
 ConfigWindow::voiceDetails	0x38BCD	CreateFormPage	3	load-mode4@0x38B8E	UNKNOWN
 ConfigWindow::voiceDetails	0x38C35	GetInfo	1	load-mode2@0x38C20	UNKNOWN
-ConfigWindow::voiceDetails	0x38D05	GetInfo	1	declared-local-sprDetails:Sprite@0x38B63	UNKNOWN
-ConfigWindow::voiceDetails	0x38D59	GetParameter	2	declared-local-sprDetails:Sprite@0x38B63	UNKNOWN
-ConfigWindow::voiceDetails	0x38E5F	SetParameter	2	declared-local-sprDetails:Sprite@0x38B63	UNKNOWN
-ConfigWindow::voiceDetails	0x38E90	SetTransparency	2	declared-local-sprDetails:Sprite@0x38B63	UNKNOWN
-ConfigWindow::voiceDetails	0x38EC7	SetVisible	2	declared-local-sprDetails:Sprite@0x38B63	UNKNOWN
-ConfigWindow::voiceDetails	0x38F2F	CheckButton	3	declared-local-sprDetails:Sprite@0x38B63	UNKNOWN
-ConfigWindow::voiceDetails	0x38F9B	CheckButton	3	declared-local-sprDetails:Sprite@0x38B63	UNKNOWN
-ConfigWindow::voiceDetails	0x39003	CheckButton	3	declared-local-sprDetails:Sprite@0x38B63	UNKNOWN
-ConfigWindow::voiceDetails	0x39071	CheckButton	3	declared-local-sprDetails:Sprite@0x38B63	UNKNOWN
-ConfigWindow::voiceDetails	0x390DF	CheckButton	3	declared-local-sprDetails:Sprite@0x38B63	UNKNOWN
-ConfigWindow::voiceDetails	0x3914B	CheckButton	3	declared-local-sprDetails:Sprite@0x38B63	UNKNOWN
-ConfigWindow::voiceDetails	0x391B9	CheckButton	3	declared-local-sprDetails:Sprite@0x38B63	UNKNOWN
-ConfigWindow::voiceDetails	0x39229	CheckButton	3	declared-local-sprDetails:Sprite@0x38B63	UNKNOWN
-ConfigWindow::voiceDetails	0x39295	CheckButton	3	declared-local-sprDetails:Sprite@0x38B63	UNKNOWN
+ConfigWindow::voiceDetails	0x38D05	GetInfo	1	local-ref-index1@0x38CFE -> new-local:sprDetails:Sprite@0x38B63	UNKNOWN
+ConfigWindow::voiceDetails	0x38D59	GetParameter	2	local-ref-index1@0x38D4B -> new-local:sprDetails:Sprite@0x38B63	UNKNOWN
+ConfigWindow::voiceDetails	0x38E5F	SetParameter	2	local-ref-index1@0x38E51 -> new-local:sprDetails:Sprite@0x38B63	UNKNOWN
+ConfigWindow::voiceDetails	0x38E90	SetTransparency	2	local-ref-index1@0x38E82 -> new-local:sprDetails:Sprite@0x38B63	UNKNOWN
+ConfigWindow::voiceDetails	0x38EC7	SetVisible	2	local-ref-index1@0x38EB9 -> new-local:sprDetails:Sprite@0x38B63	UNKNOWN
+ConfigWindow::voiceDetails	0x38F2F	CheckButton	3	local-ref-index1@0x38EE6 -> new-local:sprDetails:Sprite@0x38B63	UNKNOWN
+ConfigWindow::voiceDetails	0x38F9B	CheckButton	3	local-ref-index1@0x38F50 -> new-local:sprDetails:Sprite@0x38B63	UNKNOWN
+ConfigWindow::voiceDetails	0x39003	CheckButton	3	local-ref-index1@0x38FBC -> new-local:sprDetails:Sprite@0x38B63	UNKNOWN
+ConfigWindow::voiceDetails	0x39071	CheckButton	3	local-ref-index1@0x39024 -> new-local:sprDetails:Sprite@0x38B63	UNKNOWN
+ConfigWindow::voiceDetails	0x390DF	CheckButton	3	local-ref-index1@0x39092 -> new-local:sprDetails:Sprite@0x38B63	UNKNOWN
+ConfigWindow::voiceDetails	0x3914B	CheckButton	3	local-ref-index1@0x39100 -> new-local:sprDetails:Sprite@0x38B63	UNKNOWN
+ConfigWindow::voiceDetails	0x391B9	CheckButton	3	local-ref-index1@0x3916C -> new-local:sprDetails:Sprite@0x38B63	UNKNOWN
+ConfigWindow::voiceDetails	0x39229	CheckButton	3	local-ref-index1@0x391DA -> new-local:sprDetails:Sprite@0x38B63	UNKNOWN
+ConfigWindow::voiceDetails	0x39295	CheckButton	3	local-ref-index1@0x3924A -> new-local:sprDetails:Sprite@0x38B63	UNKNOWN
 ConfigWindow::voiceDetails	0x392D4	AddSprite	3	load-mode4@0x392B6	UNKNOWN
-ConfigWindow::voiceDetails	0x39386	SetLinear	5	declared-local-bzMag:Bezier2D@0x3932E	UNKNOWN
-ConfigWindow::voiceDetails	0x393C0	SetAcceleration	3	declared-local-bzMag:Bezier2D@0x3932E	UNKNOWN
-ConfigWindow::voiceDetails	0x393FD	SetBezierCurve	4	declared-local-sprDetails:Sprite@0x38B63	UNKNOWN
-ConfigWindow::voiceDetails	0x39432	SetBlendingEnvelope	2	declared-local-sprDetails:Sprite@0x38B63	UNKNOWN
-ConfigWindow::voiceDetails	0x39471	BeginActivation	2	declared-local-sprDetails:Sprite@0x38B63	UNKNOWN
+ConfigWindow::voiceDetails	0x39386	SetLinear	5	local-ref-index5@0x39353 -> new-local:bzMag:Bezier2D@0x3932E	UNKNOWN
+ConfigWindow::voiceDetails	0x393C0	SetAcceleration	3	local-ref-index5@0x393A3 -> new-local:bzMag:Bezier2D@0x3932E	UNKNOWN
+ConfigWindow::voiceDetails	0x393FD	SetBezierCurve	4	local-ref-index1@0x393E9 -> CFG-edge-invalidated@0x3931F	UNKNOWN
+ConfigWindow::voiceDetails	0x39432	SetBlendingEnvelope	2	local-ref-index1@0x39424 -> CFG-edge-invalidated@0x3931F	UNKNOWN
+ConfigWindow::voiceDetails	0x39471	BeginActivation	2	local-ref-index1@0x39463 -> CFG-edge-invalidated@0x3931F	UNKNOWN
 ConfigWindow::voiceDetails	0x394B6	SetBlendingEnvelope	2	load-mode2@0x3949A	UNKNOWN
 ConfigWindow::voiceDetails	0x39503	BeginActivation	2	load-mode2@0x394E7	UNKNOWN
-ConfigWindow::voiceDetails	0x39540	SetTransparency	2	declared-local-sprDetails:Sprite@0x38B63	UNKNOWN
+ConfigWindow::voiceDetails	0x39540	SetTransparency	2	local-ref-index1@0x39532 -> CFG-edge-invalidated@0x3952D	UNKNOWN
 ConfigWindow::voiceDetails	0x39585	SetTransparency	2	load-mode2@0x39569	UNKNOWN
 ConfigWindow::voiceDetails	0x395B5	FlushJoyButtonPushed	1	load-mode4@0x395AE	UNKNOWN
 ConfigWindow::voiceDetails	0x395F6	FlushCommandQueue	2	load-mode4@0x395E8	UNKNOWN
 ConfigWindow::voiceDetails	0x396AA	GetJoyButtonPushed	2	load-mode4@0x3969C	UNKNOWN
-ConfigWindow::voiceDetails	0x3975A	SetBlendingEnvelope	2	declared-local-sprDetails:Sprite@0x38B63	UNKNOWN
-ConfigWindow::voiceDetails	0x39799	BeginActivation	2	declared-local-sprDetails:Sprite@0x38B63	UNKNOWN
+ConfigWindow::voiceDetails	0x3975A	SetBlendingEnvelope	2	local-ref-index1@0x3974C -> CFG-edge-invalidated@0x39746	UNKNOWN
+ConfigWindow::voiceDetails	0x39799	BeginActivation	2	local-ref-index1@0x3978B -> CFG-edge-invalidated@0x39746	UNKNOWN
 ConfigWindow::voiceDetails	0x397DE	SetBlendingEnvelope	2	load-mode2@0x397C2	UNKNOWN
 ConfigWindow::voiceDetails	0x3982B	BeginActivation	2	load-mode2@0x3980F	UNKNOWN
-ConfigWindow::voiceDetails	0x39867	SetTransparency	2	declared-local-sprDetails:Sprite@0x38B63	UNKNOWN
+ConfigWindow::voiceDetails	0x39867	SetTransparency	2	local-ref-index1@0x39859 -> CFG-edge-invalidated@0x39854	UNKNOWN
 ConfigWindow::voiceDetails	0x398AC	SetTransparency	2	load-mode2@0x39890	UNKNOWN
-ConfigWindow::voiceDetails	0x3991E	IsButtonChecked	2	declared-local-sprDetails:Sprite@0x38B63	UNKNOWN
-ConfigWindow::voiceDetails	0x3999D	IsButtonChecked	2	declared-local-sprDetails:Sprite@0x38B63	UNKNOWN
-ConfigWindow::voiceDetails	0x39A18	IsButtonChecked	2	declared-local-sprDetails:Sprite@0x38B63	UNKNOWN
-ConfigWindow::voiceDetails	0x39A99	IsButtonChecked	2	declared-local-sprDetails:Sprite@0x38B63	UNKNOWN
-ConfigWindow::voiceDetails	0x39B1A	IsButtonChecked	2	declared-local-sprDetails:Sprite@0x38B63	UNKNOWN
-ConfigWindow::voiceDetails	0x39B99	IsButtonChecked	2	declared-local-sprDetails:Sprite@0x38B63	UNKNOWN
-ConfigWindow::voiceDetails	0x39C1A	IsButtonChecked	2	declared-local-sprDetails:Sprite@0x38B63	UNKNOWN
-ConfigWindow::voiceDetails	0x39C9D	IsButtonChecked	2	declared-local-sprDetails:Sprite@0x38B63	UNKNOWN
-ConfigWindow::voiceDetails	0x39D1C	IsButtonChecked	2	declared-local-sprDetails:Sprite@0x38B63	UNKNOWN
+ConfigWindow::voiceDetails	0x3991E	IsButtonChecked	2	local-ref-index1@0x39902 -> CFG-edge-invalidated@0x39854	UNKNOWN
+ConfigWindow::voiceDetails	0x3999D	IsButtonChecked	2	local-ref-index1@0x3997F -> CFG-edge-invalidated@0x39854	UNKNOWN
+ConfigWindow::voiceDetails	0x39A18	IsButtonChecked	2	local-ref-index1@0x399FE -> CFG-edge-invalidated@0x39854	UNKNOWN
+ConfigWindow::voiceDetails	0x39A99	IsButtonChecked	2	local-ref-index1@0x39A79 -> CFG-edge-invalidated@0x39854	UNKNOWN
+ConfigWindow::voiceDetails	0x39B1A	IsButtonChecked	2	local-ref-index1@0x39AFA -> CFG-edge-invalidated@0x39854	UNKNOWN
+ConfigWindow::voiceDetails	0x39B99	IsButtonChecked	2	local-ref-index1@0x39B7B -> CFG-edge-invalidated@0x39854	UNKNOWN
+ConfigWindow::voiceDetails	0x39C1A	IsButtonChecked	2	local-ref-index1@0x39BFA -> CFG-edge-invalidated@0x39854	UNKNOWN
+ConfigWindow::voiceDetails	0x39C9D	IsButtonChecked	2	local-ref-index1@0x39C7B -> CFG-edge-invalidated@0x39854	UNKNOWN
+ConfigWindow::voiceDetails	0x39D1C	IsButtonChecked	2	local-ref-index1@0x39CFE -> CFG-edge-invalidated@0x39854	UNKNOWN
 ConfigWindow::voiceDetails	0x39D5E	DetachSprite	2	load-mode4@0x39D50	UNKNOWN
 ConfigWindow::voiceDetails	0x39D9D	Enable	2	load-mode2@0x39D81	UNKNOWN
 HistoryWindow::create	0x39F87	CreateFormPage	3	load-mode4@0x39F44	UNKNOWN
@@ -1498,8 +1498,8 @@ HistoryWindow::create	0x3A90F	SetVertScrollRange	3	load-mode2@0x3A8C4	UNKNOWN
 HistoryWindow::create	0x3A989	SetVertScrollPos	3	load-mode2@0x3A93E	UNKNOWN
 HistoryWindow::destroy	0x3AA3E	DetachAllSprite	1	load-mode2@0x3AA29	UNKNOWN
 HistoryWindow::destroy	0x3AA83	DetachSprite	2	load-mode4@0x3AA67	UNKNOWN
-HistoryWindow::show	0x3AB80	SetLinear	5	declared-local-bzMag:Bezier2D@0x3AB28	UNKNOWN
-HistoryWindow::show	0x3ABBA	SetAcceleration	3	declared-local-bzMag:Bezier2D@0x3AB28	UNKNOWN
+HistoryWindow::show	0x3AB80	SetLinear	5	local-ref-index1@0x3AB4D -> new-local:bzMag:Bezier2D@0x3AB28	UNKNOWN
+HistoryWindow::show	0x3ABBA	SetAcceleration	3	local-ref-index1@0x3AB9D -> new-local:bzMag:Bezier2D@0x3AB28	UNKNOWN
 HistoryWindow::show	0x3AC05	SetBezierCurve	4	load-mode2@0x3ABE3	UNKNOWN
 HistoryWindow::show	0x3AC48	SetBlendingEnvelope	2	load-mode2@0x3AC2C	UNKNOWN
 HistoryWindow::show	0x3AC95	BeginActivation	2	load-mode2@0x3AC79	UNKNOWN
@@ -1539,75 +1539,75 @@ HistoryWindow::setPage	0x3BF3A	SetTransparency	2	element-indirect@0x3BF32	UNKNOW
 HistoryWindow::setPage	0x3BFC4	MovePosition	3	element-indirect@0x3BF81	UNKNOWN
 HistoryWindow::setPage	0x3C015	Unlock	1	load-mode4@0x3C00E	UNKNOWN
 Confirm	0x3C0C1	SetFocus	2	load-mode4@0x3C0B3	UNKNOWN
-Confirm	0x3C211	CreateSprite	4	declared-local-sprBlack:Sprite@0x3C137	UNKNOWN
-Confirm	0x3C2A0	FillRect	3	declared-local-sprBlack:Sprite@0x3C137	UNKNOWN
-Confirm	0x3C2C9	SetTransparency	2	declared-local-sprBlack:Sprite@0x3C137	UNKNOWN
-Confirm	0x3C300	SetVisible	2	declared-local-sprBlack:Sprite@0x3C137	UNKNOWN
+Confirm	0x3C211	CreateSprite	4	local-ref-index5@0x3C1E5 -> new-local:sprBlack:Sprite@0x3C137	UNKNOWN
+Confirm	0x3C2A0	FillRect	3	local-ref-index5@0x3C234 -> new-local:sprBlack:Sprite@0x3C137	UNKNOWN
+Confirm	0x3C2C9	SetTransparency	2	local-ref-index5@0x3C2BB -> new-local:sprBlack:Sprite@0x3C137	UNKNOWN
+Confirm	0x3C300	SetVisible	2	local-ref-index5@0x3C2F2 -> new-local:sprBlack:Sprite@0x3C137	UNKNOWN
 Confirm	0x3C352	CreateFormPage	3	load-mode4@0x3C31F	UNKNOWN
-Confirm	0x3C3AC	GetInfo	1	declared-local-sprFrame:Sprite@0x3C183	UNKNOWN
-Confirm	0x3C403	SetTransparency	3	declared-local-sprFrame:Sprite@0x3C183	UNKNOWN
-Confirm	0x3C44B	SetTransparency	3	declared-local-sprFrame:Sprite@0x3C183	UNKNOWN
-Confirm	0x3C482	SetVisible	2	declared-local-sprFrame:Sprite@0x3C183	UNKNOWN
-Confirm	0x3C4BE	CreateMessage	3	declared-local-msprMessage:MessageSprite@0x3C1AA	UNKNOWN
-Confirm	0x3C516	AttachMessageStyle	3	declared-local-msprMessage:MessageSprite@0x3C1AA	UNKNOWN
-Confirm	0x3C561	SetDefaultMsgSpeed	4	declared-local-msprMessage:MessageSprite@0x3C1AA	UNKNOWN
-Confirm	0x3C5BB	MovePosition	3	declared-local-msprMessage:MessageSprite@0x3C1AA	UNKNOWN
-Confirm	0x3C628	MovePosition	3	declared-local-msprMessage:MessageSprite@0x3C1AA	UNKNOWN
-Confirm	0x3C659	OutputMessage	2	declared-local-msprMessage:MessageSprite@0x3C1AA	UNKNOWN
-Confirm	0x3C68C	SetVisible	2	declared-local-msprMessage:MessageSprite@0x3C1AA	UNKNOWN
-Confirm	0x3C701	CreateSprite	4	declared-local-sprBase:Sprite@0x3C15E	UNKNOWN
-Confirm	0x3C732	SetTransparency	2	declared-local-sprBase:Sprite@0x3C15E	UNKNOWN
-Confirm	0x3C770	AddSprite	3	declared-local-sprBase:Sprite@0x3C15E	UNKNOWN
-Confirm	0x3C7A2	AddSprite	3	declared-local-sprBase:Sprite@0x3C15E	UNKNOWN
-Confirm	0x3C7E5	MovePosition	3	declared-local-sprBase:Sprite@0x3C15E	UNKNOWN
-Confirm	0x3C841	GetParameter	2	declared-local-sprBase:Sprite@0x3C15E	UNKNOWN
-Confirm	0x3C8CE	SetParameter	2	declared-local-sprBase:Sprite@0x3C15E	UNKNOWN
-Confirm	0x3C8FF	SetVisible	2	declared-local-sprBase:Sprite@0x3C15E	UNKNOWN
-Confirm	0x3C925	GetType	1	formal-refSpr:reference@0x3C062	UNKNOWN
-Confirm	0x3C993	GetInfo	1	formal-refSpr:reference@0x3C062	UNKNOWN
-Confirm	0x3C9E6	GetParameter	2	formal-refSpr:reference@0x3C062	UNKNOWN
-Confirm	0x3CBA9	SetParameter	2	formal-refSpr:reference@0x3C062	UNKNOWN
-Confirm	0x3CC08	MovePosition	3	formal-refSpr:reference@0x3C062	UNKNOWN
-Confirm	0x3CC39	SetVisible	2	formal-refSpr:reference@0x3C062	UNKNOWN
-Confirm	0x3CC6D	AddSprite	3	declared-local-sprBase:Sprite@0x3C15E	UNKNOWN
+Confirm	0x3C3AC	GetInfo	1	local-ref-index7@0x3C3A5 -> new-local:sprFrame:Sprite@0x3C183	UNKNOWN
+Confirm	0x3C403	SetTransparency	3	local-ref-index7@0x3C3E2 -> CFG-edge-invalidated@0x3C3DD	UNKNOWN
+Confirm	0x3C44B	SetTransparency	3	local-ref-index7@0x3C42C -> CFG-edge-invalidated@0x3C3DD	UNKNOWN
+Confirm	0x3C482	SetVisible	2	local-ref-index7@0x3C474 -> CFG-edge-invalidated@0x3C3DD	UNKNOWN
+Confirm	0x3C4BE	CreateMessage	3	local-ref-index8@0x3C4A1 -> CFG-edge-invalidated@0x3C3DD	UNKNOWN
+Confirm	0x3C516	AttachMessageStyle	3	local-ref-index8@0x3C4E3 -> CFG-edge-invalidated@0x3C3DD	UNKNOWN
+Confirm	0x3C561	SetDefaultMsgSpeed	4	local-ref-index8@0x3C545 -> CFG-edge-invalidated@0x3C3DD	UNKNOWN
+Confirm	0x3C5BB	MovePosition	3	local-ref-index8@0x3C5A6 -> CFG-edge-invalidated@0x3C5A0	UNKNOWN
+Confirm	0x3C628	MovePosition	3	local-ref-index8@0x3C5E3 -> CFG-edge-invalidated@0x3C5DE	UNKNOWN
+Confirm	0x3C659	OutputMessage	2	local-ref-index8@0x3C64B -> CFG-edge-invalidated@0x3C5DE	UNKNOWN
+Confirm	0x3C68C	SetVisible	2	local-ref-index8@0x3C67E -> CFG-edge-invalidated@0x3C5DE	UNKNOWN
+Confirm	0x3C701	CreateSprite	4	local-ref-index6@0x3C6AB -> CFG-edge-invalidated@0x3C5DE	UNKNOWN
+Confirm	0x3C732	SetTransparency	2	local-ref-index6@0x3C724 -> CFG-edge-invalidated@0x3C5DE	UNKNOWN
+Confirm	0x3C770	AddSprite	3	local-ref-index6@0x3C75B -> CFG-edge-invalidated@0x3C5DE	UNKNOWN
+Confirm	0x3C7A2	AddSprite	3	local-ref-index6@0x3C78D -> CFG-edge-invalidated@0x3C5DE	UNKNOWN
+Confirm	0x3C7E5	MovePosition	3	local-ref-index6@0x3C7BF -> CFG-edge-invalidated@0x3C5DE	UNKNOWN
+Confirm	0x3C841	GetParameter	2	local-ref-index6@0x3C833 -> CFG-edge-invalidated@0x3C5DE	UNKNOWN
+Confirm	0x3C8CE	SetParameter	2	local-ref-index6@0x3C8C0 -> CFG-edge-invalidated@0x3C5DE	UNKNOWN
+Confirm	0x3C8FF	SetVisible	2	local-ref-index6@0x3C8F1 -> CFG-edge-invalidated@0x3C5DE	UNKNOWN
+Confirm	0x3C925	GetType	1	local-ref-index2@0x3C91E -> CFG-edge-invalidated@0x3C5DE	UNKNOWN
+Confirm	0x3C993	GetInfo	1	local-ref-index2@0x3C98C -> CFG-edge-invalidated@0x3C952	UNKNOWN
+Confirm	0x3C9E6	GetParameter	2	local-ref-index2@0x3C9D8 -> CFG-edge-invalidated@0x3C952	UNKNOWN
+Confirm	0x3CBA9	SetParameter	2	local-ref-index2@0x3CB9B -> CFG-edge-invalidated@0x3CAED	UNKNOWN
+Confirm	0x3CC08	MovePosition	3	local-ref-index2@0x3CBCC -> CFG-edge-invalidated@0x3CAED	UNKNOWN
+Confirm	0x3CC39	SetVisible	2	local-ref-index2@0x3CC2B -> CFG-edge-invalidated@0x3CAED	UNKNOWN
+Confirm	0x3CC6D	AddSprite	3	local-ref-index6@0x3CC58 -> CFG-edge-invalidated@0x3CAED	UNKNOWN
 Confirm	0x3CCA0	AddSprite	3	load-mode4@0x3CC8B	UNKNOWN
 Confirm	0x3CCD2	AddSprite	3	load-mode4@0x3CCBD	UNKNOWN
 Confirm	0x3CCF6	Lock	1	load-mode4@0x3CCEF	UNKNOWN
-Confirm	0x3CD9E	SetLinear	5	declared-local-sprInfo:ImageInfo@0x3C961	UNKNOWN
-Confirm	0x3CDD0	SetAcceleration	3	declared-local-sprInfo:ImageInfo@0x3C961	UNKNOWN
-Confirm	0x3CE0D	SetBezierCurve	4	declared-local-sprBase:Sprite@0x3C15E	UNKNOWN
-Confirm	0x3CE42	SetBlendingEnvelope	2	declared-local-sprBase:Sprite@0x3C15E	UNKNOWN
-Confirm	0x3CE81	BeginActivation	2	declared-local-sprBase:Sprite@0x3C15E	UNKNOWN
-Confirm	0x3CEB8	SetBlendingEnvelope	2	declared-local-sprBlack:Sprite@0x3C137	UNKNOWN
-Confirm	0x3CEF7	BeginActivation	2	declared-local-sprBlack:Sprite@0x3C137	UNKNOWN
-Confirm	0x3CF34	SetTransparency	2	declared-local-sprBase:Sprite@0x3C15E	UNKNOWN
-Confirm	0x3CF6B	SetTransparency	2	declared-local-sprBlack:Sprite@0x3C137	UNKNOWN
+Confirm	0x3CD9E	SetLinear	5	local-ref-index11@0x3CD6B -> new-local:bzMag:Bezier2D@0x3CD46	UNKNOWN
+Confirm	0x3CDD0	SetAcceleration	3	local-ref-index11@0x3CDBB -> new-local:bzMag:Bezier2D@0x3CD46	UNKNOWN
+Confirm	0x3CE0D	SetBezierCurve	4	local-ref-index6@0x3CDF9 -> CFG-edge-invalidated@0x3CD37	UNKNOWN
+Confirm	0x3CE42	SetBlendingEnvelope	2	local-ref-index6@0x3CE34 -> CFG-edge-invalidated@0x3CD37	UNKNOWN
+Confirm	0x3CE81	BeginActivation	2	local-ref-index6@0x3CE73 -> CFG-edge-invalidated@0x3CD37	UNKNOWN
+Confirm	0x3CEB8	SetBlendingEnvelope	2	local-ref-index5@0x3CEAA -> CFG-edge-invalidated@0x3CD37	UNKNOWN
+Confirm	0x3CEF7	BeginActivation	2	local-ref-index5@0x3CEE9 -> CFG-edge-invalidated@0x3CD37	UNKNOWN
+Confirm	0x3CF34	SetTransparency	2	local-ref-index6@0x3CF26 -> CFG-edge-invalidated@0x3CF21	UNKNOWN
+Confirm	0x3CF6B	SetTransparency	2	local-ref-index5@0x3CF5D -> CFG-edge-invalidated@0x3CF21	UNKNOWN
 Confirm	0x3CF9B	Unlock	1	load-mode4@0x3CF94	UNKNOWN
 Confirm	0x3CFB9	FlushJoyButtonPushed	1	load-mode4@0x3CFB2	UNKNOWN
 Confirm	0x3CFFA	FlushCommandQueue	2	load-mode4@0x3CFEC	UNKNOWN
-Confirm	0x3D109	Enable	3	declared-local-sprFrame:Sprite@0x3C183	UNKNOWN
+Confirm	0x3D109	Enable	3	local-ref-index7@0x3D0E8 -> CFG-edge-invalidated@0x3D0E2	UNKNOWN
 Confirm	0x3D173	GetJoyButtonPushed	2	load-mode4@0x3D165	UNKNOWN
-Confirm	0x3D1D1	Enable	3	declared-local-sprFrame:Sprite@0x3C183	UNKNOWN
+Confirm	0x3D1D1	Enable	3	local-ref-index7@0x3D1B2 -> CFG-edge-invalidated@0x3D1AC	UNKNOWN
 Confirm	0x3D330	GetJoyButtonPushed	2	load-mode4@0x3D322	UNKNOWN
 Confirm	0x3D375	GetJoyButtonPushed	2	load-mode4@0x3D367	UNKNOWN
 Confirm	0x3D3ED	Lock	1	load-mode4@0x3D3E6	UNKNOWN
-Confirm	0x3D442	SetBlendingEnvelope	2	declared-local-sprBase:Sprite@0x3C15E	UNKNOWN
-Confirm	0x3D481	BeginActivation	2	declared-local-sprBase:Sprite@0x3C15E	UNKNOWN
-Confirm	0x3D4B8	SetBlendingEnvelope	2	declared-local-sprBlack:Sprite@0x3C137	UNKNOWN
-Confirm	0x3D4F7	BeginActivation	2	declared-local-sprBlack:Sprite@0x3C137	UNKNOWN
+Confirm	0x3D442	SetBlendingEnvelope	2	local-ref-index6@0x3D434 -> CFG-edge-invalidated@0x3D42E	UNKNOWN
+Confirm	0x3D481	BeginActivation	2	local-ref-index6@0x3D473 -> CFG-edge-invalidated@0x3D42E	UNKNOWN
+Confirm	0x3D4B8	SetBlendingEnvelope	2	local-ref-index5@0x3D4AA -> CFG-edge-invalidated@0x3D42E	UNKNOWN
+Confirm	0x3D4F7	BeginActivation	2	local-ref-index5@0x3D4E9 -> CFG-edge-invalidated@0x3D42E	UNKNOWN
 Confirm	0x3D527	Unlock	1	load-mode4@0x3D520	UNKNOWN
-Confirm	0x3D594	SetVisible	2	declared-local-sprBase:Sprite@0x3C15E	UNKNOWN
-Confirm	0x3D5C1	SetVisible	2	declared-local-sprBlack:Sprite@0x3C137	UNKNOWN
+Confirm	0x3D594	SetVisible	2	local-ref-index6@0x3D586 -> CFG-edge-invalidated@0x3D581	UNKNOWN
+Confirm	0x3D5C1	SetVisible	2	local-ref-index5@0x3D5B3 -> CFG-edge-invalidated@0x3D581	UNKNOWN
 Confirm	0x3D5E7	Unlock	1	load-mode4@0x3D5E0	UNKNOWN
-Confirm	0x3D60C	DetachSprite	2	declared-local-sprBase:Sprite@0x3C15E	UNKNOWN
-Confirm	0x3D63D	DetachSprite	2	declared-local-sprBase:Sprite@0x3C15E	UNKNOWN
-Confirm	0x3D66E	DetachSprite	2	declared-local-sprBase:Sprite@0x3C15E	UNKNOWN
-Confirm	0x3D698	GetType	1	formal-refSpr:reference@0x3C062	UNKNOWN
-Confirm	0x3D6D9	DetachSprite	2	declared-local-sprBase:Sprite@0x3C15E	UNKNOWN
+Confirm	0x3D60C	DetachSprite	2	local-ref-index6@0x3D5FE -> CFG-edge-invalidated@0x3D581	UNKNOWN
+Confirm	0x3D63D	DetachSprite	2	local-ref-index6@0x3D62F -> CFG-edge-invalidated@0x3D581	UNKNOWN
+Confirm	0x3D66E	DetachSprite	2	local-ref-index6@0x3D660 -> CFG-edge-invalidated@0x3D581	UNKNOWN
+Confirm	0x3D698	GetType	1	local-ref-index2@0x3D691 -> CFG-edge-invalidated@0x3D581	UNKNOWN
+Confirm	0x3D6D9	DetachSprite	2	local-ref-index6@0x3D6CB -> CFG-edge-invalidated@0x3D6C5	UNKNOWN
 Confirm	0x3D70A	DetachSprite	2	load-mode4@0x3D6FC	UNKNOWN
 Confirm	0x3D745	FlushJoyButtonPushed	1	load-mode4@0x3D73E	UNKNOWN
 Confirm	0x3D786	FlushCommandQueue	2	load-mode4@0x3D778	UNKNOWN
-EyeCatchEnter	0x3D864	MakeUpper	1	formal-type:string@0x3D7E6	String
+EyeCatchEnter	0x3D864	MakeUpper	1	local-ref-index0@0x3D85D -> CFG-edge-invalidated@0x3D84E	UNKNOWN
 EyeCatchEnter	0x3D917	isKeyUpdateFlush	1	load-mode3@0x3D910	UNKNOWN
 EyeCatchLeave	0x3DBB4	RemoveAll	1	load-mode3@0x3DBAD	UNKNOWN
 EyeCatch01	0x3DCED	LoadImage	2	element-indirect@0x3DCCB	UNKNOWN
@@ -1684,8 +1684,8 @@ EyeCatch04	0x3F5EF	MovePosition	3	element-indirect@0x3F5E0	UNKNOWN
 EyeCatch04	0x3F630	SetTransparency	2	element-indirect@0x3F628	UNKNOWN
 EyeCatch04	0x3F677	SetVisible	2	element-indirect@0x3F66F	UNKNOWN
 EyeCatch04	0x3F6BB	AddSprite	3	load-mode4@0x3F696	UNKNOWN
-EyeCatch04	0x3F730	SetLinear	5	declared-local-bzMag:Bezier2D@0x3F6D8	UNKNOWN
-EyeCatch04	0x3F76A	SetAcceleration	3	declared-local-bzMag:Bezier2D@0x3F6D8	UNKNOWN
+EyeCatch04	0x3F730	SetLinear	5	local-ref-index3@0x3F6FD -> new-local:bzMag:Bezier2D@0x3F6D8	UNKNOWN
+EyeCatch04	0x3F76A	SetAcceleration	3	local-ref-index3@0x3F74D -> new-local:bzMag:Bezier2D@0x3F6D8	UNKNOWN
 EyeCatch04	0x3F7C1	SetBezierCurve	4	element@0x3F79A	UNKNOWN
 EyeCatch04	0x3F810	SetBlendingEnvelope	2	element@0x3F7EF	UNKNOWN
 EyeCatch04	0x3F869	BeginActivation	2	element@0x3F848	UNKNOWN
@@ -1752,14 +1752,14 @@ AppreciationView::hide	0x4160D	BeginActivation	2	load-mode2@0x415F1	UNKNOWN
 AppreciationView::setPage	0x41771	Lock	1	load-mode4@0x4176A	UNKNOWN
 AppreciationView::setPage	0x417BF	Remove	1	load-mode2@0x417A6	UNKNOWN
 AppreciationView::setPage	0x41906	GetParameter	2	element-indirect@0x418FE	UNKNOWN
-AppreciationView::setPage	0x41988	SetLinear	5	declared-local-bzMov:Bezier2D@0x41832	UNKNOWN
-AppreciationView::setPage	0x419BE	SetAcceleration	3	declared-local-bzMov:Bezier2D@0x41832	UNKNOWN
+AppreciationView::setPage	0x41988	SetLinear	5	local-ref-index5@0x41929 -> CFG-edge-invalidated@0x418D6	UNKNOWN
+AppreciationView::setPage	0x419BE	SetAcceleration	3	local-ref-index5@0x419A5 -> CFG-edge-invalidated@0x418D6	UNKNOWN
 AppreciationView::setPage	0x41A09	SetBezierCurve	2	element-indirect@0x41A01	UNKNOWN
 AppreciationView::setPage	0x41A7D	GetParameter	2	load-mode2@0x41A57	UNKNOWN
-AppreciationView::setPage	0x41AE1	SetLinear	5	declared-local-bzMov:Bezier2D@0x41832	UNKNOWN
-AppreciationView::setPage	0x41B17	SetAcceleration	3	declared-local-bzMov:Bezier2D@0x41832	UNKNOWN
-AppreciationView::setPage	0x41B73	SetLinear	5	declared-local-bzMag:Bezier2D@0x41857	UNKNOWN
-AppreciationView::setPage	0x41BA9	SetAcceleration	3	declared-local-bzMag:Bezier2D@0x41857	UNKNOWN
+AppreciationView::setPage	0x41AE1	SetLinear	5	local-ref-index5@0x41AA0 -> CFG-edge-invalidated@0x41A51	UNKNOWN
+AppreciationView::setPage	0x41B17	SetAcceleration	3	local-ref-index5@0x41AFE -> CFG-edge-invalidated@0x41A51	UNKNOWN
+AppreciationView::setPage	0x41B73	SetLinear	5	local-ref-index6@0x41B40 -> CFG-edge-invalidated@0x41A51	UNKNOWN
+AppreciationView::setPage	0x41BA9	SetAcceleration	3	local-ref-index6@0x41B90 -> CFG-edge-invalidated@0x41A51	UNKNOWN
 AppreciationView::setPage	0x41C24	SetBezierCurve	4	load-mode2@0x41BF4	UNKNOWN
 AppreciationView::setPage	0x41C71	SetTransparency	2	load-mode2@0x41C4B	UNKNOWN
 AppreciationView::setPage	0x41CC0	SetBlendingEnvelope	2	load-mode2@0x41C9A	UNKNOWN
@@ -1804,24 +1804,24 @@ AppreciationView::showCgLoop	0x46594	GetJoyButtonPushed	2	load-mode4@0x46586	UNK
 AppreciationView::showCgLoop	0x465F3	SetTransparency	2	load-mode2@0x465D3	UNKNOWN
 AppreciationView::showCgLoop	0x46623	FlushJoyButtonPushed	1	load-mode4@0x4661C	UNKNOWN
 AppreciationView::showCgLoop	0x466E5	GetHorzScrollPos	2	load-mode2@0x466B3	UNKNOWN
-AppreciationView::showCgLoop	0x46826	SetLinear	5	declared-local-bzPt:Bezier2D@0x46780	UNKNOWN
-AppreciationView::showCgLoop	0x46885	pt	2	declared-local-bzPt:Bezier2D@0x46780	UNKNOWN
+AppreciationView::showCgLoop	0x46826	SetLinear	5	local-ref-index9@0x467A3 -> new-local:bzPt:Bezier2D@0x46780	UNKNOWN
+AppreciationView::showCgLoop	0x46885	pt	2	local-ref-index9@0x46869 -> new-local:bzPt:Bezier2D@0x46780	UNKNOWN
 AppreciationView::showCgLoop	0x468CF	MovePosition	3	element@0x4689D	UNKNOWN
 AppreciationView::showCgLoop	0x468F9	FlushJoyButtonPushed	1	load-mode4@0x468F2	UNKNOWN
 AppreciationView::showCgLoop	0x46940	GetJoyButtonPushed	2	load-mode4@0x46932	UNKNOWN
 AppreciationView::showCgLoop	0x469E8	GetHorzScrollPos	2	load-mode2@0x469B6	UNKNOWN
 AppreciationView::showCgLoop	0x46A34	SetHorzScrollPos	3	load-mode2@0x4699D	UNKNOWN
 AppreciationView::showCgLoop	0x46AB1	GetHorzScrollPos	2	load-mode2@0x46A7F	UNKNOWN
-AppreciationView::showCgLoop	0x46BF2	SetLinear	5	declared-local-bzPt:Bezier2D@0x46780	UNKNOWN
-AppreciationView::showCgLoop	0x46C51	pt	2	declared-local-bzPt:Bezier2D@0x46780	UNKNOWN
+AppreciationView::showCgLoop	0x46BF2	SetLinear	5	local-ref-index9@0x46B6F -> new-local:bzPt:Bezier2D@0x46B4C	UNKNOWN
+AppreciationView::showCgLoop	0x46C51	pt	2	local-ref-index9@0x46C35 -> new-local:bzPt:Bezier2D@0x46B4C	UNKNOWN
 AppreciationView::showCgLoop	0x46C9B	MovePosition	3	element@0x46C69	UNKNOWN
 AppreciationView::showCgLoop	0x46CC5	FlushJoyButtonPushed	1	load-mode4@0x46CBE	UNKNOWN
 AppreciationView::showCgLoop	0x46D0C	GetJoyButtonPushed	2	load-mode4@0x46CFE	UNKNOWN
 AppreciationView::showCgLoop	0x46DB4	GetHorzScrollPos	2	load-mode2@0x46D82	UNKNOWN
 AppreciationView::showCgLoop	0x46E00	SetHorzScrollPos	3	load-mode2@0x46D69	UNKNOWN
 AppreciationView::showCgLoop	0x46E7D	GetHorzScrollPos	2	load-mode2@0x46E4B	UNKNOWN
-AppreciationView::showCgLoop	0x46FBE	SetLinear	5	declared-local-bzPt:Bezier2D@0x46780	UNKNOWN
-AppreciationView::showCgLoop	0x4701D	pt	2	declared-local-bzPt:Bezier2D@0x46780	UNKNOWN
+AppreciationView::showCgLoop	0x46FBE	SetLinear	5	local-ref-index9@0x46F3B -> new-local:bzPt:Bezier2D@0x46F18	UNKNOWN
+AppreciationView::showCgLoop	0x4701D	pt	2	local-ref-index9@0x47001 -> new-local:bzPt:Bezier2D@0x46F18	UNKNOWN
 AppreciationView::showCgLoop	0x47067	MovePosition	3	element@0x47035	UNKNOWN
 AppreciationView::showCgLoop	0x47091	FlushJoyButtonPushed	1	load-mode4@0x4708A	UNKNOWN
 AppreciationView::showCgLoop	0x470D8	GetJoyButtonPushed	2	load-mode4@0x470CA	UNKNOWN
@@ -1842,10 +1842,10 @@ AppreciationView::showCg	0x476F8	GetLength	1	element@0x476E6	UNKNOWN
 AppreciationView::showCg	0x477CE	setBustup	4	load-mode3@0x47734	UNKNOWN
 AppreciationView::showCg	0x477FF	update	2	load-mode3@0x477F1	UNKNOWN
 AppreciationView::checkHitCg	0x478C2	GetLength	1	element@0x478AA	UNKNOWN
-AppreciationView::setCgInfo	0x47A7F	GetLength	1	formal-info:reference@0x479C9	UNKNOWN
-AppreciationView::setCgInfo	0x47B23	GetType	1	formal-pt1:reference@0x479C9	UNKNOWN
-AppreciationView::setCgInfo	0x47BCF	GetType	1	formal-pt2:reference@0x479C9	UNKNOWN
-AppreciationView::setBustupInfo	0x47D84	GetLength	1	formal-info:reference@0x47CDA	UNKNOWN
+AppreciationView::setCgInfo	0x47A7F	GetLength	1	local-ref-index1@0x47A78 -> enter-local:info:reference@0x479C9	UNKNOWN
+AppreciationView::setCgInfo	0x47B23	GetType	1	local-ref-index5@0x47B1C -> enter-local:pt1:reference@0x479C9	UNKNOWN
+AppreciationView::setCgInfo	0x47BCF	GetType	1	local-ref-index6@0x47BC8 -> CFG-edge-invalidated@0x47B7D	UNKNOWN
+AppreciationView::setBustupInfo	0x47D84	GetLength	1	local-ref-index1@0x47D7D -> enter-local:info:reference@0x47CDA	UNKNOWN
 AppreciationView::setBustupInfo	0x47DE1	GetLength	1	element@0x47DCF	UNKNOWN
 AppreciationView::recollectProc	0x589E8	IsMatchUsage	3	element@0x589A4	UNKNOWN
 AppreciationView::recollectProc	0x592B5	FlushCommandQueue	2	load-mode4@0x592A7	UNKNOWN
@@ -1864,109 +1864,109 @@ AppreciationView::run	0x5A9B2	GetJoyButtonPushed	2	load-mode4@0x5A9A4	UNKNOWN
 AppreciationView::run	0x5AAC6	setCg	2	load-mode3@0x5AAAE	UNKNOWN
 AppreciationView::run	0x5AAE2	bustupClear	1	load-mode3@0x5AADB	UNKNOWN
 AppreciationView::run	0x5AB11	update	2	load-mode3@0x5AB03	UNKNOWN
-Appreciation	0x5AC8D	create	4	declared-local-view:AppreciationView@0x5AC3E	UNKNOWN
-Appreciation	0x5ACAB	run	1	declared-local-view:AppreciationView@0x5AC3E	UNKNOWN
-Appreciation	0x5ACC3	destroy	1	declared-local-view:AppreciationView@0x5AC3E	UNKNOWN
-CheckSetupCg	0x5AD99	MakeUpper	1	formal-str:string@0x5AD35	String
-CheckSetupBustup	0x5F604	MakeUpper	1	formal-str:string@0x5F579	String
-CheckSetupBustup	0x5F69F	Find	2	formal-str:string@0x5F579	String
-CheckSetupBustup	0x5F8FA	Find	2	formal-str:string@0x5F579	String
-CheckSetupBustup	0x5FB55	Find	2	formal-str:string@0x5F579	String
-CheckSetupBustup	0x5FDEE	Find	2	formal-str:string@0x5F579	String
-CheckSetupBustup	0x60049	Find	2	formal-str:string@0x5F579	String
-CheckSetupBustup	0x601AD	Find	2	formal-str:string@0x5F579	String
-CheckSetupBustup	0x603CA	Find	2	formal-str:string@0x5F579	String
-CheckSetupBustup	0x604F0	Find	2	formal-str:string@0x5F579	String
-CheckSetupBustup	0x6070E	Find	2	formal-str:string@0x5F579	String
-CheckSetupBustup	0x60757	Find	2	formal-str:string@0x5F579	String
-CheckSetupBustup	0x607EF	Find	2	formal-str:string@0x5F579	String
-CheckSetupBustup	0x60887	Find	2	formal-str:string@0x5F579	String
+Appreciation	0x5AC8D	create	4	local-ref-index0@0x5AC71 -> new-local:view:AppreciationView@0x5AC3E	UNKNOWN
+Appreciation	0x5ACAB	run	1	local-ref-index0@0x5ACA4 -> new-local:view:AppreciationView@0x5AC3E	UNKNOWN
+Appreciation	0x5ACC3	destroy	1	local-ref-index0@0x5ACBC -> new-local:view:AppreciationView@0x5AC3E	UNKNOWN
+CheckSetupCg	0x5AD99	MakeUpper	1	local-ref-index0@0x5AD92 -> enter-local:str:string@0x5AD35	String
+CheckSetupBustup	0x5F604	MakeUpper	1	local-ref-index0@0x5F5FD -> enter-local:str:string@0x5F579	String
+CheckSetupBustup	0x5F69F	Find	2	local-ref-index0@0x5F68D -> CFG-edge-invalidated@0x5F688	UNKNOWN
+CheckSetupBustup	0x5F8FA	Find	2	local-ref-index0@0x5F8E8 -> CFG-edge-invalidated@0x5F8E3	UNKNOWN
+CheckSetupBustup	0x5FB55	Find	2	local-ref-index0@0x5FB43 -> CFG-edge-invalidated@0x5FB3E	UNKNOWN
+CheckSetupBustup	0x5FDEE	Find	2	local-ref-index0@0x5FDDC -> CFG-edge-invalidated@0x5FDD7	UNKNOWN
+CheckSetupBustup	0x60049	Find	2	local-ref-index0@0x60037 -> CFG-edge-invalidated@0x60032	UNKNOWN
+CheckSetupBustup	0x601AD	Find	2	local-ref-index0@0x6019B -> CFG-edge-invalidated@0x60196	UNKNOWN
+CheckSetupBustup	0x603CA	Find	2	local-ref-index0@0x603B8 -> CFG-edge-invalidated@0x603B3	UNKNOWN
+CheckSetupBustup	0x604F0	Find	2	local-ref-index0@0x604DE -> CFG-edge-invalidated@0x604D9	UNKNOWN
+CheckSetupBustup	0x6070E	Find	2	local-ref-index0@0x606FC -> CFG-edge-invalidated@0x606F7	UNKNOWN
+CheckSetupBustup	0x60757	Find	2	local-ref-index0@0x60745 -> CFG-edge-invalidated@0x60740	UNKNOWN
+CheckSetupBustup	0x607EF	Find	2	local-ref-index0@0x607DD -> CFG-edge-invalidated@0x607D8	UNKNOWN
+CheckSetupBustup	0x60887	Find	2	local-ref-index0@0x60875 -> CFG-edge-invalidated@0x60870	UNKNOWN
 CheckSetupBustup	0x6097B	Replace	3	element@0x6094B	UNKNOWN
-CheckSetupBustup	0x60F22	Find	2	formal-str:string@0x5F579	String
-CheckSetupBustup	0x60F7F	Find	2	formal-str:string@0x5F579	String
-CheckTrueName	0x6115D	Find	2	declared-local-strTemp:string@0x61116	UNKNOWN
-CheckTrueName	0x6119C	Left	2	declared-local-strTemp:string@0x61116	UNKNOWN
-CheckTrueName	0x611DD	Find	2	declared-local-strTemp:string@0x61116	UNKNOWN
-CheckTrueName	0x61228	Middle	3	declared-local-strTemp:string@0x61116	UNKNOWN
-IsHScene	0x6136C	Find	2	formal-str:string@0x61320	String
-IsHScene	0x613A8	Find	2	formal-str:string@0x61320	String
-IsHScene	0x613E4	Find	2	formal-str:string@0x61320	String
-IsHScene	0x61420	Find	2	formal-str:string@0x61320	String
-IsHScene	0x6145C	Find	2	formal-str:string@0x61320	String
-IsHScene	0x61498	Find	2	formal-str:string@0x61320	String
-IsHScene	0x614D4	Find	2	formal-str:string@0x61320	String
-IsHScene	0x61510	Find	2	formal-str:string@0x61320	String
-IsHScene	0x6154C	Find	2	formal-str:string@0x61320	String
-IsHScene	0x61588	Find	2	formal-str:string@0x61320	String
-IsHScene	0x615C4	Find	2	formal-str:string@0x61320	String
-IsHScene	0x61600	Find	2	formal-str:string@0x61320	String
-IsHScene	0x6163C	Find	2	formal-str:string@0x61320	String
-IsHScene	0x61678	Find	2	formal-str:string@0x61320	String
-IsHScene	0x616B4	Find	2	formal-str:string@0x61320	String
-IsHScene	0x616F0	Find	2	formal-str:string@0x61320	String
-IsHScene	0x6172C	Find	2	formal-str:string@0x61320	String
-IsHScene	0x61768	Find	2	formal-str:string@0x61320	String
-IsHScene	0x617A4	Find	2	formal-str:string@0x61320	String
-IsHScene	0x617E0	Find	2	formal-str:string@0x61320	String
-IsHScene	0x6181C	Find	2	formal-str:string@0x61320	String
-IsHScene	0x61858	Find	2	formal-str:string@0x61320	String
-IsHScene	0x61894	Find	2	formal-str:string@0x61320	String
-IsHScene	0x618D0	Find	2	formal-str:string@0x61320	String
-IsHScene	0x6190C	Find	2	formal-str:string@0x61320	String
-IsHScene	0x61948	Find	2	formal-str:string@0x61320	String
-IsHScene	0x61984	Find	2	formal-str:string@0x61320	String
-IsHScene	0x619C0	Find	2	formal-str:string@0x61320	String
-IsHScene	0x619FC	Find	2	formal-str:string@0x61320	String
-IsHScene	0x61A38	Find	2	formal-str:string@0x61320	String
-IsHScene	0x61A74	Find	2	formal-str:string@0x61320	String
-CheckPlayVoice	0x61B4A	SetBit	2	declared-local-cnfId:integer@0x61AEF	UNKNOWN
-CheckPlayVoice	0x61BAB	SetBit	2	declared-local-cnfId:integer@0x61AEF	UNKNOWN
-CheckPlayVoice	0x61C0C	SetBit	2	declared-local-cnfId:integer@0x61AEF	UNKNOWN
-CheckPlayVoice	0x61C6D	SetBit	2	declared-local-cnfId:integer@0x61AEF	UNKNOWN
-CheckPlayVoice	0x61CCE	SetBit	2	declared-local-cnfId:integer@0x61AEF	UNKNOWN
-CheckPlayVoice	0x61D2F	SetBit	2	declared-local-cnfId:integer@0x61AEF	UNKNOWN
-CheckPlayVoice	0x61D90	SetBit	2	declared-local-cnfId:integer@0x61AEF	UNKNOWN
-CheckPlayVoice	0x61DF1	SetBit	2	declared-local-cnfId:integer@0x61AEF	UNKNOWN
-CheckPlayVoice	0x61E52	SetBit	2	declared-local-cnfId:integer@0x61AEF	UNKNOWN
-CheckPlayVoice	0x61E87	Replace	3	formal-trueName:string@0x61AB5	String
-CheckPlayVoice	0x61EC0	Replace	3	formal-trueName:string@0x61AB5	String
-CheckPlayVoice	0x61F0F	Find	2	formal-trueName:string@0x61AB5	String
-CheckPlayVoice	0x61F57	TestBit	2	declared-local-cnfId:integer@0x61AEF	UNKNOWN
-CheckPlayVoice	0x61F8B	Find	2	formal-trueName:string@0x61AB5	String
-CheckPlayVoice	0x61FD3	TestBit	2	declared-local-cnfId:integer@0x61AEF	UNKNOWN
-CheckPlayVoice	0x62009	Find	2	formal-trueName:string@0x61AB5	String
-CheckPlayVoice	0x62051	TestBit	2	declared-local-cnfId:integer@0x61AEF	UNKNOWN
-CheckPlayVoice	0x62087	Find	2	formal-trueName:string@0x61AB5	String
-CheckPlayVoice	0x620CF	TestBit	2	declared-local-cnfId:integer@0x61AEF	UNKNOWN
-CheckPlayVoice	0x62105	Find	2	formal-trueName:string@0x61AB5	String
-CheckPlayVoice	0x6214D	TestBit	2	declared-local-cnfId:integer@0x61AEF	UNKNOWN
-CheckPlayVoice	0x62185	Find	2	formal-trueName:string@0x61AB5	String
-CheckPlayVoice	0x621CD	TestBit	2	declared-local-cnfId:integer@0x61AEF	UNKNOWN
-CheckPlayVoice	0x62205	Find	2	formal-trueName:string@0x61AB5	String
-CheckPlayVoice	0x6224D	TestBit	2	declared-local-cnfId:integer@0x61AEF	UNKNOWN
-CheckPlayVoice	0x62283	Find	2	formal-trueName:string@0x61AB5	String
-CheckPlayVoice	0x622CB	TestBit	2	declared-local-cnfId:integer@0x61AEF	UNKNOWN
-CheckPlayVoice	0x6230D	Replace	3	formal-trueName:string@0x61AB5	String
-CheckPlayVoice	0x62346	Replace	3	formal-trueName:string@0x61AB5	String
-CheckPlayVoice	0x62381	Replace	3	formal-trueName:string@0x61AB5	String
-CheckPlayVoice	0x623BC	Replace	3	formal-trueName:string@0x61AB5	String
-CheckPlayVoice	0x623F7	Replace	3	formal-trueName:string@0x61AB5	String
-CheckPlayVoice	0x62434	Replace	3	formal-trueName:string@0x61AB5	String
-CheckPlayVoice	0x62471	Replace	3	formal-trueName:string@0x61AB5	String
-CheckPlayVoice	0x624AC	Replace	3	formal-trueName:string@0x61AB5	String
-CheckPlayVoice	0x62504	TestBit	2	declared-local-cnfId:integer@0x61AEF	UNKNOWN
+CheckSetupBustup	0x60F22	Find	2	local-ref-index0@0x60F12 -> CFG-edge-invalidated@0x60EBE	UNKNOWN
+CheckSetupBustup	0x60F7F	Find	2	local-ref-index0@0x60F6F -> CFG-edge-invalidated@0x60F6A	UNKNOWN
+CheckTrueName	0x6115D	Find	2	local-ref-index3@0x6114D -> assigned@0x61139 from local-ref-index0@0x61132 -> enter-local:aliasName:reference@0x610B2	UNKNOWN
+CheckTrueName	0x6119C	Left	2	local-ref-index3@0x6118E -> CFG-edge-invalidated@0x61181	UNKNOWN
+CheckTrueName	0x611DD	Find	2	local-ref-index3@0x611CD -> CFG-edge-invalidated@0x61181	UNKNOWN
+CheckTrueName	0x61228	Middle	3	local-ref-index3@0x611F8 -> CFG-edge-invalidated@0x61181	UNKNOWN
+IsHScene	0x6136C	Find	2	local-ref-index0@0x61356 -> CFG-edge-invalidated@0x61351	UNKNOWN
+IsHScene	0x613A8	Find	2	local-ref-index0@0x61392 -> CFG-edge-invalidated@0x6138D	UNKNOWN
+IsHScene	0x613E4	Find	2	local-ref-index0@0x613CE -> CFG-edge-invalidated@0x613C9	UNKNOWN
+IsHScene	0x61420	Find	2	local-ref-index0@0x6140A -> CFG-edge-invalidated@0x61405	UNKNOWN
+IsHScene	0x6145C	Find	2	local-ref-index0@0x61446 -> CFG-edge-invalidated@0x61441	UNKNOWN
+IsHScene	0x61498	Find	2	local-ref-index0@0x61482 -> CFG-edge-invalidated@0x6147D	UNKNOWN
+IsHScene	0x614D4	Find	2	local-ref-index0@0x614BE -> CFG-edge-invalidated@0x614B9	UNKNOWN
+IsHScene	0x61510	Find	2	local-ref-index0@0x614FA -> CFG-edge-invalidated@0x614F5	UNKNOWN
+IsHScene	0x6154C	Find	2	local-ref-index0@0x61536 -> CFG-edge-invalidated@0x61531	UNKNOWN
+IsHScene	0x61588	Find	2	local-ref-index0@0x61572 -> CFG-edge-invalidated@0x6156D	UNKNOWN
+IsHScene	0x615C4	Find	2	local-ref-index0@0x615AE -> CFG-edge-invalidated@0x615A9	UNKNOWN
+IsHScene	0x61600	Find	2	local-ref-index0@0x615EA -> CFG-edge-invalidated@0x615E5	UNKNOWN
+IsHScene	0x6163C	Find	2	local-ref-index0@0x61626 -> CFG-edge-invalidated@0x61621	UNKNOWN
+IsHScene	0x61678	Find	2	local-ref-index0@0x61662 -> CFG-edge-invalidated@0x6165D	UNKNOWN
+IsHScene	0x616B4	Find	2	local-ref-index0@0x6169E -> CFG-edge-invalidated@0x61699	UNKNOWN
+IsHScene	0x616F0	Find	2	local-ref-index0@0x616DA -> CFG-edge-invalidated@0x616D5	UNKNOWN
+IsHScene	0x6172C	Find	2	local-ref-index0@0x61716 -> CFG-edge-invalidated@0x61711	UNKNOWN
+IsHScene	0x61768	Find	2	local-ref-index0@0x61752 -> CFG-edge-invalidated@0x6174D	UNKNOWN
+IsHScene	0x617A4	Find	2	local-ref-index0@0x6178E -> CFG-edge-invalidated@0x61789	UNKNOWN
+IsHScene	0x617E0	Find	2	local-ref-index0@0x617CA -> CFG-edge-invalidated@0x617C5	UNKNOWN
+IsHScene	0x6181C	Find	2	local-ref-index0@0x61806 -> CFG-edge-invalidated@0x61801	UNKNOWN
+IsHScene	0x61858	Find	2	local-ref-index0@0x61842 -> CFG-edge-invalidated@0x6183D	UNKNOWN
+IsHScene	0x61894	Find	2	local-ref-index0@0x6187E -> CFG-edge-invalidated@0x61879	UNKNOWN
+IsHScene	0x618D0	Find	2	local-ref-index0@0x618BA -> CFG-edge-invalidated@0x618B5	UNKNOWN
+IsHScene	0x6190C	Find	2	local-ref-index0@0x618F6 -> CFG-edge-invalidated@0x618F1	UNKNOWN
+IsHScene	0x61948	Find	2	local-ref-index0@0x61932 -> CFG-edge-invalidated@0x6192D	UNKNOWN
+IsHScene	0x61984	Find	2	local-ref-index0@0x6196E -> CFG-edge-invalidated@0x61969	UNKNOWN
+IsHScene	0x619C0	Find	2	local-ref-index0@0x619AA -> CFG-edge-invalidated@0x619A5	UNKNOWN
+IsHScene	0x619FC	Find	2	local-ref-index0@0x619E6 -> CFG-edge-invalidated@0x619E1	UNKNOWN
+IsHScene	0x61A38	Find	2	local-ref-index0@0x61A22 -> CFG-edge-invalidated@0x61A1D	UNKNOWN
+IsHScene	0x61A74	Find	2	local-ref-index0@0x61A5E -> CFG-edge-invalidated@0x61A59	UNKNOWN
+CheckPlayVoice	0x61B4A	SetBit	2	local-ref-index1@0x61B3C -> CFG-edge-invalidated@0x61B36	UNKNOWN
+CheckPlayVoice	0x61BAB	SetBit	2	local-ref-index1@0x61B9D -> CFG-edge-invalidated@0x61B97	UNKNOWN
+CheckPlayVoice	0x61C0C	SetBit	2	local-ref-index1@0x61BFE -> CFG-edge-invalidated@0x61BF8	UNKNOWN
+CheckPlayVoice	0x61C6D	SetBit	2	local-ref-index1@0x61C5F -> CFG-edge-invalidated@0x61C59	UNKNOWN
+CheckPlayVoice	0x61CCE	SetBit	2	local-ref-index1@0x61CC0 -> CFG-edge-invalidated@0x61CBA	UNKNOWN
+CheckPlayVoice	0x61D2F	SetBit	2	local-ref-index1@0x61D21 -> CFG-edge-invalidated@0x61D1B	UNKNOWN
+CheckPlayVoice	0x61D90	SetBit	2	local-ref-index1@0x61D82 -> CFG-edge-invalidated@0x61D7C	UNKNOWN
+CheckPlayVoice	0x61DF1	SetBit	2	local-ref-index1@0x61DE3 -> CFG-edge-invalidated@0x61DDD	UNKNOWN
+CheckPlayVoice	0x61E52	SetBit	2	local-ref-index1@0x61E44 -> CFG-edge-invalidated@0x61E3E	UNKNOWN
+CheckPlayVoice	0x61E87	Replace	3	local-ref-index0@0x61E70 -> CFG-edge-invalidated@0x61E3E	UNKNOWN
+CheckPlayVoice	0x61EC0	Replace	3	local-ref-index0@0x61EA9 -> assigned@0x61E9F from call-result@0x61E87	UNKNOWN
+CheckPlayVoice	0x61F0F	Find	2	local-ref-index0@0x61EFF -> assigned@0x61ED8 from call-result@0x61EC0	UNKNOWN
+CheckPlayVoice	0x61F57	TestBit	2	local-ref-index1@0x61F49 -> CFG-edge-invalidated@0x61F3C	UNKNOWN
+CheckPlayVoice	0x61F8B	Find	2	local-ref-index0@0x61F7B -> CFG-edge-invalidated@0x61F3C	UNKNOWN
+CheckPlayVoice	0x61FD3	TestBit	2	local-ref-index1@0x61FC5 -> CFG-edge-invalidated@0x61FB8	UNKNOWN
+CheckPlayVoice	0x62009	Find	2	local-ref-index0@0x61FF7 -> CFG-edge-invalidated@0x61FB8	UNKNOWN
+CheckPlayVoice	0x62051	TestBit	2	local-ref-index1@0x62043 -> CFG-edge-invalidated@0x62036	UNKNOWN
+CheckPlayVoice	0x62087	Find	2	local-ref-index0@0x62075 -> CFG-edge-invalidated@0x62036	UNKNOWN
+CheckPlayVoice	0x620CF	TestBit	2	local-ref-index1@0x620C1 -> CFG-edge-invalidated@0x620B4	UNKNOWN
+CheckPlayVoice	0x62105	Find	2	local-ref-index0@0x620F3 -> CFG-edge-invalidated@0x620B4	UNKNOWN
+CheckPlayVoice	0x6214D	TestBit	2	local-ref-index1@0x6213F -> CFG-edge-invalidated@0x62132	UNKNOWN
+CheckPlayVoice	0x62185	Find	2	local-ref-index0@0x62171 -> CFG-edge-invalidated@0x62132	UNKNOWN
+CheckPlayVoice	0x621CD	TestBit	2	local-ref-index1@0x621BF -> CFG-edge-invalidated@0x621B2	UNKNOWN
+CheckPlayVoice	0x62205	Find	2	local-ref-index0@0x621F1 -> CFG-edge-invalidated@0x621B2	UNKNOWN
+CheckPlayVoice	0x6224D	TestBit	2	local-ref-index1@0x6223F -> CFG-edge-invalidated@0x62232	UNKNOWN
+CheckPlayVoice	0x62283	Find	2	local-ref-index0@0x62271 -> CFG-edge-invalidated@0x62232	UNKNOWN
+CheckPlayVoice	0x622CB	TestBit	2	local-ref-index1@0x622BD -> CFG-edge-invalidated@0x622B0	UNKNOWN
+CheckPlayVoice	0x6230D	Replace	3	local-ref-index0@0x622F6 -> CFG-edge-invalidated@0x622B0	UNKNOWN
+CheckPlayVoice	0x62346	Replace	3	local-ref-index0@0x6232F -> assigned@0x62325 from call-result@0x6230D	UNKNOWN
+CheckPlayVoice	0x62381	Replace	3	local-ref-index0@0x62368 -> assigned@0x6235E from call-result@0x62346	UNKNOWN
+CheckPlayVoice	0x623BC	Replace	3	local-ref-index0@0x623A3 -> assigned@0x62399 from call-result@0x62381	UNKNOWN
+CheckPlayVoice	0x623F7	Replace	3	local-ref-index0@0x623DE -> assigned@0x623D4 from call-result@0x623BC	UNKNOWN
+CheckPlayVoice	0x62434	Replace	3	local-ref-index0@0x62419 -> assigned@0x6240F from call-result@0x623F7	UNKNOWN
+CheckPlayVoice	0x62471	Replace	3	local-ref-index0@0x62456 -> assigned@0x6244C from call-result@0x62434	UNKNOWN
+CheckPlayVoice	0x624AC	Replace	3	local-ref-index0@0x62493 -> assigned@0x62489 from call-result@0x62471	UNKNOWN
+CheckPlayVoice	0x62504	TestBit	2	local-ref-index1@0x624F6 -> CFG-edge-invalidated@0x624E9	UNKNOWN
 StaffRollView::set	0x62992	GetLength	1	load-mode2@0x62983	UNKNOWN
 StaffRollView::set	0x62A0E	GetLength	1	load-mode2@0x629FF	UNKNOWN
-StaffRollView::set	0x62B27	GetType	1	formal-res:reference@0x62886	UNKNOWN
+StaffRollView::set	0x62B27	GetType	1	local-ref-index4@0x62B20 -> CFG-edge-invalidated@0x62965	UNKNOWN
 StaffRollView::set	0x62BAA	LoadImage	2	element@0x62B80	UNKNOWN
-StaffRollView::set	0x62BD3	GetType	1	formal-res:reference@0x62886	UNKNOWN
+StaffRollView::set	0x62BD3	GetType	1	local-ref-index4@0x62BCC -> CFG-edge-invalidated@0x62BC7	UNKNOWN
 StaffRollView::set	0x62C49	SetTransparency	2	element@0x62C30	UNKNOWN
 StaffRollView::set	0x62C92	SetVisible	2	element@0x62C79	UNKNOWN
 StaffRollView::set	0x62CD1	GetInfo	1	element@0x62CBF	UNKNOWN
-StaffRollView::set	0x62CF3	GetType	1	formal-ptStart:reference@0x62886	UNKNOWN
-StaffRollView::set	0x62D97	GetType	1	formal-ptEnd:reference@0x62886	UNKNOWN
-StaffRollView::set	0x62ED3	SetLinear	5	declared-local-bzMov:Bezier2D@0x62E23	UNKNOWN
-StaffRollView::set	0x62F09	SetAcceleration	3	declared-local-bzMov:Bezier2D@0x62E23	UNKNOWN
+StaffRollView::set	0x62CF3	GetType	1	local-ref-index5@0x62CEC -> CFG-edge-invalidated@0x62C00	UNKNOWN
+StaffRollView::set	0x62D97	GetType	1	local-ref-index6@0x62D90 -> CFG-edge-invalidated@0x62D49	UNKNOWN
+StaffRollView::set	0x62ED3	SetLinear	5	local-ref-index12@0x62E48 -> new-local:bzMov:Bezier2D@0x62E23	UNKNOWN
+StaffRollView::set	0x62F09	SetAcceleration	3	local-ref-index12@0x62EF0 -> new-local:bzMov:Bezier2D@0x62E23	UNKNOWN
 StaffRollView::set	0x62FB2	CreateSprite	4	element@0x62F4F	UNKNOWN
 StaffRollView::set	0x630AB	GetParameter	2	element@0x63090	UNKNOWN
 StaffRollView::set	0x63186	SetParameter	2	element@0x6316B	UNKNOWN
@@ -1987,7 +1987,7 @@ StaffRollView::set	0x63662	AddSprite	3	element@0x6362E	UNKNOWN
 StaffRollView::set	0x636B2	AddSprite	3	load-mode4@0x6367F	UNKNOWN
 StaffRollView::set	0x6373E	GetParameter	2	element@0x63725	UNKNOWN
 StaffRollView::set	0x63838	SetParameter	2	element@0x6381F	UNKNOWN
-StaffRollView::set	0x638B7	SetLinear	5	declared-local-param:SpriteParam@0x636F3	UNKNOWN
+StaffRollView::set	0x638B7	SetLinear	5	local-ref-index14@0x63884 -> new-local:bzCgMag:Bezier2D@0x6385B	UNKNOWN
 StaffRollView::set	0x638FA	SetBezierCurve	4	element@0x638DB	UNKNOWN
 StaffRollView::set	0x63951	CreateSprite	4	element@0x63928	UNKNOWN
 StaffRollView::set	0x63996	SetTransparency	2	element@0x6397B	UNKNOWN
@@ -2008,7 +2008,7 @@ StaffRollView::set	0x63E76	AddSprite	3	element@0x63E42	UNKNOWN
 StaffRollView::set	0x63EC6	AddSprite	3	load-mode4@0x63E93	UNKNOWN
 StaffRollView::set	0x63F52	GetParameter	2	element@0x63F39	UNKNOWN
 StaffRollView::set	0x6404C	SetParameter	2	element@0x64033	UNKNOWN
-StaffRollView::set	0x640CB	SetLinear	5	declared-local-param:SpriteParam@0x636F3	UNKNOWN
+StaffRollView::set	0x640CB	SetLinear	5	local-ref-index14@0x64098 -> new-local:bzCgMag:Bezier2D@0x6406F	UNKNOWN
 StaffRollView::set	0x6410E	SetBezierCurve	4	element@0x640EF	UNKNOWN
 StaffRollView::set	0x64165	CreateSprite	4	element@0x6413C	UNKNOWN
 StaffRollView::set	0x641AA	SetTransparency	2	element@0x6418F	UNKNOWN
@@ -2047,21 +2047,21 @@ StaffRollView::destroyProc	0x65128	Unlock	1	load-mode4@0x65121	UNKNOWN
 StaffRollView::waitEndingMusicProc	0x651DC	IsPlaying	1	load-mode2@0x651CB	UNKNOWN
 StaffRollView::waitEndingMusicProc	0x65231	GetJoyButtonPushed	2	load-mode4@0x65223	UNKNOWN
 StaffRollView::waitEndingMusicProc	0x65276	GetJoyButtonPushed	2	load-mode4@0x65268	UNKNOWN
-StaffRollView::cutSprite	0x653E9	Release	1	formal-spr:reference@0x6536D	UNKNOWN
-StaffRollView::cutSprite	0x654C3	CreateSprite	4	formal-spr:reference@0x6536D	UNKNOWN
-StaffRollView::cutSprite	0x654ED	GetType	1	formal-src:reference@0x6536D	UNKNOWN
-StaffRollView::cutSprite	0x6556D	LoadImage	2	declared-local-sprTemp:Sprite@0x65529	UNKNOWN
-StaffRollView::cutSprite	0x655C3	GetParameter	2	declared-local-sprTemp:Sprite@0x65529	UNKNOWN
-StaffRollView::cutSprite	0x65609	DrawImage	5	formal-spr:reference@0x6536D	UNKNOWN
-StaffRollView::cutSprite	0x65633	GetType	1	formal-src:reference@0x6536D	UNKNOWN
-StaffRollView::cutSprite	0x656A8	GetParameter	2	formal-src:reference@0x6536D	UNKNOWN
-StaffRollView::cutSprite	0x656EE	DrawImage	5	formal-spr:reference@0x6536D	UNKNOWN
+StaffRollView::cutSprite	0x653E9	Release	1	local-ref-index1@0x653E2 -> enter-local:spr:reference@0x6536D	UNKNOWN
+StaffRollView::cutSprite	0x654C3	CreateSprite	4	local-ref-index1@0x65497 -> enter-local:spr:reference@0x6536D	UNKNOWN
+StaffRollView::cutSprite	0x654ED	GetType	1	local-ref-index2@0x654E6 -> enter-local:src:reference@0x6536D	UNKNOWN
+StaffRollView::cutSprite	0x6556D	LoadImage	2	local-ref-index5@0x6554E -> new-local:sprTemp:Sprite@0x65529	UNKNOWN
+StaffRollView::cutSprite	0x655C3	GetParameter	2	local-ref-index5@0x655B5 -> new-local:sprTemp:Sprite@0x65529	UNKNOWN
+StaffRollView::cutSprite	0x65609	DrawImage	5	local-ref-index1@0x655E6 -> CFG-edge-invalidated@0x6551A	UNKNOWN
+StaffRollView::cutSprite	0x65633	GetType	1	local-ref-index2@0x6562C -> CFG-edge-invalidated@0x65627	UNKNOWN
+StaffRollView::cutSprite	0x656A8	GetParameter	2	local-ref-index2@0x6569A -> CFG-edge-invalidated@0x65660	UNKNOWN
+StaffRollView::cutSprite	0x656EE	DrawImage	5	local-ref-index1@0x656CB -> CFG-edge-invalidated@0x65660	UNKNOWN
 StaffRollView::run	0x657F5	LoadSound	2	load-mode2@0x657CB	UNKNOWN
 StaffRollView::run	0x65855	SetVolume	3	load-mode2@0x65812	UNKNOWN
 StaffRollView::run	0x6588A	Play	2	load-mode2@0x65872	UNKNOWN
 StaffRollView::run	0x65930	copyAdvScreen	2	load-mode3@0x65922	UNKNOWN
 StaffRollView::run	0x690DC	Stop	1	load-mode2@0x690CB	UNKNOWN
-StaffRoll	0x691C9	run	2	declared-local-view:StaffRollView@0x6918E	UNKNOWN
+StaffRoll	0x691C9	run	2	local-ref-index1@0x691BB -> new-local:view:StaffRollView@0x6918E	UNKNOWN
 sc00_Z014	0xC5ED85	enableKeyUpdateFlush	2	load-mode3@0xC5ED77	UNKNOWN
 CreateDebugWindow	0xC6A912	LoadResource	2	load-mode3@0xC6A8F2	UNKNOWN
 CreateDebugWindow	0xC6A943	create	2	load-mode3@0xC6A935	UNKNOWN
@@ -2121,26 +2121,26 @@ DebugEditEnter	0xC6BB9B	SetFocus	2	load-mode3@0xC6BB8D	UNKNOWN
 DebugEditEnter	0xC6BBFF	GetCommand	4	load-mode4@0xC6BBE3	UNKNOWN
 DebugEditEnter	0xC6BC2C	SetTransparency	2	load-mode3@0xC6BC1E	UNKNOWN
 DebugEditEnter	0xC6BC63	SetOptionalFuncFlag	2	load-mode4@0xC6BC55	UNKNOWN
-DebugCommandLine	0xC6BCE1	MakeUpper	1	formal-com:reference@0xC6BCA6	UNKNOWN
-DebugCommandLine	0xC6BD2A	Find	2	formal-com:reference@0xC6BCA6	UNKNOWN
-DebugCommandLine	0xC6BD88	IsMatchUsage	3	formal-com:reference@0xC6BCA6	UNKNOWN
-DebugCommandLine	0xC6BDE2	GetLength	1	declared-local-strNum:array@0xC6BD54	UNKNOWN
+DebugCommandLine	0xC6BCE1	MakeUpper	1	local-ref-index0@0xC6BCDA -> enter-local:com:reference@0xC6BCA6	UNKNOWN
+DebugCommandLine	0xC6BD2A	Find	2	local-ref-index0@0xC6BD10 -> CFG-edge-invalidated@0xC6BD0B	UNKNOWN
+DebugCommandLine	0xC6BD88	IsMatchUsage	3	local-ref-index0@0xC6BD67 -> CFG-edge-invalidated@0xC6BD45	UNKNOWN
+DebugCommandLine	0xC6BDE2	GetLength	1	local-ref-index1@0xC6BDDB -> CFG-edge-invalidated@0xC6BDB3	UNKNOWN
 DebugCommandLine	0xC6BE15	TrimLeft	1	element-indirect@0xC6BE14	UNKNOWN
-DebugCommandLine	0xC6BEAF	Find	2	formal-com:reference@0xC6BCA6	UNKNOWN
-DebugCommandLine	0xC6BF0D	IsMatchUsage	3	formal-com:reference@0xC6BCA6	UNKNOWN
-DebugCommandLine	0xC6BF67	GetLength	1	declared-local-strNum:array@0xC6BD54	UNKNOWN
+DebugCommandLine	0xC6BEAF	Find	2	local-ref-index0@0xC6BE93 -> CFG-edge-invalidated@0xC6BE8E	UNKNOWN
+DebugCommandLine	0xC6BF0D	IsMatchUsage	3	local-ref-index0@0xC6BEEC -> CFG-edge-invalidated@0xC6BECA	UNKNOWN
+DebugCommandLine	0xC6BF67	GetLength	1	local-ref-index1@0xC6BF60 -> CFG-edge-invalidated@0xC6BF38	UNKNOWN
 DebugCommandLine	0xC6BF9A	TrimLeft	1	element-indirect@0xC6BF99	UNKNOWN
-DebugCommandLine	0xC6C030	Find	2	formal-com:reference@0xC6BCA6	UNKNOWN
-DebugCommandLine	0xC6C08E	IsMatchUsage	3	formal-com:reference@0xC6BCA6	UNKNOWN
-DebugCommandLine	0xC6C0E8	GetLength	1	declared-local-strNum:array@0xC6BD54	UNKNOWN
+DebugCommandLine	0xC6C030	Find	2	local-ref-index0@0xC6C01A -> CFG-edge-invalidated@0xC6C015	UNKNOWN
+DebugCommandLine	0xC6C08E	IsMatchUsage	3	local-ref-index0@0xC6C06D -> CFG-edge-invalidated@0xC6C04B	UNKNOWN
+DebugCommandLine	0xC6C0E8	GetLength	1	local-ref-index1@0xC6C0E1 -> CFG-edge-invalidated@0xC6C0B9	UNKNOWN
 DebugCommandLine	0xC6C11B	TrimLeft	1	element-indirect@0xC6C11A	UNKNOWN
-DebugCommandLine	0xC6C247	Find	2	formal-com:reference@0xC6BCA6	UNKNOWN
-DebugCommandLine	0xC6C2A7	IsMatchUsage	3	formal-com:reference@0xC6BCA6	UNKNOWN
-DebugCommandLine	0xC6C301	GetLength	1	declared-local-strNum:array@0xC6BD54	UNKNOWN
+DebugCommandLine	0xC6C247	Find	2	local-ref-index0@0xC6C233 -> CFG-edge-invalidated@0xC6C22E	UNKNOWN
+DebugCommandLine	0xC6C2A7	IsMatchUsage	3	local-ref-index0@0xC6C284 -> CFG-edge-invalidated@0xC6C262	UNKNOWN
+DebugCommandLine	0xC6C301	GetLength	1	local-ref-index1@0xC6C2FA -> CFG-edge-invalidated@0xC6C2D2	UNKNOWN
 DebugCommandLine	0xC6C357	Replace	3	element-indirect@0xC6C342	UNKNOWN
-DebugCommandLine	0xC6C418	Find	2	formal-com:reference@0xC6BCA6	UNKNOWN
-DebugCommandLine	0xC6C45D	Char	2	formal-com:reference@0xC6BCA6	UNKNOWN
-DebugCommandLine	0xC6C4A8	Find	2	formal-com:reference@0xC6BCA6	UNKNOWN
+DebugCommandLine	0xC6C418	Find	2	local-ref-index0@0xC6C406 -> CFG-edge-invalidated@0xC6C400	UNKNOWN
+DebugCommandLine	0xC6C45D	Char	2	local-ref-index0@0xC6C44F -> CFG-edge-invalidated@0xC6C44A	UNKNOWN
+DebugCommandLine	0xC6C4A8	Find	2	local-ref-index0@0xC6C494 -> CFG-edge-invalidated@0xC6C48F	UNKNOWN
 DebugCommandLine	0xC6C558	SetSpriteText	3	load-mode3@0xC6C52B	UNKNOWN
 StartDebugSearch	0xC6C6F3	skip	2	load-mode3@0xC6C6E5	UNKNOWN
 VoicePlayIndicatorProc	0xC6C931	IsVisible	1	load-mode3@0xC6C92A	UNKNOWN
@@ -2150,95 +2150,95 @@ VoicePlayIndicatorProc	0xC6CA11	MovePosition	3	load-mode3@0xC6C9C7	UNKNOWN
 VoicePlayIndicatorProc	0xC6CA40	IsVisible	1	load-mode3@0xC6CA39	UNKNOWN
 VoicePlayIndicatorProc	0xC6CA79	SetVisible	2	load-mode3@0xC6CA6B	UNKNOWN
 VoicePlayIndicatorProc	0xC6CAA6	SetVisible	2	load-mode3@0xC6CA98	UNKNOWN
-TestCode01	0xC6CB27	LoadImage	2	declared-local-spr:Sprite@0xC6CAEC	UNKNOWN
-TestCode01	0xC6CB52	SetVisible	2	declared-local-spr:Sprite@0xC6CAEC	UNKNOWN
+TestCode01	0xC6CB27	LoadImage	2	local-ref-index0@0xC6CB09 -> new-local:spr:Sprite@0xC6CAEC	UNKNOWN
+TestCode01	0xC6CB52	SetVisible	2	local-ref-index0@0xC6CB44 -> new-local:spr:Sprite@0xC6CAEC	UNKNOWN
 TestCode01	0xC6CB86	AddSprite	3	load-mode4@0xC6CB71	UNKNOWN
-TestCode01	0xC6CBDC	GetParameter	2	declared-local-spr:Sprite@0xC6CAEC	UNKNOWN
-TestCode01	0xC6CD4F	SetParameter	2	declared-local-spr:Sprite@0xC6CAEC	UNKNOWN
+TestCode01	0xC6CBDC	GetParameter	2	local-ref-index0@0xC6CBCE -> new-local:spr:Sprite@0xC6CAEC	UNKNOWN
+TestCode01	0xC6CD4F	SetParameter	2	local-ref-index0@0xC6CD41 -> CFG-edge-invalidated@0xC6CCF7	UNKNOWN
 TestCode01	0xC6CDA5	FlushJoyButtonPushed	1	load-mode4@0xC6CD9E	UNKNOWN
 TestCode01	0xC6CDE6	FlushCommandQueue	2	load-mode4@0xC6CDD8	UNKNOWN
 TestCode01	0xC6CE9A	GetJoyButtonPushed	2	load-mode4@0xC6CE8C	UNKNOWN
-TestCode01	0xC6CF02	CancelActivation	1	declared-local-spr:Sprite@0xC6CAEC	UNKNOWN
-TestCode01	0xC6CF3B	GetParameter	2	declared-local-spr:Sprite@0xC6CAEC	UNKNOWN
-TestCode01	0xC6CFE7	SetLinear	5	declared-local-bzMag:Bezier2D@0xC6CF67	UNKNOWN
-TestCode01	0xC6D021	SetAcceleration	3	declared-local-bzMag:Bezier2D@0xC6CF67	UNKNOWN
-TestCode01	0xC6D05E	SetBezierCurve	4	declared-local-spr:Sprite@0xC6CAEC	UNKNOWN
-TestCode01	0xC6D093	BeginActivation	2	declared-local-spr:Sprite@0xC6CAEC	UNKNOWN
+TestCode01	0xC6CF02	CancelActivation	1	local-ref-index0@0xC6CEFB -> CFG-edge-invalidated@0xC6CED1	UNKNOWN
+TestCode01	0xC6CF3B	GetParameter	2	local-ref-index0@0xC6CF2D -> CFG-edge-invalidated@0xC6CED1	UNKNOWN
+TestCode01	0xC6CFE7	SetLinear	5	local-ref-index4@0xC6CF8C -> new-local:bzMag:Bezier2D@0xC6CF67	UNKNOWN
+TestCode01	0xC6D021	SetAcceleration	3	local-ref-index4@0xC6D004 -> new-local:bzMag:Bezier2D@0xC6CF67	UNKNOWN
+TestCode01	0xC6D05E	SetBezierCurve	4	local-ref-index0@0xC6D04A -> CFG-edge-invalidated@0xC6CED1	UNKNOWN
+TestCode01	0xC6D093	BeginActivation	2	local-ref-index0@0xC6D085 -> CFG-edge-invalidated@0xC6CED1	UNKNOWN
 TestCode01	0xC6D0F7	GetJoyButtonPushed	2	load-mode4@0xC6D0E9	UNKNOWN
-TestCode01	0xC6D15D	CancelActivation	1	declared-local-spr:Sprite@0xC6CAEC	UNKNOWN
-TestCode01	0xC6D196	GetParameter	2	declared-local-spr:Sprite@0xC6CAEC	UNKNOWN
-TestCode01	0xC6D242	SetLinear	5	declared-local-bzMag:Bezier2D@0xC6CF67	UNKNOWN
-TestCode01	0xC6D27C	SetAcceleration	3	declared-local-bzMag:Bezier2D@0xC6CF67	UNKNOWN
-TestCode01	0xC6D2B9	SetBezierCurve	4	declared-local-spr:Sprite@0xC6CAEC	UNKNOWN
-TestCode01	0xC6D2EE	BeginActivation	2	declared-local-spr:Sprite@0xC6CAEC	UNKNOWN
+TestCode01	0xC6D15D	CancelActivation	1	local-ref-index0@0xC6D156 -> CFG-edge-invalidated@0xC6D12E	UNKNOWN
+TestCode01	0xC6D196	GetParameter	2	local-ref-index0@0xC6D188 -> CFG-edge-invalidated@0xC6D12E	UNKNOWN
+TestCode01	0xC6D242	SetLinear	5	local-ref-index4@0xC6D1E7 -> new-local:bzMag:Bezier2D@0xC6D1C2	UNKNOWN
+TestCode01	0xC6D27C	SetAcceleration	3	local-ref-index4@0xC6D25F -> new-local:bzMag:Bezier2D@0xC6D1C2	UNKNOWN
+TestCode01	0xC6D2B9	SetBezierCurve	4	local-ref-index0@0xC6D2A5 -> CFG-edge-invalidated@0xC6D12E	UNKNOWN
+TestCode01	0xC6D2EE	BeginActivation	2	local-ref-index0@0xC6D2E0 -> CFG-edge-invalidated@0xC6D12E	UNKNOWN
 TestCode01	0xC6D352	GetJoyButtonPushed	2	load-mode4@0xC6D344	UNKNOWN
-TestCode01	0xC6D3B8	CancelActivation	1	declared-local-spr:Sprite@0xC6CAEC	UNKNOWN
-TestCode01	0xC6D3F1	GetParameter	2	declared-local-spr:Sprite@0xC6CAEC	UNKNOWN
-TestCode01	0xC6D49D	SetLinear	5	declared-local-bzMag:Bezier2D@0xC6CF67	UNKNOWN
-TestCode01	0xC6D4D7	SetAcceleration	3	declared-local-bzMag:Bezier2D@0xC6CF67	UNKNOWN
-TestCode01	0xC6D514	SetBezierCurve	4	declared-local-spr:Sprite@0xC6CAEC	UNKNOWN
-TestCode01	0xC6D549	BeginActivation	2	declared-local-spr:Sprite@0xC6CAEC	UNKNOWN
+TestCode01	0xC6D3B8	CancelActivation	1	local-ref-index0@0xC6D3B1 -> CFG-edge-invalidated@0xC6D389	UNKNOWN
+TestCode01	0xC6D3F1	GetParameter	2	local-ref-index0@0xC6D3E3 -> CFG-edge-invalidated@0xC6D389	UNKNOWN
+TestCode01	0xC6D49D	SetLinear	5	local-ref-index4@0xC6D442 -> new-local:bzMag:Bezier2D@0xC6D41D	UNKNOWN
+TestCode01	0xC6D4D7	SetAcceleration	3	local-ref-index4@0xC6D4BA -> new-local:bzMag:Bezier2D@0xC6D41D	UNKNOWN
+TestCode01	0xC6D514	SetBezierCurve	4	local-ref-index0@0xC6D500 -> CFG-edge-invalidated@0xC6D389	UNKNOWN
+TestCode01	0xC6D549	BeginActivation	2	local-ref-index0@0xC6D53B -> CFG-edge-invalidated@0xC6D389	UNKNOWN
 TestCode01	0xC6D5AD	GetJoyButtonPushed	2	load-mode4@0xC6D59F	UNKNOWN
-TestCode01	0xC6D613	CancelActivation	1	declared-local-spr:Sprite@0xC6CAEC	UNKNOWN
-TestCode01	0xC6D64C	GetParameter	2	declared-local-spr:Sprite@0xC6CAEC	UNKNOWN
-TestCode01	0xC6D6F8	SetLinear	5	declared-local-bzMag:Bezier2D@0xC6CF67	UNKNOWN
-TestCode01	0xC6D732	SetAcceleration	3	declared-local-bzMag:Bezier2D@0xC6CF67	UNKNOWN
-TestCode01	0xC6D76F	SetBezierCurve	4	declared-local-spr:Sprite@0xC6CAEC	UNKNOWN
-TestCode01	0xC6D7A4	BeginActivation	2	declared-local-spr:Sprite@0xC6CAEC	UNKNOWN
+TestCode01	0xC6D613	CancelActivation	1	local-ref-index0@0xC6D60C -> CFG-edge-invalidated@0xC6D5E4	UNKNOWN
+TestCode01	0xC6D64C	GetParameter	2	local-ref-index0@0xC6D63E -> CFG-edge-invalidated@0xC6D5E4	UNKNOWN
+TestCode01	0xC6D6F8	SetLinear	5	local-ref-index4@0xC6D69D -> new-local:bzMag:Bezier2D@0xC6D678	UNKNOWN
+TestCode01	0xC6D732	SetAcceleration	3	local-ref-index4@0xC6D715 -> new-local:bzMag:Bezier2D@0xC6D678	UNKNOWN
+TestCode01	0xC6D76F	SetBezierCurve	4	local-ref-index0@0xC6D75B -> CFG-edge-invalidated@0xC6D5E4	UNKNOWN
+TestCode01	0xC6D7A4	BeginActivation	2	local-ref-index0@0xC6D796 -> CFG-edge-invalidated@0xC6D5E4	UNKNOWN
 TestCode01	0xC6D808	GetJoyButtonPushed	2	load-mode4@0xC6D7FA	UNKNOWN
 TestCode01	0xC6D84C	Lock	1	load-mode4@0xC6D845	UNKNOWN
-TestCode01	0xC6D86D	GetParameter	2	declared-local-spr:Sprite@0xC6CAEC	UNKNOWN
-TestCode01	0xC6D8AE	LoadImage	2	declared-local-spr:Sprite@0xC6CAEC	UNKNOWN
-TestCode01	0xC6D8D9	SetParameter	2	declared-local-spr:Sprite@0xC6CAEC	UNKNOWN
+TestCode01	0xC6D86D	GetParameter	2	local-ref-index0@0xC6D85F -> CFG-edge-invalidated@0xC6D83F	UNKNOWN
+TestCode01	0xC6D8AE	LoadImage	2	local-ref-index0@0xC6D890 -> CFG-edge-invalidated@0xC6D83F	UNKNOWN
+TestCode01	0xC6D8D9	SetParameter	2	local-ref-index0@0xC6D8CB -> CFG-edge-invalidated@0xC6D83F	UNKNOWN
 TestCode01	0xC6D903	Unlock	1	load-mode4@0xC6D8FC	UNKNOWN
 TestCode01	0xC6D954	GetJoyButtonPushed	2	load-mode4@0xC6D946	UNKNOWN
 TestCode01	0xC6D998	Lock	1	load-mode4@0xC6D991	UNKNOWN
-TestCode01	0xC6D9B9	GetParameter	2	declared-local-spr:Sprite@0xC6CAEC	UNKNOWN
-TestCode01	0xC6DA02	LoadImage	2	declared-local-spr:Sprite@0xC6CAEC	UNKNOWN
-TestCode01	0xC6DA2D	SetParameter	2	declared-local-spr:Sprite@0xC6CAEC	UNKNOWN
+TestCode01	0xC6D9B9	GetParameter	2	local-ref-index0@0xC6D9AB -> CFG-edge-invalidated@0xC6D98B	UNKNOWN
+TestCode01	0xC6DA02	LoadImage	2	local-ref-index0@0xC6D9DC -> CFG-edge-invalidated@0xC6D98B	UNKNOWN
+TestCode01	0xC6DA2D	SetParameter	2	local-ref-index0@0xC6DA1F -> CFG-edge-invalidated@0xC6D98B	UNKNOWN
 TestCode01	0xC6DA57	Unlock	1	load-mode4@0xC6DA50	UNKNOWN
 TestCode01	0xC6DAA8	GetJoyButtonPushed	2	load-mode4@0xC6DA9A	UNKNOWN
 TestCode01	0xC6DAEC	Lock	1	load-mode4@0xC6DAE5	UNKNOWN
-TestCode01	0xC6DB0D	GetParameter	2	declared-local-spr:Sprite@0xC6CAEC	UNKNOWN
-TestCode01	0xC6DB56	LoadImage	2	declared-local-spr:Sprite@0xC6CAEC	UNKNOWN
-TestCode01	0xC6DB81	SetParameter	2	declared-local-spr:Sprite@0xC6CAEC	UNKNOWN
+TestCode01	0xC6DB0D	GetParameter	2	local-ref-index0@0xC6DAFF -> CFG-edge-invalidated@0xC6DADF	UNKNOWN
+TestCode01	0xC6DB56	LoadImage	2	local-ref-index0@0xC6DB30 -> CFG-edge-invalidated@0xC6DADF	UNKNOWN
+TestCode01	0xC6DB81	SetParameter	2	local-ref-index0@0xC6DB73 -> CFG-edge-invalidated@0xC6DADF	UNKNOWN
 TestCode01	0xC6DBAB	Unlock	1	load-mode4@0xC6DBA4	UNKNOWN
 TestCode01	0xC6DBFC	GetJoyButtonPushed	2	load-mode4@0xC6DBEE	UNKNOWN
 TestCode01	0xC6DC40	Lock	1	load-mode4@0xC6DC39	UNKNOWN
-TestCode01	0xC6DC61	GetParameter	2	declared-local-spr:Sprite@0xC6CAEC	UNKNOWN
-TestCode01	0xC6DCAA	LoadImage	2	declared-local-spr:Sprite@0xC6CAEC	UNKNOWN
-TestCode01	0xC6DCD5	SetParameter	2	declared-local-spr:Sprite@0xC6CAEC	UNKNOWN
+TestCode01	0xC6DC61	GetParameter	2	local-ref-index0@0xC6DC53 -> CFG-edge-invalidated@0xC6DC33	UNKNOWN
+TestCode01	0xC6DCAA	LoadImage	2	local-ref-index0@0xC6DC84 -> CFG-edge-invalidated@0xC6DC33	UNKNOWN
+TestCode01	0xC6DCD5	SetParameter	2	local-ref-index0@0xC6DCC7 -> CFG-edge-invalidated@0xC6DC33	UNKNOWN
 TestCode01	0xC6DCFF	Unlock	1	load-mode4@0xC6DCF8	UNKNOWN
 TestCode01	0xC6DD50	GetJoyButtonPushed	2	load-mode4@0xC6DD42	UNKNOWN
 TestCode01	0xC6DD94	Lock	1	load-mode4@0xC6DD8D	UNKNOWN
-TestCode01	0xC6DDB5	GetParameter	2	declared-local-spr:Sprite@0xC6CAEC	UNKNOWN
-TestCode01	0xC6DE2E	SetParameter	2	declared-local-spr:Sprite@0xC6CAEC	UNKNOWN
-TestCode01	0xC6DE58	Refresh	1	declared-local-spr:Sprite@0xC6CAEC	UNKNOWN
+TestCode01	0xC6DDB5	GetParameter	2	local-ref-index0@0xC6DDA7 -> CFG-edge-invalidated@0xC6DD87	UNKNOWN
+TestCode01	0xC6DE2E	SetParameter	2	local-ref-index0@0xC6DE20 -> CFG-edge-invalidated@0xC6DD87	UNKNOWN
+TestCode01	0xC6DE58	Refresh	1	local-ref-index0@0xC6DE51 -> CFG-edge-invalidated@0xC6DD87	UNKNOWN
 TestCode01	0xC6DEB8	Unlock	1	load-mode4@0xC6DEB1	UNKNOWN
 TestCode01	0xC6DF09	GetJoyButtonPushed	2	load-mode4@0xC6DEFB	UNKNOWN
 TestCode01	0xC6DF4D	Lock	1	load-mode4@0xC6DF46	UNKNOWN
-TestCode01	0xC6DF6E	GetParameter	2	declared-local-spr:Sprite@0xC6CAEC	UNKNOWN
-TestCode01	0xC6DFE7	SetParameter	2	declared-local-spr:Sprite@0xC6CAEC	UNKNOWN
-TestCode01	0xC6E011	Refresh	1	declared-local-spr:Sprite@0xC6CAEC	UNKNOWN
+TestCode01	0xC6DF6E	GetParameter	2	local-ref-index0@0xC6DF60 -> CFG-edge-invalidated@0xC6DF40	UNKNOWN
+TestCode01	0xC6DFE7	SetParameter	2	local-ref-index0@0xC6DFD9 -> CFG-edge-invalidated@0xC6DF40	UNKNOWN
+TestCode01	0xC6E011	Refresh	1	local-ref-index0@0xC6E00A -> CFG-edge-invalidated@0xC6DF40	UNKNOWN
 TestCode01	0xC6E075	Unlock	1	load-mode4@0xC6E06E	UNKNOWN
 TestCode01	0xC6E0C6	GetJoyButtonPushed	2	load-mode4@0xC6E0B8	UNKNOWN
-TestCode01	0xC6E10A	CancelActivation	1	declared-local-spr:Sprite@0xC6CAEC	UNKNOWN
-TestCode01	0xC6E143	GetParameter	2	declared-local-spr:Sprite@0xC6CAEC	UNKNOWN
-TestCode01	0xC6E20F	SetParameter	2	declared-local-spr:Sprite@0xC6CAEC	UNKNOWN
+TestCode01	0xC6E10A	CancelActivation	1	local-ref-index0@0xC6E103 -> CFG-edge-invalidated@0xC6E0FD	UNKNOWN
+TestCode01	0xC6E143	GetParameter	2	local-ref-index0@0xC6E135 -> CFG-edge-invalidated@0xC6E0FD	UNKNOWN
+TestCode01	0xC6E20F	SetParameter	2	local-ref-index0@0xC6E201 -> CFG-edge-invalidated@0xC6E0FD	UNKNOWN
 TestCode01	0xC6E26C	GetJoyButtonPushed	2	load-mode4@0xC6E25E	UNKNOWN
-TestCode01	0xC6E2B0	CancelActivation	1	declared-local-spr:Sprite@0xC6CAEC	UNKNOWN
-TestCode01	0xC6E2E9	GetParameter	2	declared-local-spr:Sprite@0xC6CAEC	UNKNOWN
-TestCode01	0xC6E3B5	SetParameter	2	declared-local-spr:Sprite@0xC6CAEC	UNKNOWN
+TestCode01	0xC6E2B0	CancelActivation	1	local-ref-index0@0xC6E2A9 -> CFG-edge-invalidated@0xC6E2A3	UNKNOWN
+TestCode01	0xC6E2E9	GetParameter	2	local-ref-index0@0xC6E2DB -> CFG-edge-invalidated@0xC6E2A3	UNKNOWN
+TestCode01	0xC6E3B5	SetParameter	2	local-ref-index0@0xC6E3A7 -> CFG-edge-invalidated@0xC6E2A3	UNKNOWN
 TestCode01	0xC6E412	GetJoyButtonPushed	2	load-mode4@0xC6E404	UNKNOWN
-TestCode01	0xC6E456	CancelActivation	1	declared-local-spr:Sprite@0xC6CAEC	UNKNOWN
-TestCode01	0xC6E48F	GetParameter	2	declared-local-spr:Sprite@0xC6CAEC	UNKNOWN
-TestCode01	0xC6E55B	SetParameter	2	declared-local-spr:Sprite@0xC6CAEC	UNKNOWN
+TestCode01	0xC6E456	CancelActivation	1	local-ref-index0@0xC6E44F -> CFG-edge-invalidated@0xC6E449	UNKNOWN
+TestCode01	0xC6E48F	GetParameter	2	local-ref-index0@0xC6E481 -> CFG-edge-invalidated@0xC6E449	UNKNOWN
+TestCode01	0xC6E55B	SetParameter	2	local-ref-index0@0xC6E54D -> CFG-edge-invalidated@0xC6E449	UNKNOWN
 TestCode01	0xC6E5B8	GetJoyButtonPushed	2	load-mode4@0xC6E5AA	UNKNOWN
-TestCode01	0xC6E5FC	CancelActivation	1	declared-local-spr:Sprite@0xC6CAEC	UNKNOWN
-TestCode01	0xC6E635	GetParameter	2	declared-local-spr:Sprite@0xC6CAEC	UNKNOWN
-TestCode01	0xC6E701	SetParameter	2	declared-local-spr:Sprite@0xC6CAEC	UNKNOWN
+TestCode01	0xC6E5FC	CancelActivation	1	local-ref-index0@0xC6E5F5 -> CFG-edge-invalidated@0xC6E5EF	UNKNOWN
+TestCode01	0xC6E635	GetParameter	2	local-ref-index0@0xC6E627 -> CFG-edge-invalidated@0xC6E5EF	UNKNOWN
+TestCode01	0xC6E701	SetParameter	2	local-ref-index0@0xC6E6F3 -> CFG-edge-invalidated@0xC6E5EF	UNKNOWN
 TestCode01	0xC6E75E	GetJoyButtonPushed	2	load-mode4@0xC6E750	UNKNOWN
-TestCode01	0xC6E7DA	SetVisible	2	declared-local-spr:Sprite@0xC6CAEC	UNKNOWN
+TestCode01	0xC6E7DA	SetVisible	2	local-ref-index0@0xC6E7CC -> CFG-edge-invalidated@0xC6E7C7	UNKNOWN
 TestCode01	0xC6E807	DetachSprite	2	load-mode4@0xC6E7F9	UNKNOWN
 TestCode02	0xC6E887	CloseFilter	1	load-mode4@0xC6E880	UNKNOWN
 TestCode02	0xC6E8AF	DeleteInputFilter	1	load-mode4@0xC6E8A8	UNKNOWN
