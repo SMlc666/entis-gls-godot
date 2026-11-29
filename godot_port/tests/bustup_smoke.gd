@@ -4,6 +4,7 @@ const NoaArchiveReader = preload("res://scripts/noa_archive.gd")
 const CsxVMReader = preload("res://scripts/csx_vm.gd")
 const CsxHostClass = preload("res://scripts/csx_host.gd")
 const TestSupport = preload("res://tests/test_support.gd")
+const AdvPlayerScript = preload("res://scripts/adv_player.gd")
 
 func _initialize() -> void:
 	call_deferred("_run")
@@ -25,6 +26,12 @@ func _run() -> void:
 	var voice_path := game_dir.path_join("voice.noa")
 	var sound_path := game_dir.path_join("sound.noa")
 
+	var hash_paths := [csx_path, data1_path, voice_path, sound_path]
+	for hash_path in hash_paths:
+		if not FileAccess.file_exists(hash_path):
+			printerr("FAIL Required game resource is missing: %s" % hash_path)
+			await _cleanup_and_exit(1)
+			return
 	var csx_hash_before := FileAccess.get_sha256(csx_path)
 	var data1_hash_before := FileAccess.get_sha256(data1_path)
 	var voice_hash_before := FileAccess.get_sha256(voice_path)
@@ -38,23 +45,42 @@ func _run() -> void:
 		return
 
 	_player = scene_res.instantiate()
-	if not _player is Node:
-		printerr("FAIL Could not instantiate AdvPlayer")
+	if not _player is Node or _player.get_script() != AdvPlayerScript:
+		printerr("FAIL Could not instantiate the expected AdvPlayer script")
 		await _cleanup_and_exit(1)
 		return
-	_player.game_dir = game_dir
+	var player: Node = _player
+	if not _has_property(player, "is_initialized"):
+		printerr("FAIL AdvPlayer is_initialized property is missing")
+		await _cleanup_and_exit(1)
+		return
+	var initialized_value: Variant = player.get("is_initialized")
+	if typeof(initialized_value) != TYPE_BOOL:
+		printerr("FAIL AdvPlayer is_initialized property must be bool")
+		await _cleanup_and_exit(1)
+		return
 	_test_save_dir = TestSupport.new_save_dir("bustup")
-	_player.save_dir_override = _test_save_dir
-	root.add_child(_player)
-	var player = _player
+	player.set("game_dir", game_dir)
+	player.set("save_dir_override", _test_save_dir)
+	root.add_child(player)
 
-	# Process frames until engine starts
+	# Process frames until engine starts. Revalidate the property each time
+	# before using it so a malformed scene cannot cause an unchecked access.
 	var wait_frames := 0
-	while not player.is_initialized and wait_frames < 200:
+	while not initialized_value and wait_frames < 200:
 		await process_frame
 		wait_frames += 1
+		if not is_instance_valid(player) or not _has_property(player, "is_initialized"):
+			printerr("FAIL AdvPlayer is_initialized property became unavailable")
+			await _cleanup_and_exit(1)
+			return
+		initialized_value = player.get("is_initialized")
+		if typeof(initialized_value) != TYPE_BOOL:
+			printerr("FAIL AdvPlayer is_initialized property must remain bool")
+			await _cleanup_and_exit(1)
+			return
 
-	if not player.get("is_initialized"):
+	if not initialized_value:
 		printerr("FAIL AdvPlayer failed to initialize in %d frames" % wait_frames)
 		await _cleanup_and_exit(1)
 		return
@@ -310,6 +336,15 @@ func _run() -> void:
 	print("  Hashes match perfectly: CSX and NOA files are completely untouched.")
 
 	await _cleanup_and_exit(0)
+
+
+func _has_property(object: Object, property_name: String) -> bool:
+	if not is_instance_valid(object):
+		return false
+	for property_info in object.get_property_list():
+		if str(property_info.get("name", "")) == property_name:
+			return true
+	return false
 
 
 func _require(condition: bool, message: String) -> bool:

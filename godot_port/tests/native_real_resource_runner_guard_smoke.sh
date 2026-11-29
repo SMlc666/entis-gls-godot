@@ -70,6 +70,10 @@ mkdir -p "$INVALID_PROJECT" "$INVALID_GAME/system" "$INVALID_HOME" \
 cp -a "$SCRIPT_DIR/.."/. "$INVALID_PROJECT"/
 printf '' > "$INVALID_GAME/system/yosuga.csx"
 printf '' > "$INVALID_GAME/data1.noa"
+# Bustup now verifies all four hashed paths before starting the player; provide
+# empty synthetic voice/sound archives so this probe reaches initialization.
+printf '' > "$INVALID_GAME/voice.noa"
+printf '' > "$INVALID_GAME/sound.noa"
 set +e
 invalid_output="$(cd -- "$INVALID_PROJECT" && env HOME="$INVALID_HOME" \
   XDG_CONFIG_HOME="$FIXTURE_ROOT/invalid-xdg-config" \
