@@ -61,7 +61,24 @@ func _verify_save_dir_guard() -> bool:
 		and not _is_safe_save_dir(TestSupport.SAVE_ROOT.path_join("../outside"))
 		and not _is_safe_save_dir(TestSupport.SAVE_ROOT + "_outside/save")
 		and not _is_safe_save_dir(TestSupport.SAVE_ROOT.path_join("nested/save"))
+		and _verify_thumbnail_metadata_validation()
 	)
+
+
+func _verify_thumbnail_metadata_validation() -> bool:
+	var valid_filename := "Save003.dat.123456_42.png"
+	var valid_hash := "0123456789abcdef".repeat(4)
+	var invalid_cases: Array[Dictionary] = [
+		{"file": 123, "hash": valid_hash},
+		{"file": valid_filename, "hash": 123},
+		{"file": valid_filename + "\n", "hash": valid_hash},
+		{"file": valid_filename, "hash": valid_hash + "\n"},
+	]
+	for test_case in invalid_cases:
+		if bool(_validate_thumbnail_metadata(test_case["file"], test_case["hash"]).get("ok", false)):
+			printerr("FAIL Thumbnail metadata validator accepted invalid synthetic case: %s" % str(test_case))
+			return false
+	return bool(_validate_thumbnail_metadata(valid_filename, valid_hash).get("ok", false))
 
 
 func _is_safe_save_dir(path: String) -> bool:
@@ -334,27 +351,13 @@ func _inspect_committed_thumbnail(save_path: String) -> Dictionary:
 	var document: Variant = JSON.parse_string(FileAccess.get_file_as_string(save_path))
 	if not document is Dictionary or document.get("__yzk_save_document__", false) != true:
 		return {"ok": false, "error": "invalid save-document marker/object"}
-	var filename_value: Variant = document.get("thumbnail_file", null)
-	if not filename_value is String:
-		return {"ok": false, "error": "thumbnail_file must be a String"}
-	var filename: String = filename_value
-	var filename_regex := RegEx.new()
-	# _new_thumbnail_filename() appends .<ticks_usec>_<randi>.png to the actual save basename.
-	if filename_regex.compile("^Save003\\.dat\\.[0-9]+_[0-9]+\\.png$") != OK:
-		return {"ok": false, "error": "could not compile generated thumbnail basename check"}
-	if (
-		filename.is_empty() or filename in [".", ".."] or filename.is_absolute_path()
-		or filename.get_file() != filename or filename.contains("/") or filename.contains("\\")
-		or filename_regex.search(filename) == null
-	):
-		return {"ok": false, "error": "unsafe or unsupported thumbnail_file basename: '%s'" % filename}
-	var hash_value: Variant = document.get("thumbnail_sha256", null)
-	if not hash_value is String:
-		return {"ok": false, "error": "thumbnail_sha256 must be a String"}
-	var manifest_hash: String = hash_value
-	var hash_regex := RegEx.new()
-	if hash_regex.compile("^[0-9a-fA-F]{64}$") != OK or hash_regex.search(manifest_hash) == null:
-		return {"ok": false, "error": "invalid thumbnail_sha256"}
+	var metadata := _validate_thumbnail_metadata(
+		document.get("thumbnail_file", null), document.get("thumbnail_sha256", null)
+	)
+	if not bool(metadata.get("ok", false)):
+		return metadata
+	var filename: String = metadata["file"]
+	var manifest_hash: String = metadata["sha256"]
 	var thumbnail_path := _save_dir.path_join(filename)
 	if not FileAccess.file_exists(thumbnail_path):
 		return {"ok": false, "error": "referenced thumbnail missing: '%s'" % filename}
@@ -382,6 +385,59 @@ func _inspect_committed_thumbnail(save_path: String) -> Dictionary:
 		"height": height,
 		"byte_size": bytes.size()
 	}
+
+
+func _validate_thumbnail_metadata(filename_value: Variant, hash_value: Variant) -> Dictionary:
+	if not filename_value is String:
+		return {"ok": false, "error": "thumbnail_file must be a String"}
+	if not hash_value is String:
+		return {"ok": false, "error": "thumbnail_sha256 must be a String"}
+	var filename: String = filename_value
+	var manifest_hash: String = hash_value
+	if not _is_generated_thumbnail_basename(filename):
+		return {"ok": false, "error": "unsafe or unsupported thumbnail_file basename"}
+	if manifest_hash.length() != 64:
+		return {"ok": false, "error": "thumbnail_sha256 must contain exactly 64 hexadecimal characters"}
+	for index in range(manifest_hash.length()):
+		var codepoint := manifest_hash.unicode_at(index)
+		var is_digit := codepoint >= 48 and codepoint <= 57
+		var is_lower_hex := codepoint >= 97 and codepoint <= 102
+		var is_upper_hex := codepoint >= 65 and codepoint <= 70
+		if not (is_digit or is_lower_hex or is_upper_hex):
+			return {"ok": false, "error": "thumbnail_sha256 contains a non-hexadecimal character"}
+	return {"ok": true, "file": filename, "sha256": manifest_hash}
+
+
+func _is_generated_thumbnail_basename(filename: String) -> bool:
+	# Match _new_thumbnail_filename("Save003.dat"): <save-name>.<ticks_usec>_<randi>.png.
+	# Time.get_ticks_usec() is decimal; randi() is a signed decimal integer.
+	var prefix := "Save003.dat."
+	var suffix := ".png"
+	if filename.length() <= prefix.length() + suffix.length():
+		return false
+	if filename.substr(0, prefix.length()) != prefix:
+		return false
+	if filename.substr(filename.length() - suffix.length()) != suffix:
+		return false
+	var generated_parts := filename.substr(prefix.length(), filename.length() - prefix.length() - suffix.length())
+	var separator := generated_parts.find("_")
+	if separator <= 0 or separator == generated_parts.length() - 1:
+		return false
+	var ticks := generated_parts.substr(0, separator)
+	var random_value := generated_parts.substr(separator + 1)
+	if random_value.begins_with("-"):
+		random_value = random_value.substr(1)
+	if random_value.is_empty():
+		return false
+	for index in range(ticks.length()):
+		var codepoint := ticks.unicode_at(index)
+		if codepoint < 48 or codepoint > 57:
+			return false
+	for index in range(random_value.length()):
+		var codepoint := random_value.unicode_at(index)
+		if codepoint < 48 or codepoint > 57:
+			return false
+	return true
 
 
 func _thumbnail_matches_expected(actual: Dictionary, expected: Dictionary) -> bool:
