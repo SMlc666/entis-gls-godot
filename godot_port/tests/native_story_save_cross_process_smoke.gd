@@ -334,13 +334,24 @@ func _inspect_committed_thumbnail(save_path: String) -> Dictionary:
 	var document: Variant = JSON.parse_string(FileAccess.get_file_as_string(save_path))
 	if not document is Dictionary or document.get("__yzk_save_document__", false) != true:
 		return {"ok": false, "error": "invalid save-document marker/object"}
-	var filename := str(document.get("thumbnail_file", ""))
+	var filename_value: Variant = document.get("thumbnail_file", null)
+	if not filename_value is String:
+		return {"ok": false, "error": "thumbnail_file must be a String"}
+	var filename: String = filename_value
+	var filename_regex := RegEx.new()
+	# _new_thumbnail_filename() appends .<ticks_usec>_<randi>.png to the actual save basename.
+	if filename_regex.compile("^Save003\\.dat\\.[0-9]+_[0-9]+\\.png$") != OK:
+		return {"ok": false, "error": "could not compile generated thumbnail basename check"}
 	if (
 		filename.is_empty() or filename in [".", ".."] or filename.is_absolute_path()
 		or filename.get_file() != filename or filename.contains("/") or filename.contains("\\")
+		or filename_regex.search(filename) == null
 	):
-		return {"ok": false, "error": "unsafe thumbnail_file basename: '%s'" % filename}
-	var manifest_hash := str(document.get("thumbnail_sha256", ""))
+		return {"ok": false, "error": "unsafe or unsupported thumbnail_file basename: '%s'" % filename}
+	var hash_value: Variant = document.get("thumbnail_sha256", null)
+	if not hash_value is String:
+		return {"ok": false, "error": "thumbnail_sha256 must be a String"}
+	var manifest_hash: String = hash_value
 	var hash_regex := RegEx.new()
 	if hash_regex.compile("^[0-9a-fA-F]{64}$") != OK or hash_regex.search(manifest_hash) == null:
 		return {"ok": false, "error": "invalid thumbnail_sha256"}
