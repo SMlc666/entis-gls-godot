@@ -53,8 +53,18 @@ if [[ ! -f "$GAME_DIR/system/yosuga.csx" || ! -f "$GAME_DIR/data1.noa" ]]; then
   echo "FAIL Not an original game resource directory: $GAME_DIR" >&2
   exit 2
 fi
-if find "$GAME_DIR" -type l -print -quit | grep -q .; then
-  echo "FAIL Refusing a game directory containing symlinks: $GAME_DIR" >&2
+if ! GAME_TREE_SYMLINK="$(find "$GAME_DIR" -type l -print -quit)"; then
+  echo "FAIL Could not scan the game directory for symlinks: $GAME_DIR" >&2
+  exit 2
+elif [[ -n "$GAME_TREE_SYMLINK" ]]; then
+  echo "FAIL Refusing a game directory containing symlinks: $GAME_TREE_SYMLINK" >&2
+  exit 2
+fi
+if ! PROJECT_TREE_SYMLINK="$(find "$PROJECT_DIR" -type l -print -quit)"; then
+  echo "FAIL Could not scan the project tree for symlinks: $PROJECT_DIR" >&2
+  exit 2
+elif [[ -n "$PROJECT_TREE_SYMLINK" ]]; then
+  echo "FAIL Refusing a project tree containing symlinks: $PROJECT_TREE_SYMLINK" >&2
   exit 2
 fi
 
@@ -145,8 +155,16 @@ cleanup() {
 
   if [[ "$RUN_ROOT" && -d "$RUN_ROOT" ]]; then
     if [[ "$status" -eq 0 && "$KEEP_ARTIFACTS" != "1" ]]; then
-      rm -rf -- "$RUN_ROOT"
-    else
+      if ! chmod -R u+rwX -- "$RUN_ROOT"; then
+        echo "FAIL Could not make the staged run root cleanup-writable: $RUN_ROOT" >&2
+        status=1
+      fi
+      if [[ "$status" -eq 0 ]] && ! rm -rf -- "$RUN_ROOT"; then
+        echo "FAIL Could not remove successful staged run root: $RUN_ROOT" >&2
+        status=1
+      fi
+    fi
+    if [[ -d "$RUN_ROOT" ]]; then
       printf 'Test artifacts preserved at: %s\n' "$RUN_ROOT" >&2
     fi
   fi
@@ -257,12 +275,18 @@ run_as_test_user() {
     "$@"
   fi
 }
-if run_as_test_user find "$GAME_COPY" -writable -print -quit | grep -q .; then
-  echo "FAIL Staged game copy is writable by the test process; refusing to run" >&2
+if ! writable_path="$(run_as_test_user find "$GAME_COPY" -writable -print -quit)"; then
+  echo "FAIL Could not verify staged game permissions as the test process; refusing to run" >&2
+  exit 1
+elif [[ -n "$writable_path" ]]; then
+  echo "FAIL Staged game copy is writable by the test process; refusing to run: $writable_path" >&2
   exit 1
 fi
-if run_as_test_user find "$PROJECT_COPY" -path "$PROJECT_COPY/.godot" -prune -o -writable -print -quit | grep -q .; then
-  echo "FAIL Staged project source is writable by the test process; refusing to run" >&2
+if ! writable_path="$(run_as_test_user find "$PROJECT_COPY" -path "$PROJECT_COPY/.godot" -prune -o -writable -print -quit)"; then
+  echo "FAIL Could not verify staged project permissions as the test process; refusing to run" >&2
+  exit 1
+elif [[ -n "$writable_path" ]]; then
+  echo "FAIL Staged project source is writable by the test process; refusing to run: $writable_path" >&2
   exit 1
 fi
 for writable_dir in "$RUN_ROOT/home" "$RUN_ROOT/xdg-config" "$RUN_ROOT/xdg-data" "$RUN_ROOT/xdg-cache" "$PROJECT_COPY/.godot"; do
