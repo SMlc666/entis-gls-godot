@@ -59,6 +59,41 @@ if ! grep -Fq 'synthetic runtime shutdown failure' <<< "$shutdown_output"; then
 fi
 printf 'PASS smoke shutdown failure exits nonzero without PASS marker\\n'
 
+# Exercise Bustup's failed initialization with an empty synthetic CSX and NOA.
+# The project copy and all Godot user/cache paths stay under this scratch root.
+INVALID_PROJECT="$FIXTURE_ROOT/invalid-project"
+INVALID_GAME="$FIXTURE_ROOT/invalid-game"
+INVALID_HOME="$FIXTURE_ROOT/invalid-home"
+mkdir -p "$INVALID_PROJECT" "$INVALID_GAME/system" "$INVALID_HOME" \
+  "$FIXTURE_ROOT/invalid-xdg-config" "$FIXTURE_ROOT/invalid-xdg-data" \
+  "$FIXTURE_ROOT/invalid-xdg-cache" "$FIXTURE_ROOT/invalid-xdg-state" "$FIXTURE_ROOT/invalid-tmp"
+cp -a "$SCRIPT_DIR/.."/. "$INVALID_PROJECT"/
+printf '' > "$INVALID_GAME/system/yosuga.csx"
+printf '' > "$INVALID_GAME/data1.noa"
+set +e
+invalid_output="$(cd -- "$INVALID_PROJECT" && env HOME="$INVALID_HOME" \
+  XDG_CONFIG_HOME="$FIXTURE_ROOT/invalid-xdg-config" \
+  XDG_DATA_HOME="$FIXTURE_ROOT/invalid-xdg-data" \
+  XDG_CACHE_HOME="$FIXTURE_ROOT/invalid-xdg-cache" \
+  XDG_STATE_HOME="$FIXTURE_ROOT/invalid-xdg-state" TMPDIR="$FIXTURE_ROOT/invalid-tmp" \
+  YOSUGA_GAME_DIR="$INVALID_GAME" GODOT_SILENCE_ROOT_WARNING=1 \
+  "$GODOT_BIN" --headless --audio-driver Dummy --path "$INVALID_PROJECT" \
+  --script res://tests/bustup_smoke.gd -- "$INVALID_GAME" 2>&1)"
+invalid_status=$?
+set -e
+if [[ "$invalid_status" -eq 0 ]] || grep -Eq '(^|[[:space:]])PASS[[:space:]]' <<< "$invalid_output" \
+    || ! grep -Fq 'FAIL AdvPlayer failed to initialize' <<< "$invalid_output"; then
+  echo "FAIL synthetic invalid-game Bustup probe did not fail safely (status=$invalid_status)" >&2
+  printf '%s\\n' "$invalid_output" >&2
+  exit 1
+fi
+if find "$INVALID_HOME" "$FIXTURE_ROOT/invalid-xdg-data" "$INVALID_PROJECT" \
+    -path '*/test_saves/bustup_*' -print -quit | grep -q .; then
+  echo 'FAIL synthetic invalid-game Bustup probe left an isolated save directory' >&2
+  exit 1
+fi
+printf 'PASS synthetic invalid-game Bustup probe exits nonzero without PASS and leaves no isolated saves\\n'
+
 FAKE_SUCCESS="$FIXTURE_ROOT/godot-success"
 FAKE_FAILURE="$FIXTURE_ROOT/godot-failure"
 write_fake_godot() {
@@ -183,7 +218,7 @@ require_failure "project symlink scan errors" "Could not scan the project tree f
 source_content_before="$(fixture_manifest)"
 source_metadata_before="$(fixture_metadata)"
 
-# Success path: a fake Godot records its received environment/arguments into the six runner logs.
+# Success path: a fake Godot records its received environment/arguments into all seven runner logs.
 set +e
 success_output="$(GODOT_BIN="$FAKE_SUCCESS" Y2K_RUN_PARENT="$RUN_PARENT" Y2K_KEEP_TEST_ARTIFACTS=1 \
   "$RUNNER" "$GAME_DIR" 2>&1)"
@@ -191,7 +226,7 @@ success_status=$?
 set -e
 success_root="$(printf '%s\n' "$success_output" | sed -n 's/^Test artifacts preserved at: //p' | tail -n 1)"
 remember_runner_root "$success_root"
-if [[ "$success_status" -ne 0 ]] || ! grep -Fq 'PASS real-resource native smoke allowlist (6 tests).' <<< "$success_output" \
+if [[ "$success_status" -ne 0 ]] || ! grep -Fq 'PASS real-resource native smoke allowlist (7 tests).' <<< "$success_output" \
     || ! grep -Eq 'staged_project_source_readonly(_by_mode)?=true staged_godot_cache_writable=true' <<< "$success_output"; then
   echo 'FAIL runner success path' >&2
   printf '%s\n' "$success_output" >&2
@@ -199,7 +234,8 @@ if [[ "$success_status" -ne 0 ]] || ! grep -Fq 'PASS real-resource native smoke 
 fi
 logs=("$success_root"/reports/native_title_player.log "$success_root"/reports/native_story_compositor.log \
   "$success_root"/reports/native_story_selection.log "$success_root"/reports/native_story_config.log \
-  "$success_root"/reports/native_adv_screen_sprite.log "$success_root"/reports/mei_fullstream.log)
+  "$success_root"/reports/native_adv_screen_sprite.log "$success_root"/reports/mei_fullstream.log \
+  "$success_root"/reports/bustup.log)
 for log in "${logs[@]}"; do
   if [[ ! -s "$log" ]] || ! grep -Fq "FAKE_GAME_ENV=$success_root/game" "$log" \
       || ! grep -Fq "<$success_root/project>" "$log" \
@@ -217,7 +253,7 @@ if ! cmp -s "$success_root/reports/source-assets.before.sha256" "$success_root/r
   echo 'FAIL runner success path content/metadata/staging manifests differ' >&2
   exit 1
 fi
-printf 'PASS success path staged-project/game isolation, fixed six invocations, and before/after guards\n'
+printf 'PASS success path staged-project/game isolation, fixed seven invocations, and before/after guards\n'
 
 # A normal successful run must remove its read-only stage even for a non-root owner.
 roots_before="$(find "$RUN_PARENT" -mindepth 1 -maxdepth 1 -type d -name 'yzk-native-real-resource.*' | wc -l | tr -d ' ')"
@@ -227,7 +263,7 @@ cleanup_status=$?
 set -e
 roots_after="$(find "$RUN_PARENT" -mindepth 1 -maxdepth 1 -type d -name 'yzk-native-real-resource.*' | wc -l | tr -d ' ')"
 if [[ "$cleanup_status" -ne 0 || "$roots_after" != "$roots_before" ]] \
-    || ! grep -Fq 'PASS real-resource native smoke allowlist (6 tests).' <<< "$cleanup_output" \
+    || ! grep -Fq 'PASS real-resource native smoke allowlist (7 tests).' <<< "$cleanup_output" \
     || grep -Fq 'Test artifacts preserved at:' <<< "$cleanup_output"; then
   echo 'FAIL successful default cleanup did not remove its staged run root' >&2
   printf '%s\n' "$cleanup_output" >&2

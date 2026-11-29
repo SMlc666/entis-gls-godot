@@ -381,7 +381,7 @@ if [[ "$RUN_AS_UNPRIVILEGED" -eq 1 ]]; then
 else
   printf 'RUNNER_SECURITY child_user=%s staged_game_readonly_by_mode=true staged_project_source_readonly_by_mode=true staged_godot_cache_writable=true source_metadata_guard=true; same-owner chmod is possible\n' "$(id -un)"
 fi
-tests=(native_title_player native_story_compositor native_story_selection native_story_config native_adv_screen_sprite mei_fullstream)
+tests=(native_title_player native_story_compositor native_story_selection native_story_config native_adv_screen_sprite mei_fullstream bustup)
 status=0
 for name in "${tests[@]}"; do
   log="$RUN_ROOT/reports/$name.log"
