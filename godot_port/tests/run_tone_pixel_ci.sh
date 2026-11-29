@@ -38,5 +38,9 @@ for run in 1 2 3; do
     echo "pixel smoke run $run did not emit its PASS marker" >&2
     exit 1
   fi
-  echo "PASS pixel process $run"
+  if ! grep -Eq 'Using Device: Mesa - llvmpipe([[:space:]]|$)' "$log"; then
+    echo "pixel smoke run $run did not confirm the actual Mesa llvmpipe device" >&2
+    exit 1
+  fi
+  echo "PASS pixel process $run (actual device: Mesa llvmpipe)"
 done

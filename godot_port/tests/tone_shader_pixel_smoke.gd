@@ -80,18 +80,20 @@ func _run() -> void:
 	if not _assert_color(masked, Color(0.025, 0.225, 0.08, 0.05 * 128.0 / 255.0), "tone + alpha mask"):
 		return
 
-	# At UV (.5,.5), fract(UV*(2,1)+(.125,0))=(.125,.5), selecting texel 0;
-	# scroll (.625,0) gives (.625,.5), selecting texel 1. Both are inside texels.
+	# Give every vertex the same UV (0,.5), so the single viewport sample cannot
+	# interpolate toward a texel boundary. With repeat (2,1), scroll .25/.75
+	# produces source UV (.25,.5)/(.75,.5), exactly at each texel center.
 	var tile_image := Image.create(2, 1, false, Image.FORMAT_RGBA8)
 	tile_image.set_pixel(0, 0, Color(204.0 / 255.0, 102.0 / 255.0, 51.0 / 255.0, 128.0 / 255.0))
 	tile_image.set_pixel(1, 0, Color(64.0 / 255.0, 128.0 / 255.0, 192.0 / 255.0, 1.0))
 	tile_texture = ImageTexture.create_from_image(tile_image)
 	polygon.texture = tile_texture
+	polygon.uv = PackedVector2Array([Vector2(0.0, 0.5), Vector2(0.0, 0.5), Vector2(0.0, 0.5), Vector2(0.0, 0.5)])
 	polygon.texture_filter = CanvasItem.TEXTURE_FILTER_NEAREST
 	material.set_shader_parameter("alpha_mask_ready", false)
 	material.set_shader_parameter("sprite_tile_image", true)
 	material.set_shader_parameter("sprite_repeat_scale", Vector2(2.0, 1.0))
-	material.set_shader_parameter("sprite_scroll_uv", Vector2(0.125, 0.0))
+	material.set_shader_parameter("sprite_scroll_uv", Vector2(0.25, 0.0))
 	await process_frame
 	await process_frame
 	var tile_first: Variant = _read_pixel()
@@ -100,7 +102,7 @@ func _run() -> void:
 		return
 	if not _assert_color(tile_first, Color(0.025, 0.225, 0.08, 0.05), "TileImage first texel"):
 		return
-	material.set_shader_parameter("sprite_scroll_uv", Vector2(0.625, 0.0))
+	material.set_shader_parameter("sprite_scroll_uv", Vector2(0.75, 0.0))
 	await process_frame
 	await process_frame
 	var tile_second: Variant = _read_pixel()
