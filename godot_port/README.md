@@ -112,7 +112,7 @@ export YOSUGA_CODEC_BUILD_DIR="${RUNNER_TEMP:-/tmp}/yzk2godot-codec-build"
 ./tests/run_asset_free_ci_smoke.sh --native-codec
 ```
 
-安装脚本和该 workflow 固定为 Linux x86_64/Godot 4.7；这里不代表 ARM64/Android CI，也不替代需要用户提供只读真实资源的端到端 smoke。
+安装脚本和该 workflow 固定为 Linux x86_64/Godot 4.7；这里不代表 ARM64/Android CI，也不替代需要用户提供只读真实资源的端到端 smoke。ARM64 本地复跑可跳过 x86_64 安装器，改为 `GODOT_BIN=/path/to/native-godot-4.7 ./tests/run_asset_free_ci_smoke.sh --extension-free`；`--native-codec` 还要求先构建同架构扩展。
 
 ## 构建 Linux 辅助程序
 
