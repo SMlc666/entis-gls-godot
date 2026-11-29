@@ -8,7 +8,7 @@ func _initialize() -> void:
 	var host := CsxHostClass.new("")
 	var redraw: Dictionary = host.call_host_function("UpdateWindow", [], null)
 	if not redraw.get("handled", false) or int(redraw.get("result", -1)) != 0:
-		_fail("UpdateWindow must remain a supported deferred-redraw request")
+		_fail("UpdateWindow Host fallback must remain recognized with its project success code")
 		return
 	var input_pump: Dictionary = host.call_host_function("ProcessUserInput", [], null)
 	if input_pump.get("handled", false):

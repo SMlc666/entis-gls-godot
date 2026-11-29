@@ -2,6 +2,9 @@ extends "res://tests/smoke_test_base.gd"
 
 const CsxHostClass = preload("res://scripts/csx_host.gd")
 const CsxVMClass = preload("res://scripts/csx_vm.gd")
+const AUDIO_PLAYBACK_TIMEOUT_USEC := 3_000_000
+
+var _audio_playback_finished := false
 
 
 func _initialize() -> void:
@@ -159,14 +162,31 @@ func _run() -> void:
 	expect(host.se_player.playing, "Stopping BGM must not stop the SE player")
 	expect(se.stop() == 1 and not host.se_player.playing, "HostResource.stop must stop the selected SE player")
 
-	expect(se.play_from(2205, 4410, false) == 1, "A one-shot must play from a nonzero frame")
-	await create_timer(0.35).timeout
-	expect(not host.se_player.playing, "A bounded one-shot must finish before the original file ends")
-	expect(se.play_from(0, 2205, true, 1102) == 1, "A short intro and loop must play")
-	await create_timer(0.35).timeout
-	expect(host.se_player.playing, "Repeating playback must continue past its first end frame")
-	var playback_frame: int = se.get_playing_position()
-	expect(playback_frame >= 1102 and playback_frame <= 2205, "The mixer must wrap to the rewind frame, not the intro")
+	var finished_callback := Callable(self, "_on_audio_playback_finished")
+	_audio_playback_finished = false
+	host.se_player.finished.connect(finished_callback, CONNECT_ONE_SHOT)
+	var one_shot_started: bool = se.play_from(2205, 4410, false) == 1
+	_record_expectation(one_shot_started, "A one-shot must play from a nonzero frame")
+	if one_shot_started:
+		var one_shot_finished: bool = await _wait_for_audio_finished(host.se_player, finished_callback)
+		_record_expectation(one_shot_finished, "A bounded one-shot must reach its end and emit finished within three seconds")
+	else:
+		_disconnect_audio_finished(host.se_player, finished_callback)
+	se.stop()
+
+	var loop_started: bool = se.play_from(0, 2205, true, 1102) == 1
+	_record_expectation(loop_started, "A short intro and loop must play")
+	var loop_result := {"wrapped": false, "position": -1, "previous_position": -1}
+	if loop_started:
+		_record_expectation(host.se_player.stream.loop_mode == AudioStreamWAV.LOOP_FORWARD and host.se_player.stream.loop_begin == 1102 and host.se_player.stream.loop_end == 2205, "Playback must configure the exact requested loop interval")
+		loop_result = await _wait_for_audio_loop_wrap(se, host.se_player, 2205, 1102)
+	var playback_frame: int = int(loop_result.get("position", -1))
+	var previous_playback_frame: int = int(loop_result.get("previous_position", -1))
+	var loop_segment_frames := 2205 - 1102
+	var rewind_tolerance := maxi(1, int(loop_segment_frames * 0.5))
+	_record_expectation(bool(loop_result.get("wrapped", false)), "Playback must wrap within three seconds from >= %d into [%d, %d]; observed %d -> %d" % [1102 + rewind_tolerance, 1102, 1102 + rewind_tolerance, previous_playback_frame, playback_frame])
+	_record_expectation(host.se_player.playing, "Repeating playback must remain active after its first loop")
+	_record_expectation(playback_frame >= 1102 and playback_frame <= 1102 + rewind_tolerance, "The observed backward transition must land near the configured rewind frame, not pass through the intro")
 	se.stop()
 	var attached_resource = CsxHostClass.HostResource.new("attached-se", "sound.noa", -1, 0, 0, host)
 	expect(vm._dispatch_resource_method(attached_resource, "AttachSound", [se]) == 0, "AttachSound must return Entis success code 0 and bind a loaded waveform resource")
@@ -186,6 +206,47 @@ func _run() -> void:
 	await process_frame
 	await create_timer(0.25).timeout
 	finish_success("PASS HostResource audio routing, PCM playback ranges, pause/resume, volume, and stop contract")
+
+
+func _record_expectation(condition: bool, message: String) -> void:
+	if condition:
+		return
+	_expectation_failed = true
+	printerr("FAIL: ", message)
+
+
+func _on_audio_playback_finished() -> void:
+	_audio_playback_finished = true
+
+
+func _wait_for_audio_finished(player: AudioStreamPlayer, callback: Callable) -> bool:
+	var deadline_usec := Time.get_ticks_usec() + AUDIO_PLAYBACK_TIMEOUT_USEC
+	while not _audio_playback_finished and Time.get_ticks_usec() < deadline_usec:
+		await process_frame
+	_disconnect_audio_finished(player, callback)
+	return _audio_playback_finished and not player.playing
+
+
+func _disconnect_audio_finished(player: AudioStreamPlayer, callback: Callable) -> void:
+	if player.finished.is_connected(callback):
+		player.finished.disconnect(callback)
+
+
+func _wait_for_audio_loop_wrap(resource: Variant, player: AudioStreamPlayer, end_frame: int, rewind_frame: int) -> Dictionary:
+	var deadline_usec := Time.get_ticks_usec() + AUDIO_PLAYBACK_TIMEOUT_USEC
+	var loop_segment_frames := maxi(1, end_frame - rewind_frame)
+	var wrap_threshold := rewind_frame + maxi(1, int(loop_segment_frames * 0.5))
+	var rewind_tolerance := maxi(1, int(loop_segment_frames * 0.5))
+	var previous_playback_frame := -1
+	var playback_frame: int = int(resource.get_playing_position())
+	while player.playing and Time.get_ticks_usec() < deadline_usec:
+		playback_frame = int(resource.get_playing_position())
+		if previous_playback_frame >= wrap_threshold and playback_frame < wrap_threshold and playback_frame < previous_playback_frame:
+			var landed_near_rewind := playback_frame >= rewind_frame and playback_frame <= rewind_frame + rewind_tolerance
+			return {"wrapped": landed_near_rewind, "position": playback_frame, "previous_position": previous_playback_frame}
+		previous_playback_frame = playback_frame
+		await process_frame
+	return {"wrapped": false, "position": playback_frame, "previous_position": previous_playback_frame}
 
 
 func _new_player(player_name: String) -> AudioStreamPlayer:
