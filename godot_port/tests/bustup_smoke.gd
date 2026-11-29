@@ -60,6 +60,18 @@ func _run() -> void:
 		await _cleanup_and_exit(1)
 		return
 	_test_save_dir = TestSupport.new_save_dir("bustup")
+	var absolute_test_save_dir := ProjectSettings.globalize_path(_test_save_dir).simplify_path()
+	var absolute_user_data_root := ProjectSettings.globalize_path("user://").simplify_path().trim_suffix("/")
+	if not absolute_test_save_dir.begins_with(absolute_user_data_root + "/"):
+		printerr("FAIL Refusing Bustup save directory outside isolated user data")
+		await _cleanup_and_exit(1)
+		return
+	var mkdir_error := DirAccess.make_dir_recursive_absolute(absolute_test_save_dir)
+	if mkdir_error != OK:
+		printerr("FAIL Could not create isolated Bustup save directory: %s (error %d)" % [absolute_test_save_dir, mkdir_error])
+		await _cleanup_and_exit(1)
+		return
+	print("BUSTUP_TEST_SAVE_DIR_READY=%s" % absolute_test_save_dir)
 	player.set("game_dir", game_dir)
 	player.set("save_dir_override", _test_save_dir)
 	root.add_child(player)
@@ -361,11 +373,19 @@ func _cleanup_and_exit(exit_code: int) -> void:
 	_cleanup_started = true
 	var final_status := exit_code
 	if is_instance_valid(_player):
-		if _player.has_method("_shutdown_runtime_session"):
+		if not _player.has_method("_shutdown_runtime_session"):
+			printerr("FAIL AdvPlayer is missing _shutdown_runtime_session")
+			final_status = 1
+		else:
 			_player.call("_shutdown_runtime_session")
-			if not bool(_player.get("runtime_shutdown")):
-				printerr("FAIL AdvPlayer runtime must shut down before test teardown")
+			if not _has_property(_player, "runtime_shutdown"):
+				printerr("FAIL AdvPlayer runtime_shutdown property is missing after shutdown")
 				final_status = 1
+			else:
+				var shutdown_value: Variant = _player.get("runtime_shutdown")
+				if typeof(shutdown_value) != TYPE_BOOL or not shutdown_value:
+					printerr("FAIL AdvPlayer runtime must shut down before test teardown")
+					final_status = 1
 	if is_instance_valid(_player):
 		_player.free()
 		_player = null

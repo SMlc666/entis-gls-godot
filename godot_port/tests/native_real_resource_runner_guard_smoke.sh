@@ -91,12 +91,33 @@ if [[ "$invalid_status" -eq 0 ]] || grep -Eq '(^|[[:space:]])PASS[[:space:]]' <<
   printf '%s\\n' "$invalid_output" >&2
   exit 1
 fi
+save_dir_ready="$(printf '%s\\n' "$invalid_output" | sed -n 's/^BUSTUP_TEST_SAVE_DIR_READY=//p' | tail -n 1)"
+if [[ -z "$save_dir_ready" || "$save_dir_ready" != /* ]]; then
+  echo 'FAIL synthetic invalid-game Bustup probe did not emit an absolute save-directory-ready marker' >&2
+  printf '%s\\n' "$invalid_output" >&2
+  exit 1
+fi
+save_dir_isolated=false
+for isolated_root in "$INVALID_HOME" "$FIXTURE_ROOT/invalid-xdg-config" "$FIXTURE_ROOT/invalid-xdg-data" \
+    "$FIXTURE_ROOT/invalid-xdg-cache" "$FIXTURE_ROOT/invalid-xdg-state"; do
+  case "$save_dir_ready" in
+    "$isolated_root"/*) save_dir_isolated=true; break ;;
+  esac
+done
+if [[ "$save_dir_isolated" != true ]]; then
+  echo "FAIL save-directory marker escaped isolated HOME/XDG roots: $save_dir_ready" >&2
+  exit 1
+fi
+if [[ -e "$save_dir_ready" ]]; then
+  echo "FAIL synthetic invalid-game Bustup probe left its created save directory: $save_dir_ready" >&2
+  exit 1
+fi
 if find "$INVALID_HOME" "$FIXTURE_ROOT/invalid-xdg-data" "$INVALID_PROJECT" \
     -path '*/test_saves/bustup_*' -print -quit | grep -q .; then
   echo 'FAIL synthetic invalid-game Bustup probe left an isolated save directory' >&2
   exit 1
 fi
-printf 'PASS synthetic invalid-game Bustup probe exits nonzero without PASS and leaves no isolated saves\\n'
+printf 'PASS synthetic invalid-game Bustup probe exits nonzero without PASS and removes created save dir: %s\\n' "$save_dir_ready"
 
 FAKE_SUCCESS="$FIXTURE_ROOT/godot-success"
 FAKE_FAILURE="$FIXTURE_ROOT/godot-failure"
