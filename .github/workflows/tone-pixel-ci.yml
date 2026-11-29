@@ -33,6 +33,9 @@ jobs:
           YOSUGA_CODEC_BUILD_DIR: ${{ runner.temp }}/yzk2godot-codec-build
           YOSUGA_BUILD_JOBS: '2'
         run: ./godot_port/tools/build_codec_extension.sh
+      - name: Import project and register native codec extension
+        run: |
+          "$GODOT_BIN" --headless --editor --path godot_port --import
       - name: Check patch whitespace and shell syntax
         run: |
           git diff --check
