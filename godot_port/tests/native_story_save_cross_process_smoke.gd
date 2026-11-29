@@ -130,29 +130,29 @@ func _run_original_story_save_ui() -> void:
 		return
 
 	var slot_path: String = player.host.get_save_path("Save003.dat")
-	var thumbnail_path: String = player.host.get_save_path("Save003.png")
 	var system_path: String = player.host.get_save_path("system.dat")
 	var system_hash_before: String = FileAccess.get_sha256(system_path) if FileAccess.file_exists(system_path) else ""
 	await _click(slot_button)
 	var saved := false
 	for frame in range(600):
 		await process_frame
-		if FileAccess.file_exists(slot_path) and FileAccess.file_exists(thumbnail_path) and FileAccess.file_exists(system_path):
+		if FileAccess.file_exists(slot_path) and FileAccess.file_exists(system_path):
 			saved = true
 			break
 	if not saved:
-		printerr("FAIL Original Story save UI did not create Save003.dat, Save003.png and system.dat; stack=%s" % _stack(player.vm.call_stack))
+		printerr("FAIL Original Story save UI did not create Save003.dat and system.dat; stack=%s" % _stack(player.vm.call_stack))
 		await _finish(1)
 		return
 
 	var data_bytes := FileAccess.get_file_as_bytes(slot_path).size()
-	var thumbnail_bytes := FileAccess.get_file_as_bytes(thumbnail_path).size()
+	var thumbnail := _inspect_committed_thumbnail(slot_path)
+	var thumbnail_bytes := int(thumbnail.get("byte_size", 0))
 	var system_hash_after: String = FileAccess.get_sha256(system_path)
 	var slot_info: Dictionary = player.get_slot_info(SAVE_SLOT)
 	var sc_obj: Variant = player.vm.globals_by_name.get("scObj", null)
 	var scenario_call := str(sc_obj.get_field("scenarioCall")) if sc_obj is VM.CsxInstance else ""
 	if (
-		data_bytes <= 0 or thumbnail_bytes <= 0
+		data_bytes <= 0 or not bool(thumbnail.get("ok", false))
 		or system_hash_before.is_empty() or system_hash_after == system_hash_before
 		or not bool(slot_info.get("exists", false))
 		or str(slot_info.get("comment", "")).is_empty()
@@ -168,7 +168,11 @@ func _run_original_story_save_ui() -> void:
 		"scenario_call": scenario_call,
 		"save_comment": str(slot_info.get("comment", "")),
 		"save_sha256": FileAccess.get_sha256(slot_path),
-		"thumbnail_sha256": FileAccess.get_sha256(thumbnail_path),
+		"thumbnail_file": str(thumbnail.get("file", "")),
+		"thumbnail_sha256": str(thumbnail.get("sha256", "")),
+		"thumbnail_byte_size": thumbnail_bytes,
+		"thumbnail_width": int(thumbnail.get("width", 0)),
+		"thumbnail_height": int(thumbnail.get("height", 0)),
 		"system_sha256": system_hash_after,
 		"child1_pid": OS.get_process_id()
 	}
@@ -198,15 +202,15 @@ func _run_cold_title_restore() -> void:
 		await _finish(1)
 		return
 	var slot_path := ProjectSettings.globalize_path(_save_dir.path_join("Save003.dat"))
-	var thumbnail_path := ProjectSettings.globalize_path(_save_dir.path_join("Save003.png"))
 	var system_path := ProjectSettings.globalize_path(_save_dir.path_join("system.dat"))
+	var thumbnail_before := _inspect_committed_thumbnail(slot_path)
 	if (
-		not FileAccess.file_exists(slot_path) or not FileAccess.file_exists(thumbnail_path) or not FileAccess.file_exists(system_path)
+		not FileAccess.file_exists(slot_path) or not FileAccess.file_exists(system_path)
 		or FileAccess.get_sha256(slot_path) != str(expected.get("save_sha256", ""))
-		or FileAccess.get_sha256(thumbnail_path) != str(expected.get("thumbnail_sha256", ""))
 		or FileAccess.get_sha256(system_path) != str(expected.get("system_sha256", ""))
+		or not _thumbnail_matches_expected(thumbnail_before, expected)
 	):
-		printerr("FAIL Child 2 did not see Child 1's unchanged save artifacts")
+		printerr("FAIL Child 2 did not see Child 1's unchanged save/thumbnail artifacts: thumbnail=%s" % str(thumbnail_before))
 		await _finish(1)
 		return
 
@@ -307,24 +311,99 @@ func _run_cold_title_restore() -> void:
 		await _finish(1)
 		return
 
-	var resumed_waits := 0
-	for frame in range(600):
-		await process_frame
-		if player.host.is_waiting_input:
-			resumed_waits += 1
-			if resumed_waits >= 2:
-				break
-			player._advance_line()
-	if resumed_waits < 2:
-		printerr("FAIL Cold-process restored continuation did not advance through two Story input waits")
+	if not await _wait_for_distinct_story_waits(player, 600):
+		printerr("FAIL Cold-process restored continuation did not advance through two distinct Story input waits; waiting=%s stack=%s" % [str(player.host.is_waiting_input), _stack(player.vm.call_stack)])
+		await _finish(1)
+		return
+	var thumbnail_after := _inspect_committed_thumbnail(slot_path)
+	if not _thumbnail_matches_expected(thumbnail_after, expected):
+		printerr("FAIL Restore changed or invalidated committed thumbnail metadata/bytes: %s" % str(thumbnail_after))
 		await _finish(1)
 		return
 	if FileAccess.get_sha256(slot_path) != str(expected.get("save_sha256", "")):
 		printerr("FAIL Child 2 changed Child 1's Save003.dat while restoring")
 		await _finish(1)
 		return
-	print("PASS STORY_RESTORE_CHILD cold_title_continue=true slot=Save003 pid=%d restored_scenarioCall='%s' sentinel_replaced=true story_waits=%d" % [OS.get_process_id(), restored_scenario_call, resumed_waits])
+	print("PASS STORY_RESTORE_CHILD cold_title_continue=true slot=Save003 pid=%d restored_scenarioCall='%s' sentinel_replaced=true story_waits=2 distinct=true" % [OS.get_process_id(), restored_scenario_call])
 	await _finish(0)
+
+
+func _inspect_committed_thumbnail(save_path: String) -> Dictionary:
+	if not FileAccess.file_exists(save_path):
+		return {"ok": false, "error": "save document missing"}
+	var document: Variant = JSON.parse_string(FileAccess.get_file_as_string(save_path))
+	if not document is Dictionary or document.get("__yzk_save_document__", false) != true:
+		return {"ok": false, "error": "invalid save-document marker/object"}
+	var filename := str(document.get("thumbnail_file", ""))
+	if (
+		filename.is_empty() or filename in [".", ".."] or filename.is_absolute_path()
+		or filename.get_file() != filename or filename.contains("/") or filename.contains("\\")
+	):
+		return {"ok": false, "error": "unsafe thumbnail_file basename: '%s'" % filename}
+	var manifest_hash := str(document.get("thumbnail_sha256", ""))
+	var hash_regex := RegEx.new()
+	if hash_regex.compile("^[0-9a-fA-F]{64}$") != OK or hash_regex.search(manifest_hash) == null:
+		return {"ok": false, "error": "invalid thumbnail_sha256"}
+	var thumbnail_path := _save_dir.path_join(filename)
+	if not FileAccess.file_exists(thumbnail_path):
+		return {"ok": false, "error": "referenced thumbnail missing: '%s'" % filename}
+	var bytes := FileAccess.get_file_as_bytes(thumbnail_path)
+	if bytes.is_empty():
+		return {"ok": false, "error": "referenced thumbnail is empty"}
+	var hasher := HashingContext.new()
+	if hasher.start(HashingContext.HASH_SHA256) != OK or hasher.update(bytes) != OK:
+		return {"ok": false, "error": "could not hash referenced thumbnail bytes"}
+	var actual_hash := hasher.finish().hex_encode()
+	if actual_hash.to_lower() != manifest_hash.to_lower():
+		return {"ok": false, "error": "thumbnail bytes do not match manifest hash"}
+	var image := Image.new()
+	if image.load_png_from_buffer(bytes) != OK:
+		return {"ok": false, "error": "referenced thumbnail bytes are not a decodable PNG"}
+	var width := image.get_width()
+	var height := image.get_height()
+	if width <= 0 or height <= 0 or width > 4096 or height > 4096 or width > (4 * 1024 * 1024) / height:
+		return {"ok": false, "error": "thumbnail dimensions out of bounds: %dx%d" % [width, height]}
+	return {
+		"ok": true,
+		"file": filename,
+		"sha256": actual_hash,
+		"width": width,
+		"height": height,
+		"byte_size": bytes.size()
+	}
+
+
+func _thumbnail_matches_expected(actual: Dictionary, expected: Dictionary) -> bool:
+	return (
+		bool(actual.get("ok", false))
+		and str(actual.get("file", "")) == str(expected.get("thumbnail_file", ""))
+		and str(actual.get("sha256", "")).to_lower() == str(expected.get("thumbnail_sha256", "")).to_lower()
+		and int(actual.get("byte_size", 0)) == int(expected.get("thumbnail_byte_size", -1))
+		and int(actual.get("width", 0)) == int(expected.get("thumbnail_width", -1))
+		and int(actual.get("height", 0)) == int(expected.get("thumbnail_height", -1))
+	)
+
+
+func _wait_for_distinct_story_waits(player: Node, max_frames: int) -> bool:
+	var saw_first_wait := false
+	var observed_clear_after_advance := false
+	var saw_second_wait := false
+	for frame in range(max_frames):
+		await process_frame
+		if not saw_first_wait:
+			if player.host.is_waiting_input:
+				saw_first_wait = true
+				player._advance_line()
+				if player.host.is_waiting_input:
+					return false
+				observed_clear_after_advance = true
+			continue
+		if not observed_clear_after_advance:
+			return false
+		if player.host.is_waiting_input:
+			saw_second_wait = true
+			break
+	return saw_first_wait and observed_clear_after_advance and saw_second_wait
 
 
 func _start_player(start_in_title: bool) -> Node:
