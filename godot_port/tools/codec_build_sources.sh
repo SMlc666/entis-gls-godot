@@ -9,8 +9,9 @@ if [[ -z "${project_dir:-}" ]]; then
 fi
 
 default_reference_root="$project_dir/../../reference-sources"
-mkdir -p "$default_reference_root"
-codec_reference_root="${YOSUGA_REFERENCE_ROOT:-$(cd "$default_reference_root" && pwd -P)}"
+codec_reference_root="${YOSUGA_REFERENCE_ROOT:-$default_reference_root}"
+mkdir -p "$codec_reference_root"
+codec_reference_root="$(cd "$codec_reference_root" && pwd -P)"
 codec_source_root="${YOSUGA_CODEC_SOURCE_DIR:-$codec_reference_root/yzk2godot-codec-sources}"
 codec_arc_url="${YOSUGA_ARC_SOURCE:-https://github.com/vn-tools/arc_unpacker.git}"
 codec_arc_revision="456834ecf2e5686813802c37efd829310485c57d"

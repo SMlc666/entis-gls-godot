@@ -150,6 +150,15 @@ godot --headless --audio-driver Dummy --path godot_port --script res://tests/mei
 
   本轮 `summary.tsv` 和命令/退出日志保存在本地 `$RUN_ROOT`（当次路径 `/root/.cache/yzk-native-paths.HKl2FT`），不作为仓库测试产物提交；后续复测应生成新 run root 并重新校验 manifest。
 
+## 无原始游戏资源的自动合成回归（2026-11-29）
+
+新增 `.github/workflows/asset-free-runtime.yml`，固定在 Ubuntu 24.04/Linux x86_64 与官方 Godot 4.7 stable 上运行；安装器验证官方 archive SHA-256 `0b1a6c54c2c619c12e169fe9241edda4b81080b519451cec2984bf0d2c6cb73c`。两条 job 使用显式 allowlist，不通配运行所有 smoke：
+
+- 扩展无关合成 job（23）：`audio_host_contract`、`cg_catalog_source`、`host_command_queue`、`host_flush_integration`、`host_sprite_release_lifecycle`、`host_unsupported_api`、`native_alpha_mask_contract`、`native_sprite_error_contract`、`native_sprite_methods`、`portable_format_fixture`、`resource_lifecycle`、`resource_read_limits`、`save_result_contract`、`save_storage_contract`、`sprite_activation`、`sprite_effect`、`sprite_tree_contract`、`thumbnail_bounds`、`tone_filter_native`、`vfs_collision`、`vm_cooperative_sleep`、`vm_safety`、`vm_sync_call`。
+- Native-only job在 `$RUNNER_TEMP` 获取固定 `arc_unpacker` / `godot-cpp` commits、构建 Linux x86_64 GDExtension 并导入项目，再运行合成空输入 `native_codec_smoke` 与内存像素 `native_shading_filter_smoke`。扩展安装仍按项目约定写入 ignored `tools/bin/linux/`；源码和 CMake build 不进入 checkout。`codec_build_sources.sh` 现在在设置 `YOSUGA_REFERENCE_ROOT` 时不再额外创建默认持久 reference 目录。
+
+runner 要求 `YOSUGA_GAME_DIR` 为空，拒绝 checkout 中任意 `.noa/.csx/.mei/.eri/.mio` 文件以及任何 symlink；只允许仓库自有 `assets/codepages/cp932.tbl`，并检查 `res://assets/system/yosuga.csx`、`data1.noa` 不存在.`HOME`、XDG、Godot `user://` 与日志隔离至 checkout 外；测试前后对比 Git status 和所有 tracked-file SHA-256。测试只消费生成的 fixture，不验证真实资源/设备输入或官方 runtime parity。可复跑方式见 `godot_port/README.md`。该 P2 CI 缺口已实现；合并前仍需检查本 PR 对应的 GitHub Actions 两个 job 结果，不能把配置存在本身说成 CI 已通过。
+
 ## 接续顺序 / 关闭门槛
 
 1. **官方 SDK/runtime 执行仍待完成。** 官方 SDK source subset 在仓库外 `/root/reference-sources/entisgls-sdk-selected` 可供只读检查，但没有成功运行的官方 runtime harness，也没有官方执行/差分证据。下一阶段如开展 harness，原始资源只读，须证明官方 context 成功载入 CSX 并达到可记录脚本阶段；许可、ABI、平台、API blocker 均须记录，不拿自研 VM 代替官方执行结论。

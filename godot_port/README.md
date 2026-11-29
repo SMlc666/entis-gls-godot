@@ -91,6 +91,29 @@ godot --headless --audio-driver Dummy --path godot_port \
 
 存档 smoke 使用独立的 `user://test_saves/` 目录，不应写入正式 `user://saves`。原始游戏归档应在涉及资源验证的操作前后保持相同 SHA-256。
 
+## 无原始游戏资源的 GitHub Actions 回归
+
+[`.github/workflows/asset-free-runtime.yml`](../.github/workflows/asset-free-runtime.yml) 在 Linux x86_64 上运行两条隔离 job：23 个显式扩展无关合成 fixture，以及构建进程内 codec 后的 2 个 native-only 合成 fixture。CI 不下载或暂存商业游戏资源；codec job 只抓取 `codec_build_sources.sh` 固定的公开源码 revisions。
+
+Godot 使用官方 4.7 stable Linux x86_64 下载，并在 `tools/install_ci_godot.sh` 校验固定 SHA-256。测试 runner 不按 `*_smoke.gd` 通配：它只运行固定 allowlist，要求 `YOSUGA_GAME_DIR` 为空、拒绝 checkout 中出现 `.noa/.csx/.mei/.eri/.mio` 文件或任何 symlink，并把 `HOME`、XDG、`user://` 和日志放在 checkout 外；测试前后比较 Git 状态及所有 tracked-file SHA-256.它允许仓库自带的 `assets/codepages/cp932.tbl`，但 `TestSupport.resolve_game_dir()` 找不到 `system/yosuga.csx` 与 `data1.noa` 时不会将其误认为游戏目录。
+
+在没有本地原始游戏安装的干净 checkout/worktree 中可复跑：
+
+```sh
+./tools/install_ci_godot.sh
+./tests/run_asset_free_ci_smoke.sh --extension-free
+
+# Native-only lane；codec sources/build remain outside the project.
+export YOSUGA_REFERENCE_ROOT="${RUNNER_TEMP:-/tmp}/yzk2godot-reference-sources"
+export YOSUGA_CODEC_SOURCE_DIR="${RUNNER_TEMP:-/tmp}/yzk2godot-codec-sources"
+export YOSUGA_CODEC_BUILD_DIR="${RUNNER_TEMP:-/tmp}/yzk2godot-codec-build"
+./tools/build_codec_extension.sh
+./tools/verify_linux_runtime.sh
+./tests/run_asset_free_ci_smoke.sh --native-codec
+```
+
+安装脚本和该 workflow 固定为 Linux x86_64/Godot 4.7；这里不代表 ARM64/Android CI，也不替代需要用户提供只读真实资源的端到端 smoke。
+
 ## 构建 Linux 辅助程序
 
 ```sh
