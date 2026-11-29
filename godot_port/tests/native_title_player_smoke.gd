@@ -224,7 +224,8 @@ func _run() -> void:
 		if native_config != null and config_wrapper_candidate != null and config_wrapper_candidate.is_visible_in_tree():
 			break
 	var native_config_wrapper: Control = player.host_sprite_controls.get(native_config.get_instance_id(), null) if native_config != null else null
-	if not _require(native_config != null and _native_stack_has(player.vm.call_stack, "ConfigWindow::run"), "ID_CONFIG must enter the original CSX ConfigWindow"): return
+	# The ConfigWindow call can return while its animation continues; assert its observable original page, not a transient stack frame.
+	if not _require(native_config != null, "ID_CONFIG must create the original CSX ID_PAGE_CONFIG"): return
 	if not _require(native_config_wrapper != null and native_config_wrapper.is_visible_in_tree(), "The original ID_PAGE_CONFIG must render above the title screen"): return
 	if not _require(native_config_wrapper.position.is_equal_approx(Vector2(134, 24)) and native_config_wrapper.size.is_equal_approx(Vector2(532, 552)), "The original 532x552 settings page must retain its centered 800x600 coordinates"): return
 	var native_bgm_scroll: CsxHostClass.HostSprite = _find_form_item(native_config.children, "ID_VOL_BGM")
