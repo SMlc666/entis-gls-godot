@@ -36,9 +36,6 @@ jobs:
     timeout-minutes: 60
     env:
       YOSUGA_GAME_DIR: ''
-      YOSUGA_REFERENCE_ROOT: ${{ runner.temp }}/yzk2godot-reference-sources
-      YOSUGA_CODEC_SOURCE_DIR: ${{ runner.temp }}/yzk2godot-codec-sources
-      YOSUGA_CODEC_BUILD_DIR: ${{ runner.temp }}/yzk2godot-codec-build
       YOSUGA_BUILD_JOBS: '2'
     steps:
       - name: Check out source
@@ -59,7 +56,11 @@ jobs:
         run: git diff --check HEAD^ HEAD
 
       - name: Build the in-process codec from pinned public sources
-        run: ./godot_port/tools/build_codec_extension.sh
+        run: |
+          export YOSUGA_REFERENCE_ROOT="$RUNNER_TEMP/yzk2godot-reference-sources"
+          export YOSUGA_CODEC_SOURCE_DIR="$RUNNER_TEMP/yzk2godot-codec-sources"
+          export YOSUGA_CODEC_BUILD_DIR="$RUNNER_TEMP/yzk2godot-codec-build"
+          ./godot_port/tools/build_codec_extension.sh
 
       - name: Verify Linux x86_64 codec artifact
         run: ./godot_port/tools/verify_linux_runtime.sh
