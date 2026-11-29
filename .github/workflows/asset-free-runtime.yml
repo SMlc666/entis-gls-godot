@@ -27,6 +27,9 @@ jobs:
       - name: Check patch whitespace
         run: git diff --check HEAD^ HEAD
 
+      - name: Verify asset-free guard rejects unsafe inputs
+        run: ./godot_port/tests/asset_free_ci_guard_smoke.sh
+
       - name: Run explicit extension-free fixture allowlist
         run: ./godot_port/tests/run_asset_free_ci_smoke.sh --extension-free
 
