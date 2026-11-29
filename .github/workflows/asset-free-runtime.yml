@@ -53,7 +53,8 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install --no-install-recommends -y \
-            build-essential binutils cmake curl git python3 unzip
+            build-essential binutils cmake curl git python3 unzip \
+            xvfb xauth libgl1-mesa-dri libglx-mesa0 mesa-utils
 
       - name: Install pinned official Godot 4.7
         run: ./godot_port/tools/install_ci_godot.sh
@@ -73,3 +74,6 @@ jobs:
 
       - name: Import project and run native-only synthetic fixtures
         run: ./godot_port/tests/run_asset_free_ci_smoke.sh --native-codec
+
+      - name: Render production tone and shading pixels on Mesa llvmpipe
+        run: ./godot_port/tests/run_tone_pixel_ci.sh

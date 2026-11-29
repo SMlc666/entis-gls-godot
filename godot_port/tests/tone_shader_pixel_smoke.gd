@@ -1,6 +1,7 @@
 extends SceneTree
 
 const AdvPlayerScript = preload("res://scripts/adv_player.gd")
+const CsxHostClass = preload("res://scripts/csx_host.gd")
 const RGB_TOLERANCE := 0.01
 const ALPHA_TOLERANCE := 0.006
 
@@ -11,6 +12,12 @@ var material: ShaderMaterial
 var source_texture: ImageTexture
 var mask_texture: ImageTexture
 var tile_texture: ImageTexture
+var fixture_player: Node
+var effect_texture_rect: TextureRect
+var shade_source: ImageTexture
+var tone_filter: RefCounted
+var tone_lut_material: ShaderMaterial
+var tone_source_instance: Node
 
 func _initialize() -> void:
 	_run.call_deferred()
@@ -18,9 +25,8 @@ func _initialize() -> void:
 
 func _run() -> void:
 	print("tone pixel renderer method: ", RenderingServer.get_current_rendering_method())
-	var script_instance = AdvPlayerScript.new()
-	var shader_source: String = script_instance.get_script().get_script_constant_map()["TONE_SHADER_CODE"]
-	script_instance.free()
+	tone_source_instance = AdvPlayerScript.new()
+	var shader_source: String = tone_source_instance.get_script().get_script_constant_map()["TONE_SHADER_CODE"]
 	var shader := Shader.new()
 	# Disable framebuffer blending so readback exposes fragment output RGBA directly.
 	shader.code = shader_source.replace("shader_type canvas_item;", "shader_type canvas_item;\nrender_mode blend_disabled;")
@@ -126,9 +132,153 @@ func _run() -> void:
 	if not _assert_color(faded, Color(0.025, 0.225, 0.08, 0.025), "tone + parent alpha fade"):
 		return
 
+	if not await _test_host_tone_filter():
+		return
+	if not await _test_host_shading():
+		return
+
 	_cleanup()
 	print("PASS tone shader pixel output")
 	quit(0)
+
+
+func _test_host_tone_filter() -> bool:
+	tone_filter = CsxHostClass.HostToneFilter.new(null)
+	if tone_filter.set_general_tone(-128, 0, 64, 0, 32, 2, 0, 0, 0) != 0:
+		_fail("HostToneFilter rejected deterministic GeneralTone parameters")
+		return false
+	var lut: ImageTexture = tone_filter.get_tone_texture()
+	if lut == null or lut.get_image() == null:
+		_fail("HostToneFilter failed to generate its production LUT")
+		return false
+	var tone_shader := Shader.new()
+	tone_shader.code = tone_source_instance.get_script().get_script_constant_map()["TONE_SHADER_CODE"].replace("shader_type canvas_item;", "shader_type canvas_item;\nrender_mode blend_disabled;")
+	tone_lut_material = ShaderMaterial.new()
+	tone_lut_material.shader = tone_shader
+	tone_lut_material.set_shader_parameter("use_tone_lut", true)
+	tone_lut_material.set_shader_parameter("tone_lut", lut)
+	tone_lut_material.set_shader_parameter("tone_flags", 0)
+	parent_item.modulate = Color.WHITE
+	polygon.modulate = Color.WHITE
+	polygon.self_modulate = Color.WHITE
+	polygon.vertex_colors = PackedColorArray([Color.WHITE, Color.WHITE, Color.WHITE, Color.WHITE])
+	polygon.texture = _solid_texture(Color(128.0 / 255.0, 128.0 / 255.0, 128.0 / 255.0, 1.0))
+	polygon.texture_filter = CanvasItem.TEXTURE_FILTER_NEAREST
+	polygon.material = tone_lut_material
+	await process_frame
+	await process_frame
+	var actual: Variant = _read_pixel()
+	if actual == null:
+		tone_lut_material.set_shader_parameter("tone_lut", null)
+		tone_lut_material = null
+		lut = null
+		tone_filter.tone_texture = null
+		tone_filter = null
+		_fail("pixel readback unavailable during HostToneFilter LUT case")
+		return false
+	var passed := _assert_color(actual, Color(64.0 / 255.0, 159.0 / 255.0, 160.0 / 255.0, 1.0), "production HostToneFilter LUT")
+	if not passed:
+		return false
+	tone_lut_material.set_shader_parameter("tone_lut", null)
+	polygon.material = material
+	tone_lut_material = null
+	tone_shader = null
+	lut = null
+	tone_filter.tone_texture = null
+	tone_filter = null
+	return passed
+
+
+func _test_host_shading() -> bool:
+	var codec: Object = ClassDB.instantiate("YzkCodec")
+	if codec == null or not codec.has_method("build_shading_levels"):
+		_fail("native codec build_shading_levels is unavailable")
+		return false
+	var bytes := PackedByteArray()
+	bytes.resize(3 * 3 * 4)
+	for index in range(0, bytes.size(), 4):
+		bytes[index] = 32
+		bytes[index + 1] = 96
+		bytes[index + 2] = 160
+		bytes[index + 3] = 255
+	var levels: Array = codec.call("build_shading_levels", bytes, 3, 3)
+	if levels.size() != 5:
+		_fail("native codec failed to generate five synthetic shading levels")
+		return false
+	for level: PackedByteArray in levels:
+		if level != bytes:
+			_fail("native shading levels did not preserve uniform synthetic RGBA")
+			return false
+	codec = null
+
+	fixture_player = AdvPlayerScript.new()
+	fixture_player.host_window_canvas = Control.new()
+	viewport.add_child(fixture_player.host_window_canvas)
+	shade_source = _solid_texture(Color(32.0 / 255.0, 96.0 / 255.0, 160.0 / 255.0, 1.0))
+	var sprite := CsxHostClass.HostSprite.new(140, null)
+	sprite.is_visible = true
+	sprite.size = Vector2i(1, 1)
+	sprite.texture = shade_source
+	sprite.image = shade_source.get_image()
+	sprite.fields["effect_type"] = "ShadingOff"
+	sprite.blending = 128
+	fixture_player._sync_host_sprite(sprite, fixture_player.host_window_canvas, {}, false)
+	var wrapper: Control = fixture_player.host_sprite_controls.get(sprite.get_instance_id(), null)
+	effect_texture_rect = wrapper.get_node_or_null("NativeTexture") if wrapper != null else null
+	var effect_material := effect_texture_rect.material as ShaderMaterial if effect_texture_rect != null else null
+	if effect_material == null or effect_material.get_shader_parameter("shading_levels_ready") != true:
+		_fail("production HostSprite ShadingOff did not bind generated native levels")
+		_clear_shading_fixture(sprite)
+		return false
+	await process_frame
+	await process_frame
+	var off: Variant = _read_pixel()
+	if off == null:
+		_fail("pixel readback unavailable during production ShadingOff case")
+		_clear_shading_fixture(sprite)
+		return false
+	if not _assert_color(off, Color(32.0 / 255.0, 96.0 / 255.0, 160.0 / 255.0, 1.0), "production ShadingOff"):
+		_clear_shading_fixture(sprite)
+		return false
+	sprite.fields["effect_type"] = "ShadingLight"
+	fixture_player._sync_host_sprite(sprite, fixture_player.host_window_canvas, {}, false)
+	await process_frame
+	await process_frame
+	var light: Variant = _read_pixel()
+	if light == null:
+		_fail("pixel readback unavailable during production ShadingLight case")
+		_clear_shading_fixture(sprite)
+		return false
+	var passed := _assert_color(light, Color(0.25 + 0.75 * 32.0 / 255.0, 0.25 + 0.75 * 96.0 / 255.0, 0.25 + 0.75 * 160.0 / 255.0, 1.0), "production ShadingLight")
+	_clear_shading_fixture(sprite)
+	return passed
+
+
+func _solid_texture(color: Color) -> ImageTexture:
+	var image := Image.create(3, 3, false, Image.FORMAT_RGBA8)
+	image.fill(color)
+	return ImageTexture.create_from_image(image)
+
+
+func _clear_shading_fixture(sprite: RefCounted = null) -> void:
+	if is_instance_valid(effect_texture_rect):
+		var cached_material := effect_texture_rect.get_meta("native_effect_material", null) as ShaderMaterial
+		if cached_material != null and fixture_player != null:
+			fixture_player._clear_host_native_effect_material_cache(effect_texture_rect)
+		effect_texture_rect.texture = null
+		effect_texture_rect.material = null
+		if effect_texture_rect.has_meta("native_effect_material"):
+			effect_texture_rect.remove_meta("native_effect_material")
+	if fixture_player != null and is_instance_valid(fixture_player.host_window_canvas):
+		fixture_player.host_window_canvas.queue_free()
+		fixture_player.host_sprite_controls.clear()
+	fixture_player = null
+	effect_texture_rect = null
+	shade_source = null
+	if sprite != null:
+		sprite.texture = null
+		sprite.image = null
+	sprite = null
 
 
 func _read_pixel() -> Variant:
@@ -153,15 +303,28 @@ func _assert_color(actual: Color, expected: Color, label: String) -> bool:
 
 
 func _cleanup() -> void:
+	if fixture_player != null:
+		_clear_shading_fixture()
 	if is_instance_valid(viewport):
 		root.remove_child(viewport)
 		viewport.queue_free()
+	if is_instance_valid(polygon):
+		polygon.material = null
+		polygon.texture = null
+	if tone_lut_material != null:
+		tone_lut_material.set_shader_parameter("tone_lut", null)
+	if tone_source_instance != null and is_instance_valid(tone_source_instance):
+		tone_source_instance.free()
+	tone_source_instance = null
 	polygon = null
 	parent_item = null
 	material = null
 	source_texture = null
 	mask_texture = null
 	tile_texture = null
+	if tone_filter != null:
+		tone_filter.tone_texture = null
+		tone_filter = null
 	viewport = null
 
 
