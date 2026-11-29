@@ -9,11 +9,15 @@ func _initialize() -> void:
 	call_deferred("_run")
 
 
+var _player: Node
+var _test_save_dir := ""
+var _runtime_initialized := false
+
 func _run() -> void:
 	var game_dir := TestSupport.resolve_game_dir(OS.get_cmdline_user_args())
 	if game_dir.is_empty():
 		printerr("Usage: set YOSUGA_GAME_DIR or pass the game directory after --")
-		quit(2)
+		await _cleanup_and_exit(2)
 		return
 
 	var csx_path := game_dir.path_join("system/yosuga.csx")
@@ -27,17 +31,22 @@ func _run() -> void:
 	var sound_hash_before := FileAccess.get_sha256(sound_path)
 
 	print("[1/5] Instantiating AdvPlayer scene with bustups & backlog ...")
-	var scene_res = load("res://scenes/adv_player.tscn")
-	if scene_res == null:
+	var scene_res: Variant = load("res://scenes/adv_player.tscn")
+	if not scene_res is PackedScene:
 		printerr("FAIL Could not load adv_player.tscn")
-		quit(1)
+		await _cleanup_and_exit(1)
 		return
 
-	var player = scene_res.instantiate()
-	player.game_dir = game_dir
-	var test_save_dir: String = TestSupport.new_save_dir("bustup")
-	player.save_dir_override = test_save_dir
-	root.add_child(player)
+	_player = scene_res.instantiate()
+	if not _player is Node:
+		printerr("FAIL Could not instantiate AdvPlayer")
+		await _cleanup_and_exit(1)
+		return
+	_player.game_dir = game_dir
+	_test_save_dir = TestSupport.new_save_dir("bustup")
+	_player.save_dir_override = _test_save_dir
+	root.add_child(_player)
+	var player = _player
 
 	# Process frames until engine starts
 	var wait_frames := 0
@@ -45,13 +54,14 @@ func _run() -> void:
 		await process_frame
 		wait_frames += 1
 
-	if not player.is_initialized:
-		printerr("FAIL AdvPlayer failed to initialize in %d frames" % wait_frames)
-		quit(1)
+	if not player.is_initialized or not player.vm is CsxVMReader or player.host == null or not player.host is CsxHostClass:
+		printerr("FAIL AdvPlayer failed to initialize valid VM/host in %d frames" % wait_frames)
+		await _cleanup_and_exit(1)
 		return
-	if not TestSupport.uses_isolated_saves(player.host, test_save_dir):
-		printerr("FAIL AdvPlayer did not use isolated test saves: %s" % player.host.save_dir)
-		quit(1)
+	_runtime_initialized = true
+	if not TestSupport.uses_isolated_saves(player.host, _test_save_dir):
+		printerr("FAIL AdvPlayer did not use isolated test saves")
+		await _cleanup_and_exit(1)
 		return
 	print("  AdvPlayer initialized in %d frames" % wait_frames)
 
@@ -65,21 +75,42 @@ func _run() -> void:
 	# Invoke SetBustup on slot 0 and run AdvScreen::update
 	var vm: CsxVMReader = player.vm
 	var host: CsxHostClass = player.host
-	var adv = vm.globals_by_name.get("adv", null)
-	expect(adv != null, "AdvScreen instance must exist in vm globals")
+	var adv: Variant = vm.globals_by_name.get("adv", null)
+	if not adv is CsxVMReader.CsxInstance:
+		printerr("FAIL AdvScreen instance must exist in vm globals")
+		await _cleanup_and_exit(1)
+		return
 
 	var set_res := vm.call_function_sync("SetBustup", ["CA02_01M", 0, 0], 100_000)
 	expect(set_res.get("ok", false), "SetBustup call must succeed")
+	if not _bail_on_failed_expectations():
+		await _cleanup_and_exit(1)
+		return
 	var up_res := vm.call_function_sync("AdvScreen::update", [adv, 0, 0], 100_000)
 	expect(up_res.get("ok", false), "AdvScreen::update call must succeed")
+	if not _bail_on_failed_expectations():
+		await _cleanup_and_exit(1)
+		return
 
 	# Let process update bustup TextureRects
 	await process_frame
 	await process_frame
 
 	var bustup_manager: Variant = adv.get_field("bustupMan")
-	var bustup_array: Variant = bustup_manager.get_field("spr") if bustup_manager is CsxVMReader.CsxInstance else null
-	var bustup_sprite: Variant = bustup_array[0] if bustup_array is Array and not bustup_array.is_empty() else null
+	if not bustup_manager is CsxVMReader.CsxInstance:
+		printerr("FAIL Bustup manager must be a CSX instance")
+		await _cleanup_and_exit(1)
+		return
+	var bustup_array: Variant = bustup_manager.get_field("spr")
+	if not bustup_array is Array or bustup_array.is_empty():
+		printerr("FAIL Bustup sprite array must be non-empty")
+		await _cleanup_and_exit(1)
+		return
+	var bustup_sprite: Variant = bustup_array[0]
+	if not bustup_sprite is CsxHostClass.HostSprite or bustup_sprite.texture == null or not bustup_sprite.texture is Texture2D:
+		printerr("FAIL Bustup sprite and texture must be valid")
+		await _cleanup_and_exit(1)
+		return
 	var legacy_bustup_rect: TextureRect = player.bustup_rects[0]
 	print("  Bustup 0 HostSprite:")
 	if bustup_sprite is CsxHostClass.HostSprite:
@@ -124,7 +155,10 @@ func _run() -> void:
 	expect(host.current_bgm.to_lower() == "bgm07.mio" and player.bgm_player.playing, "BGM07.mio must be active before the save snapshot")
 	# QuickSave captures the live CSX scenario object through the original script path.
 	var sc_obj_before_save: Variant = vm.globals_by_name.get("scObj", null)
-	expect(sc_obj_before_save is CsxVMReader.CsxInstance, "scObj must be an original CSX instance before saving")
+	if not sc_obj_before_save is CsxVMReader.CsxInstance:
+		printerr("FAIL scObj must be a CSX instance before saving")
+		await _cleanup_and_exit(1)
+		return
 	var saved_scenario_call := str(sc_obj_before_save.get_field("scenarioCall"))
 	expect(not saved_scenario_call.is_empty(), "Story scenarioCall must identify the active resume point before saving")
 	expect(player.save_to_slot(0), "QuickSave through AdvPlayer must succeed")
@@ -144,7 +178,10 @@ func _run() -> void:
 	expect(sc_obj_before_save.get_field("scenarioCall") == mutation_marker, "Post-save probe mutation must be applied in memory")
 	expect(player.load_from_slot(0), "QuickLoad through AdvPlayer must succeed")
 	var restored_sc_obj: Variant = vm.globals_by_name.get("scObj", null)
-	expect(restored_sc_obj is CsxVMReader.CsxInstance, "QuickLoad must restore scObj as a CSX instance")
+	if not restored_sc_obj is CsxVMReader.CsxInstance:
+		printerr("FAIL QuickLoad must restore scObj as a CSX instance")
+		await _cleanup_and_exit(1)
+		return
 	expect(str(restored_sc_obj.get_field("scenarioCall")) == saved_scenario_call, "QuickLoad must restore the saved Story continuation rather than the post-save mutation")
 	# The synchronous CSX load sets isLoad before AdvPlayer re-enters ScenarioLoop.
 	expect(restored_sc_obj.get_field("isLoad") == -1, "scObj.isLoad should be -1 immediately after quick load")
@@ -202,11 +239,29 @@ func _run() -> void:
 	expect(sound_hash_before == sound_hash_after, "sound.noa must remain completely unmodified!")
 	print("  Hashes match perfectly: CSX and NOA files are completely untouched.")
 
-	if player.has_method("_shutdown_runtime_session"):
-		player.call("_shutdown_runtime_session")
-	expect(bool(player.get("runtime_shutdown")), "AdvPlayer runtime must shut down before test teardown")
-	player.free()
+	await _cleanup_and_exit(0)
+
+
+func _bail_on_failed_expectations() -> bool:
+	return not _expectation_failed
+
+
+func _cleanup_and_exit(exit_code: int) -> void:
+	var final_status := exit_code
+	if _runtime_initialized and is_instance_valid(_player):
+		if _player.has_method("_shutdown_runtime_session"):
+			_player.call("_shutdown_runtime_session")
+		if not bool(_player.get("runtime_shutdown")):
+			printerr("FAIL AdvPlayer runtime must shut down before test teardown")
+			final_status = 1
+	if is_instance_valid(_player):
+		_player.free()
+		_player = null
 	await process_frame
 	await create_timer(0.25).timeout
-	TestSupport.remove_test_saves(test_save_dir)
-	finish_success("PASS All Bustup, Backlog, Save/Load and Video Integration Smoke Tests!")
+	if not _test_save_dir.is_empty():
+		TestSupport.remove_test_saves(_test_save_dir)
+	if final_status == 0 and not _expectation_failed:
+		finish_success("PASS All Bustup, Backlog, Save/Load and Video Integration Smoke Tests!")
+	else:
+		quit(final_status if final_status != 0 else 1)

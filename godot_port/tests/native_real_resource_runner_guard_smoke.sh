@@ -36,6 +36,29 @@ cleanup() {
 }
 trap cleanup EXIT
 
+# Exercise the shared smoke assertion latch: finish_success must not mask a
+# prior shutdown assertion, nor emit a PASS marker.
+GODOT_BIN="${GODOT_BIN:-godot}"
+if ! command -v -- "$GODOT_BIN" >/dev/null 2>&1; then
+  echo "FAIL Godot executable not found for shutdown failure injection: $GODOT_BIN" >&2
+  exit 2
+fi
+set +e
+shutdown_output="$(cd -- "$SCRIPT_DIR/.." && "$GODOT_BIN" --headless --path . --script res://tests/smoke_shutdown_failure_smoke.gd 2>&1)"
+shutdown_status=$?
+set -e
+if [[ "$shutdown_status" -eq 0 ]] || grep -Eq '(^|[[:space:]])PASS[[:space:]]' <<< "$shutdown_output"; then
+  echo "FAIL smoke shutdown assertion was masked (status=$shutdown_status)" >&2
+  printf '%s\\n' "$shutdown_output" >&2
+  exit 1
+fi
+if ! grep -Fq 'synthetic runtime shutdown failure' <<< "$shutdown_output"; then
+  echo "FAIL shutdown injection did not reach smoke_test_base.expect" >&2
+  printf '%s\\n' "$shutdown_output" >&2
+  exit 1
+fi
+printf 'PASS smoke shutdown failure exits nonzero without PASS marker\\n'
+
 FAKE_SUCCESS="$FIXTURE_ROOT/godot-success"
 FAKE_FAILURE="$FIXTURE_ROOT/godot-failure"
 write_fake_godot() {
