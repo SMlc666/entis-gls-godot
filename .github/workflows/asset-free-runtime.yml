@@ -18,6 +18,8 @@ jobs:
     steps:
       - name: Check out source
         uses: actions/checkout@v4
+        with:
+          fetch-depth: 2
 
       - name: Install pinned official Godot 4.7
         run: ./godot_port/tools/install_ci_godot.sh
@@ -41,6 +43,8 @@ jobs:
     steps:
       - name: Check out source
         uses: actions/checkout@v4
+        with:
+          fetch-depth: 2
 
       - name: Install native build dependencies
         run: |
