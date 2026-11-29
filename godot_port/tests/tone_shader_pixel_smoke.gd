@@ -200,7 +200,7 @@ func _test_host_shading() -> bool:
 		bytes[index] = 32
 		bytes[index + 1] = 96
 		bytes[index + 2] = 160
-		bytes[index + 3] = 255
+		bytes[index + 3] = 128
 	var levels: Array = codec.call("build_shading_levels", bytes, 3, 3)
 	if levels.size() != 5:
 		_fail("native codec failed to generate five synthetic shading levels")
@@ -214,7 +214,7 @@ func _test_host_shading() -> bool:
 	fixture_player = AdvPlayerScript.new()
 	fixture_player.host_window_canvas = Control.new()
 	viewport.add_child(fixture_player.host_window_canvas)
-	shade_source = _solid_texture(Color(32.0 / 255.0, 96.0 / 255.0, 160.0 / 255.0, 1.0))
+	shade_source = _solid_texture(Color(32.0 / 255.0, 96.0 / 255.0, 160.0 / 255.0, 128.0 / 255.0))
 	var sprite := CsxHostClass.HostSprite.new(140, null)
 	sprite.is_visible = true
 	sprite.size = Vector2i(1, 1)
@@ -222,6 +222,8 @@ func _test_host_shading() -> bool:
 	sprite.image = shade_source.get_image()
 	sprite.fields["effect_type"] = "ShadingOff"
 	sprite.blending = 128
+	# Exercise accumulated ancestor modulation, including alpha, on the production path.
+	fixture_player.host_window_canvas.modulate = Color(0.5, 0.75, 1.0, 0.5)
 	fixture_player._sync_host_sprite(sprite, fixture_player.host_window_canvas, {}, false)
 	var wrapper: Control = fixture_player.host_sprite_controls.get(sprite.get_instance_id(), null)
 	effect_texture_rect = wrapper.get_node_or_null("NativeTexture") if wrapper != null else null
@@ -237,7 +239,11 @@ func _test_host_shading() -> bool:
 		_fail("pixel readback unavailable during production ShadingOff case")
 		_clear_shading_fixture(sprite)
 		return false
-	if not _assert_color(off, Color(32.0 / 255.0, 96.0 / 255.0, 160.0 / 255.0, 1.0), "production ShadingOff"):
+	var off_expected := Color(16.0 / 255.0, 72.0 / 255.0, 160.0 / 255.0, 64.0 / 255.0)
+	if not _assert_color(off, off_expected, "production ShadingOff with ancestor modulation"):
+		_clear_shading_fixture(sprite)
+		return false
+	if not _assert_channel(off.a, 64.0 / 255.0, "production ShadingOff alpha"):
 		_clear_shading_fixture(sprite)
 		return false
 	sprite.fields["effect_type"] = "ShadingLight"
@@ -249,9 +255,17 @@ func _test_host_shading() -> bool:
 		_fail("pixel readback unavailable during production ShadingLight case")
 		_clear_shading_fixture(sprite)
 		return false
-	var passed := _assert_color(light, Color(0.25 + 0.75 * 32.0 / 255.0, 0.25 + 0.75 * 96.0 / 255.0, 0.25 + 0.75 * 160.0 / 255.0, 1.0), "production ShadingLight")
+	var passed := _assert_color(light, Color((0.25 + 0.75 * 32.0 / 255.0) * 32.0 / 255.0 * 0.5, (0.25 + 0.75 * 96.0 / 255.0) * 96.0 / 255.0 * 0.75, (0.25 + 0.75 * 160.0 / 255.0) * 160.0 / 255.0, pow(128.0 / 255.0, 2.0) * 0.5), "production ShadingLight")
 	_clear_shading_fixture(sprite)
 	return passed
+
+
+func _assert_channel(actual: float, expected: float, label: String) -> bool:
+	print("sample ", label, ": actual=", actual, " expected=", expected, " tolerance=", ALPHA_TOLERANCE)
+	if absf(actual - expected) > ALPHA_TOLERANCE:
+		_fail("%s expected %.6f ± %.4f, got %.6f" % [label, expected, ALPHA_TOLERANCE, actual])
+		return false
+	return true
 
 
 func _solid_texture(color: Color) -> ImageTexture:
@@ -313,6 +327,9 @@ func _cleanup() -> void:
 		polygon.texture = null
 	if tone_lut_material != null:
 		tone_lut_material.set_shader_parameter("tone_lut", null)
+		if is_instance_valid(polygon) and polygon.material == tone_lut_material:
+			polygon.material = null
+		tone_lut_material = null
 	if tone_source_instance != null and is_instance_valid(tone_source_instance):
 		tone_source_instance.free()
 	tone_source_instance = null

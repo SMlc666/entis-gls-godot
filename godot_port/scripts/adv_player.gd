@@ -3390,6 +3390,10 @@ func _sync_host_sprite(sprite: CsxHostClass.HostSprite, parent: Control, seen: D
 			uniform sampler2D shading_level_3;
 			uniform sampler2D shading_level_4;
 			uniform bool shading_levels_ready = false;
+			varying vec4 canvas_modulation;
+			void vertex() {
+				canvas_modulation = COLOR;
+			}
 			void fragment() {
 				vec2 uv = UV;
 				if (effect_mode == 1) uv = fract(UV * repeat_scale + scroll_uv);
@@ -3455,7 +3459,12 @@ func _sync_host_sprite(sprite: CsxHostClass.HostSprite, parent: Control, seen: D
 					float mask_factor = clamp(floor(mask_value * alpha_mask_range + 0.5) + alpha_base, 0.0, 255.0) / 255.0;
 					output_alpha *= mask_factor;
 				}
-				COLOR = vec4(clamp(channels / 255.0, vec3(0.0), vec3(1.0)), output_alpha) * COLOR;
+				vec4 output_color = vec4(clamp(channels / 255.0, vec3(0.0), vec3(1.0)), output_alpha);
+				if (effect_mode == 8 && !alpha_mask_ready) {
+					COLOR = output_color * canvas_modulation;
+				} else {
+					COLOR = output_color * COLOR;
+				}
 			}
 				"""
 				effect_material = ShaderMaterial.new()
