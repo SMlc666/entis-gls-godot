@@ -2,6 +2,8 @@
 
 本文件是本轮接续工作的**当前差距基线**，优先于下方所链接的历史检查点；历史记录仍用于解释结论如何形成。这里的优先级是 A01–A20 的当前残余风险，原始交接优先级另列，不把一次内部烟测通过等同于原版运行时兼容。
 
+> **当前产品与 Oracle 政策（2026-11-30）：** yzk2godot 是独立、跨平台的 EntisGLS/GLS3-compatible runtime；CSX VM、Host API、VFS、renderer 与 codecs 均由项目维护，Godot 是渲染/平台层。官方 GLS3 Runtime/SDK 仅是 Reference Oracle，不是产品依赖或发布前提。官方 Oracle 的获取、构建、执行与差分只能在 CI 进行；不得在开发者机器上运行官方组件，也不得分发未经授权的官方源码/库。原始 NOA/CSX/MEI/ERI/MIO 游戏资源严格只读并遵守适用许可。对本次检查的 tracked workflows 与 GitHub 可见分支 metadata，未发现官方执行/差分 job 或证据；这不代表对私有外部基础设施的判断。当前 `asset-free-runtime.yml`、`tone-pixel-ci.yml` 仅覆盖项目自运行时、codec 与 pixel 行为。检查到的 current-head push/PR runs `46335925396`、`46335925383`、`46335931235`、`46335931273` 都是 self-runtime-only evidence，不是官方 parity 证据。Oracle pipeline/input 缺失是验证阻塞，不是产品依赖或移植官方 Runtime 的指令。
+
 ## 快照、证据标准与只读边界
 
 - 仓库：PR 分支 `compat/native-runtime-audit`，本轮补充的基线提交为 `59a83684b90dbe0b898e1cdd7dc864b58ed59610`。本文记录该提交后的 Host command dispatch、VFS 存在性查询与回归结果；`.pi/` 是本地 Goal/session state，不是游戏资源或产品代码，也不纳入提交。
@@ -24,7 +26,7 @@
 | 立绘/动画/compositor | Story 测试证明 HostWindow 消息树渲染及显式 `SetBustup`/`AdvScreen::update` 探针被单一路径显示。 | 探针不是自然剧情事件；自然场景的 bustup 附着、跨模式/转场、裁剪/混合/逐像素原版对照仍未证明。Godot CG/temp/unattached-bustup 回退节点仍存在。 |
 | 音视频 | `mei_playback_smoke.gd` 通过；`mei_fullstream_smoke.gd` 已修正为接收游戏目录与隔离存档，本轮完整解码 2520 个视频记录通过（28.49 秒）。 | 这是项目内 MEI 解码/播放验证。官方 SDK 的像素、PCM、时序差分仍缺；Audio Dummy 不能证明硬件音频时钟同步。其他 MEI 变体覆盖不完整。 |
 | 存档/读档 | `save_storage_contract_smoke.gd` 覆盖项目 JSON 原子提交/备份恢复；`bustup_smoke.gd` 用真实 CSX QuickSave/QuickLoad 检查 continuation、BGM07、环境声和 `isLoad`；`title_saveload_smoke.gd` 用原版 Title Continue、LoadSaveWindow 卡片与 Confirm 载入 Save003，并以场景字段变异验证还原。 | Save003 由项目 `AdvPlayer.save_to_slot()` 写入，随后由真实 CSX Title/Load 流程读取；新增 `native_story_save_cross_process_smoke.gd` 以原版 Story UI 写入 byte-identical 的只读 staged resource tree，并由独立 child2 恢复；仍不是 Cotopha 原生存档格式/官方 runtime 兼容证明。 |
-| 官方运行时 | 当前 `adv_player.gd` 将脚本装入项目 `CsxVM`；官方 Cotopha 执行/SDK differential 尚未完成。EntisGLS 4.07.03 ZIP 与选定源码在仓库外 `/root/reference-sources/entisgls-sdk-selected` 可用，但这不等于官方 runtime harness 或执行证据。 | **原版运行时执行仍是此目标的首要架构缺口。** 已获取的 SDK source subset 可供只读检查；官方 runtime 未执行，Story 仍由项目 `CsxVM` 运行。未证明的官方语义不得由静态源码声明、项目实现或自研 VM smoke 推断；不得声称官方 parity。 |
+| 官方参考验证 | 当前 `adv_player.gd` 将脚本装入项目自有 `CsxVM`；官方 Cotopha 执行/SDK differential 尚未完成。此前获取的 SDK 资料及其路径是历史审计背景，不构成运行授权或产品组件。 | **未解决的验证/证据缺口，不是产品架构缺口。** 当前没有可信官方执行/差分证据；未证明的官方语义不得由静态源码声明、项目实现或自研 VM smoke 推断，也不得声称官方 parity。若某项兼容性声明必须依赖 Oracle 才能裁定，应在授权输入获批后仅经 CI 获取证据。 |
 
 ## A01–A20 差距表
 
@@ -161,15 +163,15 @@ runner 要求 `YOSUGA_GAME_DIR` 为空，拒绝 checkout 中任意 `.noa/.csx/.m
 
 提交 `dad899f` 的本地 clean-worktree 实测在官方 Godot `4.7.stable.official.5b4e0cb0f` ARM64 上通过 extension-free 23/23；`--native-codec` lane 使用 temp 下固定 public source/build roots，成功构建并验证 AArch64 extension/checksum/entry symbol/CP932，Godot editor import、`native_codec_smoke` 与 `native_shading_filter_smoke` 均通过。合成后缀文件、symlink 和非空 `YOSUGA_GAME_DIR` guard probes 均在运行测试前拒绝；临时 worktree 的 tracked-file 哈希/Git status 由 runner 前后验证不变，覆盖用的默认 `/tmp/reference-sources` 起初不存在且构建后仍不存在。此本地 native lane 是 ARM64，不替代 workflow 目标 Linux x86_64；本 PR 对应的 GitHub Actions 两个 job 尚须实际完成后才能称 CI 通过。
 
-## 接续顺序 / 关闭门槛
+## 接续证据门槛（2026-11-30 更新）
 
-独立 self-implementation dependency review 已版本化于 [`self-implementation-dependency-audit-2026-11-29.md`](self-implementation-dependency-audit-2026-11-29.md)。该证据性审计未证明官方 Cotopha parity，也不授权无依据的语义收敛；下列核心 P1/官方 runtime 关闭门槛仍然有效。
+此前的接续顺序中包含本地官方 harness、官方 runtime 作为必需完成门槛及迁移方向；这些指令已由上方当前政策取代。独立 self-implementation dependency review 与本基线均未证明官方 Cotopha parity，也不授权无依据的语义收敛。
 
-1. **官方 SDK/runtime 执行仍待完成。** 官方 SDK source subset 在仓库外 `/root/reference-sources/entisgls-sdk-selected` 可供只读检查，但没有成功运行的官方 runtime harness，也没有官方执行/差分证据。下一阶段如开展 harness，原始资源只读，须证明官方 context 成功载入 CSX 并达到可记录脚本阶段；许可、ABI、平台、API blocker 均须记录，不拿自研 VM 代替官方执行结论。
-2. 与此同时保持 A01–A20 差距表更新；A02 在正常 Story/Title/save-load teardown smoke 中未观察到持续对象累积；`--quit-after` 主场景强制退出仍偶见一对 WAV/PlaybackWAV ObjectDB 警告，正常 app-close 与其归因待验证；7–8 个 orphan StringName 和该退出诊断作为 P2 跟踪。当前尚未关闭的核心 P1 风险为 A01（候选：官方 flush/物理输入语义未定）、A04（官方原生存档语义仍待差分；项目内 Story UI/跨进程路径已覆盖）、A06（Story/HostWindow 双渲染所有权）、A14（通用 HostFile 流接口）、A15（项目跟踪的同步调用共享状态风险候选，非已确认官方契约缺陷）和 A19（全量宿主 API 差异清单）。A15 的 task-54 搜索限于 8 个选定 SDK 文件，未找到权威契约，且无官方 runtime differential；任何语义变更须先经权威契约或官方参考运行确认。A13 已按当前证据降为 P2 跨路由互操作风险；其是否需要共享设置值仍待针对性验证。在取得官方参考前，不把项目内实现推测成兼容行为。
-3. 用实际脚本入口逐项覆盖窗口/输入/精灵/文本/资源/音视频/存档桥。先定义官方参考输出，再决定哪些自实现保留为 host adapter、哪些 VM/UI 近似实现应被原生路径替代。
-4. 做一条端到端纵切：官方/兼容 CSX 入口 → message/bustup/动画 → 物理输入与 choice → 音频/视频 → 真实保存/读档 → 返回；记录状态、渲染、音频时序差分和原始资源哈希。
-5. 完成门槛必须有**官方 Cotopha runtime 实际执行未修改 CSX 到可记录脚本阶段**的证据，并且对每条被宣称兼容的核心路径记录与官方 runtime/SDK 输出的行为对照；自研 VM 的真实资源烟测不能替代此门槛。若官方执行/对照因 ABI、平台、许可或 API blocker 无法达到，目标保持未完成、如实报告 blocker，不得宣称主要原生路径完整可用。除此之外还须由独立 Luna 复核当前 matrix、未关闭 P0/P1 及自实现依赖；P0 清零、核心 P1 有证据关闭或经用户确认排除、P2 已处理或有理由、核心真实资源回归通过。
+1. **保留当前 P0/P1/P2 结论。** A01/A04/A06/A14/A15/A19 分类不因本次文档更新改变；A13 仍为 P2。持续维护差距表和证据等级，不把项目自运行时测试写成官方 parity。A02 的 ObjectDB、StringName、`MEMORY_STATIC` 与 RSS/PSS/native/GPU 诊断继续分别表述，不声称 leak-free。
+2. **Oracle 证据（如确为裁定某项声明所必需）仅经 CI 获取。** 先批准授权来源/制品、不可变 provenance/hash、许可与存储/分发边界、runner 约束及确定性场景/输出契约；当前这些输入或 pipeline 缺失是 verification blocker，不是产品依赖。未经批准不得设计成会在本地执行官方组件的流程。
+3. **未知保持未知。** 在可信证据可用前，明确报告 blocker/语义未知，不做推测性语义改动，不宣称目标已完成。官方 parity 仍需可信差分证据；项目自运行时和真实资源 smoke 只支持其对应证据等级。
+4. **继续履行资源与生命周期边界。** 原始 NOA/CSX/MEI/ERI/MIO 严格只读；每次真实资源测试按适用流程验证哈希/metadata，并将生成数据隔离。正常 app-close、音频 drain 和内存诊断仍按 P2 证据需求跟踪。
+5. **总体目标未完成。** 维持既定证据标准与独立审查要求：P0/P1 必须按当前标准关闭或按既有规则处理，P2 需有验证或理由；本次 policy reconciliation 不改变任何分类，也不视为完成门槛。
 
 ## 最终工程回归与独立门槛复核（2026-11-30）
 
