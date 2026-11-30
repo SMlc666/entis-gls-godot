@@ -20,7 +20,7 @@ assert_contains() {
 }
 
 assert_not_contains() {
-  [[ "$1" != *"$2"* ]] || { printf 'Unexpected value leaked: %s\n' "$2" >&2; exit 1; }
+  [[ "$1" != *"$2"* ]] || { printf '%s\n' 'Unexpected value leakage detected.' >&2; exit 1; }
 }
 
 # Empty/missing configuration fails closed and names the missing fields only.
@@ -68,6 +68,12 @@ assert_not_contains "$result" 'bad-manifest-secret-marker'
 # Runner policy is a closed set; invalid values are reported by name only.
 ORACLE_SCENARIO_MANIFEST_SHA256='abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789'
 export ORACLE_SCENARIO_MANIFEST_SHA256
+ORACLE_RUNNER_POLICY='github-hosted-windows-2025'
+export ORACLE_RUNNER_POLICY
+result="$(run_checker)"
+[[ "${result%%$'\n'*}" == 1 ]]
+assert_contains "$result" 'Invalid variable names: ORACLE_RUNNER_POLICY'
+assert_not_contains "$result" 'github-hosted-windows-2025'
 ORACLE_RUNNER_POLICY='windows-latest-secret-marker'
 export ORACLE_RUNNER_POLICY
 result="$(run_checker)"
@@ -82,12 +88,23 @@ result="$(run_checker)"
 [[ "${result%%$'\n'*}" == 0 ]]
 assert_contains "$result" 'METADATA_PRESENT_ONLY'
 assert_contains "$result" 'not license verification, runner readiness, Oracle execution, or compatibility evidence'
-for marker in auth-synthetic-authorization-marker artifact://synthetic/fake-object@immutable-001 \
-  provenance-synthetic-marker output-policy-synthetic-marker; do
+# Every value supplied above is checked. Failure diagnostics intentionally reveal
+# neither the leaked value nor its variable name/value pair.
+for marker in \
+  auth-synthetic-authorization-marker \
+  artifact://synthetic/fake-object@immutable-001 \
+  fake-version-1 \
+  0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef \
+  provenance-synthetic-marker \
+  ephemeral-isolated-self-hosted-windows \
+  harness-revision-fake-001 \
+  abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789 \
+  output-policy-synthetic-marker; do
   assert_not_contains "$result" "$marker"
 done
 
-# The checker is intentionally self-contained: no command launches or network/runtime tools.
+# Narrow heuristic only: catch obvious shell command substitutions/backticks
+# and selected command names. This is neither a sandbox nor general proof.
 checker_source="$(< "$CHECKER")"
 if [[ "$checker_source" =~ \$\( ]] || [[ "$checker_source" == *'`'* ]] || \
    [[ "$checker_source" =~ (^|[[:space:]])(curl|wget|git|godot|wine|powershell\.exe|Invoke-WebRequest)([[:space:]]|$) ]]; then

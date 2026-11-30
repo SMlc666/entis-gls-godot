@@ -38,7 +38,7 @@ for name in "${REQUIRED_VARS[@]}"; do
       ;;
     ORACLE_RUNNER_POLICY)
       case "$value" in
-        github-hosted-windows-2025|ephemeral-isolated-self-hosted-windows) ;;
+        ephemeral-isolated-self-hosted-windows) ;;
         *) invalid+=("$name") ;;
       esac
       ;;
