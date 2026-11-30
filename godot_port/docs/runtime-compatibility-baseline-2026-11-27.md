@@ -183,7 +183,7 @@ runner 要求 `YOSUGA_GAME_DIR` 为空，拒绝 checkout 中任意 `.noa/.csx/.m
 
 ### 官方源码审计补充与最终状态
 
-Luna 独立只读门槛复核未在当前记录中发现**已确认**的开放 P0；这不是全行为正确或官方 parity 的证明。复核认为以下核心 P1 风险/候选仍未凭证据关闭或获用户排除：A01（窗口 flush / 输入时序）、A04（官方存档语义）、A06（跨路径 renderer ownership/parity）、A14（原生 HostFile 流）、A15（同步调用共享状态）、A19（完整 Host API 差异清单）。因此本轮测试通过不满足“核心 P1 清零”，不得标记工程回归门槛完成。该较早审查不替代最新 HEAD 的独立 Luna 审计；最终 gate 仍为 BLOCK，直到该审计及其他关闭条件完成。
+较早审查曾指出仍待最新 HEAD 的独立 Luna 审计；该审查已由 task-151 的只读 follow-up supersede，审计 HEAD 为 `4b5acdf370d73f4783ab0401e8ed280e05e7037e`，详见下文 [task-151 独立门槛审计](#task-151-独立门槛审计审计基线-head-1ab8657cc0328db6e2ccc05e2092052de235788f)。task-151 在记录证据中未发现**已确认**的开放 P0，但 A01、A04、A06、A14、A15、A19 仍未关闭或排除，属于风险候选/未知；因此 gate 仍为 **BLOCK**。这不是 P1 关闭、全行为正确或官方 parity 的证明，也不表示总体目标完成。
 
 本轮独立审计补充：Luna 对 A19 做了 HEAD `b9ed525` 的只读复核，原始 `system/yosuga.csx` SHA-256 为 `157be9eb39cdc2d3cb654096340ca686f4ef48ac7fd7a6255673ba5f0c79afb6`。随后主会话在与该哈希一致的只读 staged game/project copy 上连续两次运行 `tools/audit_native_api.gd`，输出完全一致：1,414,381 条指令、780 个函数、471 个 name×encoded-mode 组合、441 个不同调用名、191,851 个 opcode-8 callsite；模式集合为 `{0,2,5}`，分别为 1/226/244 个组合和 2/2,248/189,601 个静态调用点。mode-0 的两个 `@CATCH` 是 throw marker，不是 Host dispatch；静态表没有 mode-1/3/4。可从仓库根复现：`godot --headless --path godot_port --script res://tools/audit_native_api.gd -- "$GAME_DIR"`。最初的 scratch report 把行数写成 328，并将 3 个 `swap` 点标为 mode-2；当前主会话重跑校正为 471 行且 `swap` 为 mode-5，该旧 scratch 表不作为权威结果。完整计数仍只是语法层 name×mode 汇总，不给出各指令的 receiver、mode-2 实际对象分支、mode-5 indexed function vs Host fallback、动态可达性或官方语义。`UpdateWindow`、`Refresh`、`UpdateRect` 仍是已定位的项目处理路径，但无运行时可达性或官方效果证据；因此 A19 仍是 P1 候选，不改行为、不宣称已关闭。
 
@@ -208,7 +208,7 @@ P2 仍按现有差距表保留：A02/A18 的 100 次 lifecycle 测试对象计�
   本次 Godot 4.7 运行使用 `nobody` unprivileged child，在隔离目录中对 staged game/project 只读执行，7/7 native title、story compositor、story selection、story config、AdvScreen sprite、MEI fullstream、Bustup tests 全部 PASS；MEI full stream 完整解码。产物保留于 `/home/yzk-native-real-resource.XYXBJP`。runner 验证 11 个受保护原始文件未变，asset manifest SHA-256 为 `0ad8d77765cf7c40e5a861b9a5dc4d2dab16e9e22e344a6e038cd59e46b9ffce`，asset metadata 前后未变。早前的 2026-11-30 六项通过结果是旧 runner allowlist 的历史记录（当时未包含 Bustup）；上述七项才是当前 allowlist 与本次结果。
 - 同提交的 synthetic asset-free push lane 包含 23 项测试，通过结果仅表示该回归集合在 CI 自运行时下通过。真实资源 smoke 和像素 CI 均非官方运行时差分；保留原有 P1 风险 A01/A04/A06/A14/A15/A19 及 P2 限制，最终 gate 不得标记完成。
 
-## task-150 / HEAD `9293c94` 独立门槛审计（2026-11-30）
+## task-150 历史审计 / HEAD `9293c94`（2026-11-30）
 
 独立 Luna 只读审计及复核现已完成，审查基线为 task-150 文档提交 `9293c94c96e5cf6679b9be977556a830d3759369`。审计未发现记录中有**已确认的开放 P0**；这只表示当前证据没有确认的 P0，不证明所有行为正确或达到官方兼容。结论仍为 **BLOCK**：核心 P1 关闭规则要求以证据关闭，或由用户明确排除；目前 A01、A04、A06、A14、A15、A19 六项仍未关闭，也没有用户排除记录。它们是未解决风险候选/未知项，不应一概称为已确认的官方契约缺陷：A01 的官方 flush 与物理输入时序未知；A04 的官方存档语义未差分；A06 的自然场景/转场 renderer ownership 与官方 parity 未证；A14 的 Native File 契约与目标序列运行时可达性未证；A15 的同步调用共享状态契约及调用者可见缺陷未证；A19 的完整 Host API dispatch crosswalk 与官方行为未闭合。
 
@@ -218,7 +218,7 @@ P2 生命周期/内存风险继续开放。100 次 Story lifecycle 测试中对�
 
 ## task-151 独立门槛审计（审计基线 HEAD `1ab8657cc0328db6e2ccc05e2092052de235788f`）
 
-本节记录 task-151 的独立只读 Luna 审计。审计基线是 task-152 文档更新后的 HEAD `1ab8657cc0328db6e2ccc05e2092052de235788f`；本节是在该基线上补记，不能理解为已在本节后续提交或更新 HEAD 上重新审计。task-152 只修正文档状态，因此未改变被审查的运行时代码。task-151 使用的审计输出与独立 reviewer 记录分别见 `.pi/messenger/crew/artifacts/a965df77_crew-worker_0_output.md` 和 `.pi/messenger/crew/artifacts/a26ab69f_crew-reviewer_0_output.md`。结论是 **BLOCK**，不是审计通过或兼容性认证。
+本节记录 task-151 的独立只读 Luna 审计。审计基线是 task-152 文档更新后的 HEAD `1ab8657cc0328db6e2ccc05e2092052de235788f`；本节是在该基线上补记，不能理解为已在本节后续提交或更新 HEAD 上重新审计。task-152 只修正文档状态，因此未改变被审查的运行时代码。task-151 的结论是 **BLOCK**，不是审计通过或兼容性认证。crew 工作产物为本地非跟踪文件，不是 PR 可复现证据；此处维护的 baseline 与列明的 CI run/job 标识承载可持久查验的证据。
 
 ### 门槛与 P0/P1 分类
 
@@ -240,3 +240,7 @@ P2 生命周期/内存风险继续开放。100 次 Story lifecycle 测试中对�
 100 次 Story lifecycle 循环中 Object/Resource/Node 计数稳定，且测试覆盖的 Host/VM 引用已清理；同时 `MEMORY_STATIC` 增长约 `1,037,228` 字节。没有 RSS/PSS/native/GPU 归因，因此既不能据此证明泄漏，也不能宣称 leak-free。正常 app-close、强制退出时音频告警/orphan StringNames，以及未测试的资源 replacement、unload、cancel 和 stale completion 路径仍是风险。
 
 安全的后续证据应包括：经授权的官方 Oracle/harness 获取与执行只在 CI 进行，并对 A01/A04/A14/A15/A19 做确定性差分、对 A06 覆盖自然 renderer 场景；针对 A14/A19 建立 callsite-to-dispatch 与动态可达性 crosswalk；对 A04 比较完整 save state；并进行 100/500/1000 session 生命周期运行，提供 RSS/PSS/native/GPU 与 app-close 归因。遵守 EntisGLS 许可边界，原始游戏资产始终只读；在未知语义上不作推测性修改。
+
+### task-151 只读 follow-up（审查 HEAD `4b5acdf`，2026-11-30）
+
+task-151 的只读 follow-up 基于 HEAD `4b5acdf370d73f4783ab0401e8ed280e05e7037e`（task-152 `1ab8657cc0328db6e2ccc05e2092052de235788f` 的后代），且发生在本次文档更正之前。`git diff 1ab8657..4b5acdf` 仅包含文档变更；follow-up 未发现 source、test 或 asset 变更，并确认上述 P0/P1/P2 分类及项目自运行时证据边界。它指出过时的状态文字和非跟踪 crew artifact 引用属于文档卫生问题。该 follow-up 是文档复核，不是新的官方 runtime 证据；未在本地运行官方 Runtime/SDK/Harness，原始资产未改变。本记录所述审查 HEAD、task-151 审计基线 `1ab8657` 与当前更正提交应分别看待；本次更正不扩大审计范围。
