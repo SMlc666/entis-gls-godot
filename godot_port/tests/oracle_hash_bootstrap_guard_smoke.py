@@ -88,7 +88,7 @@ def check_source(source: str) -> None:
         "confirmed direct dispatch from main or exact reusable caller identity on the PR branch",
     )
     require(r"(?m)^    permissions: \{\}$", source, "empty job permissions")
-    require(r"(?m)^    timeout-minutes: 20$", source, "bounded job timeout")
+    require(r"(?m)^    timeout-minutes: 70$", source, "bounded job timeout")
     require(r"(?m)^    runs-on: ubuntu-24\.04$", source, "GitHub-hosted runner selection")
 
     jobs_start = source.find("\njobs:\n")
@@ -155,7 +155,7 @@ def check_source(source: str) -> None:
         "      )",
         "    runs-on: ubuntu-24.04",
         "    permissions: {}",
-        "    timeout-minutes: 20",
+        "    timeout-minutes: 70",
         "    steps:",
         "      - name: Download and hash package (no extraction or execution)",
         "        shell: bash",
@@ -185,14 +185,14 @@ def check_source(source: str) -> None:
     require(r"(?m)^trap 'rm -f -- \"\$archive\"' EXIT$", script, "temporary-file cleanup trap")
 
     normalized = script.replace("\\\n", " ")
-    pipeline_suffix = ' 2>/dev/null | head -c "$((max_bytes + 1))" > "$archive"; then'
+    pipeline_suffix = ' 2>/dev/null | head -c "$((max_bytes + 1))" > "$archive"'
     curl_lines = [
-        line.strip() for line in normalized.splitlines() if line.strip().startswith("if ! curl ")
+        line.strip() for line in normalized.splitlines() if line.strip().startswith("curl ")
     ]
     if len(curl_lines) != 1 or not curl_lines[0].endswith(pipeline_suffix):
         fail("expected one curl command piped through the max-plus-one stream limiter")
     curl_line = curl_lines[0]
-    curl_command = curl_line[len("if ! ") : -len(pipeline_suffix)]
+    curl_command = curl_line[: -len(pipeline_suffix)]
     expected_curl_args = [
         "curl",
         "--fail",
@@ -208,7 +208,7 @@ def check_source(source: str) -> None:
         "--connect-timeout",
         "20",
         "--max-time",
-        "900",
+        "3600",
         "--max-filesize",
         "$max_bytes",
         "$source_url",
@@ -233,6 +233,7 @@ def check_source(source: str) -> None:
         r"printf -- '- Effective URL: `%s`\n' \"$effective_url\"",
         r"printf -- '- SHA-256: `%s`\n' \"$digest\"",
         r"printf -- '- Size: `%s` bytes\n' \"$bytes\"",
+        r"printf -- '- Transfer duration: `%s` seconds\n' \"$elapsed_seconds\"",
         r"printf -- '- Timestamp (UTC): `%s`\n' \"$timestamp\"",
         r"printf -- '- Commit: `%s`\n' \"$COMMIT_SHA\"",
         r"printf -- '- Run: `%s` (attempt `%s`, ref `%s`)\n' \"$RUN_ID\" \"$RUN_ATTEMPT\" \"$REF_NAME\"",
@@ -247,7 +248,8 @@ def check_source(source: str) -> None:
         for line in normalized.splitlines()
         if line.strip() and not line.lstrip().startswith("#")
     ]
-    if active_lines.count(curl_line) != 1 or len(re.findall(r"\bcurl\b", "\n".join(active_lines))) != 1:
+    curl_invocations = re.findall(r"(?m)^\s*curl(?:\s|$)", "\n".join(active_lines))
+    if active_lines.count(curl_line) != 1 or len(curl_invocations) != 1:
         fail("expected exactly one fixed curl invocation")
     summary_start = active_lines.index("{")
     summary_end = active_lines.index('} >> "$GITHUB_STEP_SUMMARY"')
@@ -263,11 +265,19 @@ def check_source(source: str) -> None:
         "trap 'rm -f -- \"$archive\"' EXIT",
         'ulimit -S -f "$((max_bytes / 1024))"',
         'ulimit -H -f "$((max_bytes / 1024))"',
+        "download_started=$SECONDS",
+        "set +e",
         "<curl-command>",
-        "echo 'Hash-only download failed or exceeded the bounded archive-output limit (details suppressed).' >&2",
+        'pipeline_status=("${PIPESTATUS[@]}")',
+        "set -e",
+        'elapsed_seconds="$((SECONDS - download_started))"',
+        'curl_status="${pipeline_status[0]}"',
+        'limiter_status="${pipeline_status[1]}"',
+        'bytes="$(stat --format=\'%s\' -- "$archive" 2>/dev/null || printf \'0\')"',
+        "if (( curl_status != 0 || limiter_status != 0 )); then",
+        "printf 'Hash-only download failed: curl_exit=%s limiter_exit=%s bytes_written=%s elapsed_seconds=%s; raw curl diagnostics suppressed.\\n' \"$curl_status\" \"$limiter_status\" \"$bytes\" \"$elapsed_seconds\" >&2",
         "exit 1",
         "fi",
-        'bytes="$(stat --format=\'%s\' -- "$archive")"',
         "if (( bytes <= 0 || bytes > max_bytes )); then",
         "echo 'Downloaded file size is outside the configured limit.' >&2",
         "exit 1",
@@ -364,6 +374,8 @@ def main() -> None:
                 "remove the stream sentinel byte",
                 source.replace('head -c "$((max_bytes + 1))"', 'head -c "$max_bytes"', 1),
             ),
+            ("remove bounded transfer timeout", source.replace("--max-time 3600", "--max-time 0", 1)),
+            ("expose raw curl diagnostics", source.replace("2>/dev/null | head -c", "2>&1 | head -c", 1)),
             (
                 "disable the soft kernel file-size limit",
                 source.replace('ulimit -S -f "$((max_bytes / 1024))"', "ulimit -S -f unlimited", 1),

@@ -33,7 +33,7 @@ jobs:
       )
     runs-on: ubuntu-24.04
     permissions: {}
-    timeout-minutes: 20
+    timeout-minutes: 70
     steps:
       - name: Download and hash package (no extraction or execution)
         shell: bash
@@ -55,15 +55,23 @@ jobs:
           ulimit -S -f "$((max_bytes / 1024))"
           ulimit -H -f "$((max_bytes / 1024))"
           # Fixed public URL; never follow redirects to a different endpoint.
-          # Cap transfer size and duration. Keep tool output out of logs/summary.
-          if ! curl --fail --silent --show-error --location \
+          # Cap transfer size and duration. Keep raw curl diagnostics out of logs/summary.
+          download_started=$SECONDS
+          set +e
+          curl --fail --silent --show-error --location \
             --proto '=https' --proto-redir '=https' --max-redirs 0 \
-            --connect-timeout 20 --max-time 900 --max-filesize "$max_bytes" \
-            "$source_url" 2>/dev/null | head -c "$((max_bytes + 1))" > "$archive"; then
-            echo 'Hash-only download failed or exceeded the bounded archive-output limit (details suppressed).' >&2
+            --connect-timeout 20 --max-time 3600 --max-filesize "$max_bytes" \
+            "$source_url" 2>/dev/null | head -c "$((max_bytes + 1))" > "$archive"
+          pipeline_status=("${PIPESTATUS[@]}")
+          set -e
+          elapsed_seconds="$((SECONDS - download_started))"
+          curl_status="${pipeline_status[0]}"
+          limiter_status="${pipeline_status[1]}"
+          bytes="$(stat --format='%s' -- "$archive" 2>/dev/null || printf '0')"
+          if (( curl_status != 0 || limiter_status != 0 )); then
+            printf 'Hash-only download failed: curl_exit=%s limiter_exit=%s bytes_written=%s elapsed_seconds=%s; raw curl diagnostics suppressed.\n' "$curl_status" "$limiter_status" "$bytes" "$elapsed_seconds" >&2
             exit 1
           fi
-          bytes="$(stat --format='%s' -- "$archive")"
           if (( bytes <= 0 || bytes > max_bytes )); then
             echo 'Downloaded file size is outside the configured limit.' >&2
             exit 1
@@ -79,6 +87,7 @@ jobs:
             printf -- '- Effective URL: `%s`\n' "$effective_url"
             printf -- '- SHA-256: `%s`\n' "$digest"
             printf -- '- Size: `%s` bytes\n' "$bytes"
+            printf -- '- Transfer duration: `%s` seconds\n' "$elapsed_seconds"
             printf -- '- Timestamp (UTC): `%s`\n' "$timestamp"
             printf -- '- Commit: `%s`\n' "$COMMIT_SHA"
             printf -- '- Run: `%s` (attempt `%s`, ref `%s`)\n' "$RUN_ID" "$RUN_ATTEMPT" "$REF_NAME"
