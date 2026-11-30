@@ -256,3 +256,11 @@ P2 生命周期/内存风险继续开放。100 次 Story lifecycle 测试中对�
 ### task-151 只读 follow-up（审查 HEAD `4b5acdf`，2026-11-30）
 
 task-151 的只读 follow-up 基于 HEAD `4b5acdf370d73f4783ab0401e8ed280e05e7037e`（task-152 `1ab8657cc0328db6e2ccc05e2092052de235788f` 的后代），且发生在本次文档更正之前。`git diff 1ab8657..4b5acdf` 仅包含文档变更；follow-up 未发现 source、test 或 asset 变更，并确认上述 P0/P1/P2 分类及项目自运行时证据边界。它指出过时的状态文字和非跟踪 crew artifact 引用属于文档卫生问题。该 follow-up 是文档复核，不是新的官方 runtime 证据；未在本地运行官方 Runtime/SDK/Harness，原始资产未改变。本记录所述审查 HEAD、task-151 审计基线 `1ab8657` 与当前更正提交应分别看待；本次更正不扩大审计范围。
+
+### 工程回归门槛复核（2026-11-30，审查基线 HEAD `7bd582a`）
+
+复核时 checkout 为 `compat/native-runtime-audit`，HEAD `7bd582aab68ca34b4e66afc765250197cc4639b5` 与 `origin/compat/native-runtime-audit` 一致，工作树干净。PR #1 在该 HEAD 的 GitHub 检查中，synthetic fixtures（23 项）与 Linux x86_64 native-codec fixtures、Mesa rendered-pixel 两个 workflow run 均通过（runs `46362772682`、`46362780437`、`46362772669`、`46362780439`）；CodeRabbit 状态为 skipped。该 CI 只证明项目自运行时/codec/像素回归，不是官方运行时差分。该 checkout 当时含原始游戏资源，因此复核未直接运行 asset-free suite；使用 GitHub CI 结果，不绕过资源隔离 guard。
+
+本地 Linux ARM64 `godot_port/tools/verify_linux_runtime.sh` 通过，核对了 `libyzk_codec.so` manifest、ELF 架构与导出入口以及 CP932 表（22,560 字节）；`git diff --check` 通过。只读复核 `original-assets-readonly-manifest-2026-11-29.tsv` 时，11 个受保护原始文件的大小和 SHA-256 全部匹配；该次核对仅读取内容，没有检查 metadata，也没有运行游戏。当前复核未重跑真实资源套件或生命周期压力测试；真实资源行为仍以此前隔离、只读 runner 证据为准。此前用户报告的 100-session OOM 仍按无日志、无退出码的未验证失败记录，本轮没有重跑压力测试。
+
+Luna 对当前 HEAD 的独立只读最终复核没有从已检查证据中确认新的开放 P0，但 A01、A04、A06、A14、A15、A19 仍是未关闭的核心 P1 风险候选/未知项，并非六个均已证明的官方契约缺陷。A02/A18 的 MEMORY_STATIC 增长、正常 app-close 与未覆盖的生命周期路径仍属已记录的 P2 缺口；审查未运行 Godot、官方 runtime/SDK 或压力测试。故该工程回归门槛仍为 **BLOCK**：CI 通过与资产哈希匹配不关闭这些候选，也不满足“核心 P0/P1 清零”的完成条件。不得据此标记本 goal 完成；继续保持原行为，等待可审查的新证据或经授权、仅在 CI 执行的 Oracle 差分。
