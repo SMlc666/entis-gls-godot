@@ -4263,6 +4263,10 @@ func _shutdown_runtime_session() -> void:
 		host.skip_input_pending = false
 	if not mei_movie_open_path.is_empty() or mei_movie_codec != null:
 		_close_native_mei_movie()
+	if video_player != null and is_instance_valid(video_player):
+		video_player.stop()
+		video_player.visible = false
+		video_player.stream = null
 	if host != null:
 		host.cursor_position_provider = Callable()
 		_disconnect_host_callback("dialogue_updated", "_on_dialogue_updated")

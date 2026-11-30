@@ -28,6 +28,7 @@ case "$mode" in
       native_alpha_mask_contract
       native_sprite_error_contract
       native_sprite_methods
+      native_video_fallback_shutdown
       portable_format_fixture
       resource_lifecycle
       resource_read_limits
