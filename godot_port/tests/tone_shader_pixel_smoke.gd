@@ -18,6 +18,7 @@ var shade_source: ImageTexture
 var tone_filter: RefCounted
 var tone_lut_material: ShaderMaterial
 var tone_source_instance: Node
+var shutdown_started := false
 
 func _initialize() -> void:
 	_run.call_deferred()
@@ -137,9 +138,8 @@ func _run() -> void:
 	if not await _test_host_shading():
 		return
 
-	_cleanup()
 	print("PASS tone shader pixel output")
-	quit(0)
+	await _finish(0)
 
 
 func _test_host_tone_filter() -> bool:
@@ -190,6 +190,11 @@ func _test_host_tone_filter() -> bool:
 
 
 func _test_host_shading() -> bool:
+	# This fixture renders over the transparent SubViewport. Remove the opaque LUT
+	# polygon from the previous case so default source-over blending is isolated.
+	if is_instance_valid(polygon):
+		polygon.visible = false
+
 	var codec: Object = ClassDB.instantiate("YzkCodec")
 	if codec == null or not codec.has_method("build_shading_levels"):
 		_fail("native codec build_shading_levels is unavailable")
@@ -239,7 +244,9 @@ func _test_host_shading() -> bool:
 		_fail("pixel readback unavailable during production ShadingOff case")
 		_clear_shading_fixture(sprite)
 		return false
-	var off_expected := Color(16.0 / 255.0, 72.0 / 255.0, 160.0 / 255.0, 64.0 / 255.0)
+	# The default CanvasItem alpha blend over transparent stores premultiplied RGB.
+	# (4,18,40,64)/255 is the expected Mesa readback, pending CI confirmation.
+	var off_expected := Color(4.0 / 255.0, 18.0 / 255.0, 40.0 / 255.0, 64.0 / 255.0)
 	if not _assert_color(off, off_expected, "production ShadingOff with ancestor modulation"):
 		_clear_shading_fixture(sprite)
 		return false
@@ -255,7 +262,16 @@ func _test_host_shading() -> bool:
 		_fail("pixel readback unavailable during production ShadingLight case")
 		_clear_shading_fixture(sprite)
 		return false
-	var passed := _assert_color(light, Color((0.25 + 0.75 * 32.0 / 255.0) * 32.0 / 255.0 * 0.5, (0.25 + 0.75 * 96.0 / 255.0) * 96.0 / 255.0 * 0.75, (0.25 + 0.75 * 160.0 / 255.0) * 160.0 / 255.0, pow(128.0 / 255.0, 2.0) * 0.5), "production ShadingLight")
+	var light_alpha := pow(128.0 / 255.0, 2.0) * 0.5
+	var light_expected := Color(
+		(0.25 + 0.75 * 32.0 / 255.0) * 32.0 / 255.0 * 0.5 * light_alpha,
+		(0.25 + 0.75 * 96.0 / 255.0) * 96.0 / 255.0 * 0.75 * light_alpha,
+		(0.25 + 0.75 * 160.0 / 255.0) * 160.0 / 255.0 * light_alpha,
+		light_alpha
+	)
+	var passed := _assert_color(light, light_expected, "production ShadingLight")
+	if passed:
+		passed = _assert_channel(light.a, light_alpha, "production ShadingLight alpha")
 	_clear_shading_fixture(sprite)
 	return passed
 
@@ -283,9 +299,13 @@ func _clear_shading_fixture(sprite: RefCounted = null) -> void:
 		effect_texture_rect.material = null
 		if effect_texture_rect.has_meta("native_effect_material"):
 			effect_texture_rect.remove_meta("native_effect_material")
-	if fixture_player != null and is_instance_valid(fixture_player.host_window_canvas):
-		fixture_player.host_window_canvas.queue_free()
+	if is_instance_valid(fixture_player):
+		if is_instance_valid(fixture_player.host_window_canvas):
+			fixture_player.host_window_canvas.queue_free()
 		fixture_player.host_sprite_controls.clear()
+		# AdvPlayer is a detached test-owned Node; dropping this reference alone
+		# would leave it in ObjectDB until process exit.
+		fixture_player.queue_free()
 	fixture_player = null
 	effect_texture_rect = null
 	shade_source = null
@@ -330,8 +350,8 @@ func _cleanup() -> void:
 		if is_instance_valid(polygon) and polygon.material == tone_lut_material:
 			polygon.material = null
 		tone_lut_material = null
-	if tone_source_instance != null and is_instance_valid(tone_source_instance):
-		tone_source_instance.free()
+	if is_instance_valid(tone_source_instance):
+		tone_source_instance.queue_free()
 	tone_source_instance = null
 	polygon = null
 	parent_item = null
@@ -345,7 +365,19 @@ func _cleanup() -> void:
 	viewport = null
 
 
+func _finish(exit_code: int) -> void:
+	if shutdown_started:
+		return
+	shutdown_started = true
+	_cleanup()
+	# Let queue_free() run and allow the viewport/canvas renderer resources to
+	# retire before either successful or failed process exit.
+	await process_frame
+	await process_frame
+	await process_frame
+	quit(exit_code)
+
+
 func _fail(message: String) -> void:
 	printerr("FAIL tone shader pixel smoke: ", message)
-	_cleanup()
-	quit(1)
+	_finish.call_deferred(1)
