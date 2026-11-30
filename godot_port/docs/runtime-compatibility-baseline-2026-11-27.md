@@ -183,7 +183,7 @@ runner 要求 `YOSUGA_GAME_DIR` 为空，拒绝 checkout 中任意 `.noa/.csx/.m
 
 ### 官方源码审计补充与最终状态
 
-Luna 独立只读门槛复核未在当前记录中发现**已确认**的开放 P0；这不是全行为正确或官方 parity 的证明。复核认为以下核心 P1 风险/候选仍未凭证据关闭或获用户排除：A01（窗口 flush / 输入时序）、A04（官方存档语义）、A06（跨路径 renderer ownership/parity）、A14（原生 HostFile 流）、A15（同步调用共享状态）、A19（完整 Host API 差异清单）。因此本轮测试通过不满足“核心 P1 清零”，不得标记工程回归门槛完成。
+Luna 独立只读门槛复核未在当前记录中发现**已确认**的开放 P0；这不是全行为正确或官方 parity 的证明。复核认为以下核心 P1 风险/候选仍未凭证据关闭或获用户排除：A01（窗口 flush / 输入时序）、A04（官方存档语义）、A06（跨路径 renderer ownership/parity）、A14（原生 HostFile 流）、A15（同步调用共享状态）、A19（完整 Host API 差异清单）。因此本轮测试通过不满足“核心 P1 清零”，不得标记工程回归门槛完成。该较早审查不替代最新 HEAD 的独立 Luna 审计；最终 gate 仍为 BLOCK，直到该审计及其他关闭条件完成。
 
 本轮独立审计补充：Luna 对 A19 做了 HEAD `b9ed525` 的只读复核，原始 `system/yosuga.csx` SHA-256 为 `157be9eb39cdc2d3cb654096340ca686f4ef48ac7fd7a6255673ba5f0c79afb6`。随后主会话在与该哈希一致的只读 staged game/project copy 上连续两次运行 `tools/audit_native_api.gd`，输出完全一致：1,414,381 条指令、780 个函数、471 个 name×encoded-mode 组合、441 个不同调用名、191,851 个 opcode-8 callsite；模式集合为 `{0,2,5}`，分别为 1/226/244 个组合和 2/2,248/189,601 个静态调用点。mode-0 的两个 `@CATCH` 是 throw marker，不是 Host dispatch；静态表没有 mode-1/3/4。可从仓库根复现：`godot --headless --path godot_port --script res://tools/audit_native_api.gd -- "$GAME_DIR"`。最初的 scratch report 把行数写成 328，并将 3 个 `swap` 点标为 mode-2；当前主会话重跑校正为 471 行且 `swap` 为 mode-5，该旧 scratch 表不作为权威结果。完整计数仍只是语法层 name×mode 汇总，不给出各指令的 receiver、mode-2 实际对象分支、mode-5 indexed function vs Host fallback、动态可达性或官方语义。`UpdateWindow`、`Refresh`、`UpdateRect` 仍是已定位的项目处理路径，但无运行时可达性或官方效果证据；因此 A19 仍是 P1 候选，不改行为、不宣称已关闭。
 
@@ -192,3 +192,18 @@ Luna 独立只读门槛复核未在当前记录中发现**已确认**的开放 P
 补充只读检查的 EntisGLS 4.07.03 `ECSWindow` wrapper 仅把 `FlushCommandQueue`、`UpdateWindow`、`ProcessUserInput` 委派给接口/显示消息处理，不定义具体后端队列效果、成功绘制或物理输入时序（外部参考 `/root/reference-sources/entisgls-runtime-probe-2026-11-30/EntisGLS4.07.03/EntisGLS3/GLS3/Source/glscsobj_window.cpp:2467–2502,2853–2975`）。A14 的 `ECSFile::Seek/WriteText` 另有可见的 seek、Shift-JIS/CRLF 与字节计数实现，但它不是 Native `File` contract，不能将这些语义直接移植为 parity（外部参考 `/root/reference-sources/entisgls-runtime-probe-2026-11-30/EntisGLS4.07.03/EntisGLS3/GLS3/Source/glsctpfile.cpp:437–444,557–623`；Native `File` backend 仍未定位）。A15 源审计显示所检查版本的 `ECSContext::CallFunction` 使用共享 context IP/参数状态，而项目 `call_address_sync` 对选定控制状态做快照/恢复；这是待比对的语义差别候选，不证明生产调用者可见故障，也不是官方 runtime differential。不得基于此推测性修改 A01/A14/A15。
 
 P2 仍按现有差距表保留：A02/A18 的 100 次 lifecycle 测试对象计数稳定，但 `MEMORY_STATIC` 增长约 1,037,228 字节且正常 app-close/RSS/native/GPU 归因未完成；A13 是未证实冲突的跨路由互操作风险；其余 A07–A12、A16–A17、A20 的限定 gap 见各行。P2 记录透明不等于已全部消除。最终独立审查结论为 **BLOCK**：若无新的可信官方行为证据，需由用户明确确认哪些候选不属于本目标的核心关闭范围；否则保持目标未完成，不以自研 smoke 通过冒充原版兼容。
+
+## 最终像素 CI 与真实资源 smoke 补充（commit `da529500e395f06207de940a654b4080837ab038`）
+
+以下是该提交上的 CI / 隔离 runner 证据；它们仅证明项目自研 VM/Host 当前测试结果，**不构成官方 EntisGLS/GLS3 parity**，不关闭 A01/A04/A06/A14/A15/A19 或 P2 限制，也不改变上述 **BLOCK** 结论。没有使用官方 Runtime、SDK 或 Harness；原始游戏资源保持只读。
+
+- Standalone rendered-pixel CI run `46329125152`, job `141554635119`, 成功。Godot 4.7 在 Xvfb/Mesa llvmpipe 下启动三个独立进程，每个均记录 `PASS tone shader pixel output` 与对应 `PASS pixel process 1/2/3`。ShadingOff 实测/期望均为 `(0.0157,0.0706,0.1569,0.251)`，alpha 另测为 `0.2509804` / `0.25098039`。ShadingLight 实测 `(0.0039,0.0196,0.0549,0.1255)`，期望 `(0.0027,0.0189,0.057,0.126)`，在 fixture tolerance 内；这只确认当前项目自运行时测试输出，不代表 Light parity 或修复。成功像素日志中未发现 CanvasItem/ObjectDB/resource shutdown-leak 行；该有限日志观察不等于全局 leak-free。早先 opaque-polygon 残留导致的 CI 像素失败仍作为历史失败保留：其测试夹具现通过隔离前一 opaque polygon 修正，不能当作生产 shader 缺陷或官方差异。
+- Asset-free runtime push run `46329120747` 成功：synthetic job `141554621291` 的 `run_asset_free_ci_smoke.sh --extension-free` 为 23 tests PASS；native codec fixture job `141554621643` 也通过。另有 PR 事件 run `46329125048` 的 synthetic `141554635024` 与 native codec `141554634882` 均成功，PR rendered-pixel run 为上述 `46329125152`。CI jobs 使用 Godot 4.7；这些 synthetic/native-codec fixtures 不消费原始游戏资源，也不构成真实资源或官方 runtime 证据。
+- 最新 real-resource runner 从仓库根可复现：
+
+  ```sh
+  GODOT_BIN=/usr/local/bin/godot Y2K_KEEP_TEST_ARTIFACTS=1 godot_port/tests/run_native_real_resource_smokes.sh './缘之空（全cg步兵版）'
+  ```
+
+  本次 Godot 4.7 运行使用 `nobody` unprivileged child，在隔离目录中对 staged game/project 只读执行，7/7 native title、story compositor、story selection、story config、AdvScreen sprite、MEI fullstream、Bustup tests 全部 PASS；MEI full stream 完整解码。产物保留于 `/home/yzk-native-real-resource.XYXBJP`。runner 验证 11 个受保护原始文件未变，asset manifest SHA-256 为 `0ad8d77765cf7c40e5a861b9a5dc4d2dab16e9e22e344a6e038cd59e46b9ffce`，asset metadata 前后未变。早前的 2026-11-30 六项通过结果是旧 runner allowlist 的历史记录（当时未包含 Bustup）；上述七项才是当前 allowlist 与本次结果。
+- 同提交的 synthetic asset-free push lane 包含 23 项测试，通过结果仅表示该回归集合在 CI 自运行时下通过。真实资源 smoke 和像素 CI 均非官方运行时差分；保留原有 P1 风险 A01/A04/A06/A14/A15/A19 及 P2 限制，最新 HEAD 独立 Luna audit 仍未完成，最终 gate 不得标记完成。
