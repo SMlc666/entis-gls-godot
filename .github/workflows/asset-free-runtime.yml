@@ -21,6 +21,9 @@ jobs:
         with:
           fetch-depth: 2
 
+      - name: Run Oracle metadata preflight synthetic guard tests
+        run: ./godot_port/tests/oracle_metadata_preflight_smoke.sh
+
       - name: Install pinned official Godot 4.7
         run: ./godot_port/tools/install_ci_godot.sh
 
