@@ -206,4 +206,12 @@ P2 仍按现有差距表保留：A02/A18 的 100 次 lifecycle 测试对象计�
   ```
 
   本次 Godot 4.7 运行使用 `nobody` unprivileged child，在隔离目录中对 staged game/project 只读执行，7/7 native title、story compositor、story selection、story config、AdvScreen sprite、MEI fullstream、Bustup tests 全部 PASS；MEI full stream 完整解码。产物保留于 `/home/yzk-native-real-resource.XYXBJP`。runner 验证 11 个受保护原始文件未变，asset manifest SHA-256 为 `0ad8d77765cf7c40e5a861b9a5dc4d2dab16e9e22e344a6e038cd59e46b9ffce`，asset metadata 前后未变。早前的 2026-11-30 六项通过结果是旧 runner allowlist 的历史记录（当时未包含 Bustup）；上述七项才是当前 allowlist 与本次结果。
-- 同提交的 synthetic asset-free push lane 包含 23 项测试，通过结果仅表示该回归集合在 CI 自运行时下通过。真实资源 smoke 和像素 CI 均非官方运行时差分；保留原有 P1 风险 A01/A04/A06/A14/A15/A19 及 P2 限制，最新 HEAD 独立 Luna audit 仍未完成，最终 gate 不得标记完成。
+- 同提交的 synthetic asset-free push lane 包含 23 项测试，通过结果仅表示该回归集合在 CI 自运行时下通过。真实资源 smoke 和像素 CI 均非官方运行时差分；保留原有 P1 风险 A01/A04/A06/A14/A15/A19 及 P2 限制，最终 gate 不得标记完成。
+
+## 最新 HEAD 独立门槛审计（2026-11-30）
+
+独立 Luna 只读审计及复核现已完成，审查基线为 task-150 文档提交 `9293c94c96e5cf6679b9be977556a830d3759369`。审计未发现记录中有**已确认的开放 P0**；这只表示当前证据没有确认的 P0，不证明所有行为正确或达到官方兼容。结论仍为 **BLOCK**：核心 P1 关闭规则要求以证据关闭，或由用户明确排除；目前 A01、A04、A06、A14、A15、A19 六项仍未关闭，也没有用户排除记录。它们是未解决风险候选/未知项，不应一概称为已确认的官方契约缺陷：A01 的官方 flush 与物理输入时序未知；A04 的官方存档语义未差分；A06 的自然场景/转场 renderer ownership 与官方 parity 未证；A14 的 Native File 契约与目标序列运行时可达性未证；A15 的同步调用共享状态契约及调用者可见缺陷未证；A19 的完整 Host API dispatch crosswalk 与官方行为未闭合。
+
+P2 生命周期/内存风险继续开放。100 次 Story lifecycle 测试中对象/资源/节点计数稳定、被测 Host/VM 引用清理，但 `MEMORY_STATIC` 增长约 `1,037,228` 字节；它不是 RSS/native/GPU 归因，既不证明泄漏，也不支持 leak-free 结论。正常 app-close、部分强制退出音频告警、orphan StringName 及其他未覆盖的资源替换/释放路径仍按差距表追踪。像素 CI、asset-free 合成测试及 7/7 隔离真实资源 smoke 均是项目自运行时证据，不是官方 differential，不能关闭上述 P1 或 P2 风险。
+
+本次审计没有在本地运行官方 EntisGLS Runtime、SDK 或 Harness；官方 Oracle 获取、执行及差分工作仍须通过 CI 完成。保持原始游戏资产只读，并在获得权威证据或用户明确排除前保留 **BLOCK** 状态。
