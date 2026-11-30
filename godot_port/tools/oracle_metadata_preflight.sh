@@ -36,14 +36,9 @@ for name in "${REQUIRED_VARS[@]}"; do
         invalid+=("$name")
       fi
       ;;
-    ORACLE_RUNNER_POLICY)
-      case "$value" in
-        ephemeral-isolated-self-hosted-windows) ;;
-        *) invalid+=("$name") ;;
-      esac
-      ;;
     *)
-      # Keep references/revisions to a conservative, single-line token alphabet.
+      # References, revisions, and policy declarations are shape-checked only;
+      # this checker does not select, approve, or provision a runner.
       if [[ ! "$value" =~ ^[A-Za-z0-9][A-Za-z0-9._:/@+-]{0,199}$ ]]; then
         invalid+=("$name")
       fi

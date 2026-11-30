@@ -3,6 +3,7 @@ name: Asset-free runtime regression
 on:
   push:
   pull_request:
+    types: [opened, synchronize, reopened, labeled]
   workflow_dispatch:
 
 permissions:
@@ -11,6 +12,10 @@ permissions:
 jobs:
   synthetic-fixtures:
     name: Synthetic fixtures (Godot 4.7, no game resources)
+    if: >-
+      github.event_name != 'pull_request' ||
+      github.event.action != 'labeled' ||
+      github.event.label.name != 'oracle-preflight'
     runs-on: ubuntu-24.04
     timeout-minutes: 35
     env:
@@ -41,6 +46,10 @@ jobs:
 
   native-codec-fixtures:
     name: Native codec fixtures (Linux x86_64, no game resources)
+    if: >-
+      github.event_name != 'pull_request' ||
+      github.event.action != 'labeled' ||
+      github.event.label.name != 'oracle-preflight'
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     env:
@@ -80,3 +89,34 @@ jobs:
 
       - name: Render production tone and shading pixels on Mesa llvmpipe
         run: ./godot_port/tests/run_tone_pixel_ci.sh
+
+  oracle-metadata-preflight:
+    name: Oracle metadata preflight (metadata only)
+    if: >-
+      github.event_name == 'pull_request' &&
+      github.event.action == 'labeled' &&
+      github.event.label.name == 'oracle-preflight' &&
+      github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    steps:
+      - name: Check out source without persisted credentials
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          fetch-depth: 1
+
+      - name: Check metadata shape (no Oracle access)
+        env:
+          ORACLE_AUTHORIZATION_REF: ${{ vars.ORACLE_AUTHORIZATION_REF }}
+          ORACLE_ARTIFACT_REF: ${{ vars.ORACLE_ARTIFACT_REF }}
+          ORACLE_ARTIFACT_VERSION: ${{ vars.ORACLE_ARTIFACT_VERSION }}
+          ORACLE_ARTIFACT_SHA256: ${{ vars.ORACLE_ARTIFACT_SHA256 }}
+          ORACLE_ARTIFACT_PROVENANCE_REF: ${{ vars.ORACLE_ARTIFACT_PROVENANCE_REF }}
+          ORACLE_RUNNER_POLICY: ${{ vars.ORACLE_RUNNER_POLICY }}
+          ORACLE_HARNESS_REVISION: ${{ vars.ORACLE_HARNESS_REVISION }}
+          ORACLE_SCENARIO_MANIFEST_SHA256: ${{ vars.ORACLE_SCENARIO_MANIFEST_SHA256 }}
+          ORACLE_OUTPUT_POLICY_REF: ${{ vars.ORACLE_OUTPUT_POLICY_REF }}
+        run: ./godot_port/tools/oracle_metadata_preflight.sh

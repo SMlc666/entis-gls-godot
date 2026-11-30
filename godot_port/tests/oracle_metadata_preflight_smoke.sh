@@ -43,7 +43,7 @@ export ORACLE_ARTIFACT_REF='artifact://synthetic/fake-object@immutable-001'
 export ORACLE_ARTIFACT_VERSION='fake-version-1'
 export ORACLE_ARTIFACT_SHA256='0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef'
 export ORACLE_ARTIFACT_PROVENANCE_REF='provenance-synthetic-marker'
-export ORACLE_RUNNER_POLICY='ephemeral-isolated-self-hosted-windows'
+export ORACLE_RUNNER_POLICY='runner-policy-initial-test'
 export ORACLE_HARNESS_REVISION='harness-revision-fake-001'
 export ORACLE_SCENARIO_MANIFEST_SHA256='abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789'
 export ORACLE_OUTPUT_POLICY_REF='output-policy-synthetic-marker'
@@ -65,24 +65,27 @@ result="$(run_checker)"
 assert_contains "$result" 'Invalid variable names: ORACLE_SCENARIO_MANIFEST_SHA256'
 assert_not_contains "$result" 'bad-manifest-secret-marker'
 
-# Runner policy is a closed set; invalid values are reported by name only.
+# Runner policy is a descriptive reference: token shape passes without
+# approving, selecting, or provisioning the named runner policy.
 ORACLE_SCENARIO_MANIFEST_SHA256='abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789'
 export ORACLE_SCENARIO_MANIFEST_SHA256
 ORACLE_RUNNER_POLICY='github-hosted-windows-2025'
 export ORACLE_RUNNER_POLICY
 result="$(run_checker)"
-[[ "${result%%$'\n'*}" == 1 ]]
-assert_contains "$result" 'Invalid variable names: ORACLE_RUNNER_POLICY'
+[[ "${result%%$'\n'*}" == 0 ]]
+assert_contains "$result" 'METADATA_PRESENT_ONLY'
 assert_not_contains "$result" 'github-hosted-windows-2025'
-ORACLE_RUNNER_POLICY='windows-latest-secret-marker'
+
+# Malformed policy syntax is reported by name only, never by its value.
+ORACLE_RUNNER_POLICY='invalid runner policy secret marker'
 export ORACLE_RUNNER_POLICY
 result="$(run_checker)"
 [[ "${result%%$'\n'*}" == 1 ]]
 assert_contains "$result" 'Invalid variable names: ORACLE_RUNNER_POLICY'
-assert_not_contains "$result" 'windows-latest-secret-marker'
+assert_not_contains "$result" 'invalid runner policy secret marker'
 
 # Valid fake metadata means only that metadata has the expected shape.
-ORACLE_RUNNER_POLICY='ephemeral-isolated-self-hosted-windows'
+ORACLE_RUNNER_POLICY='runner-policy-reference-001'
 export ORACLE_RUNNER_POLICY
 result="$(run_checker)"
 [[ "${result%%$'\n'*}" == 0 ]]
@@ -96,7 +99,7 @@ for marker in \
   fake-version-1 \
   0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef \
   provenance-synthetic-marker \
-  ephemeral-isolated-self-hosted-windows \
+  runner-policy-reference-001 \
   harness-revision-fake-001 \
   abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789 \
   output-policy-synthetic-marker; do
