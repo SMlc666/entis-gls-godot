@@ -11,12 +11,9 @@ import re
 import shlex
 import sys
 
-WORKFLOW = (
-    Path(__file__).resolve().parents[2]
-    / ".github"
-    / "workflows"
-    / "official-artifact-hash-bootstrap.yml"
-)
+WORKFLOW_DIR = Path(__file__).resolve().parents[2] / ".github" / "workflows"
+WORKFLOW = WORKFLOW_DIR / "official-artifact-hash-bootstrap.yml"
+CALLER_WORKFLOW = WORKFLOW_DIR / "asset-free-runtime.yml"
 
 
 class GuardError(Exception):
@@ -55,7 +52,7 @@ def extract_script(source: str) -> str:
 
 
 def check_source(source: str) -> None:
-    # Require the entire top-level event block to be manual and confirmation-gated.
+    # Require exact manual and reusable input schemas and defaults.
     event_start = source.find("\non:\n")
     permissions_start = source.find("\npermissions:", event_start + 1)
     if event_start < 0 or permissions_start < 0:
@@ -64,18 +61,31 @@ def check_source(source: str) -> None:
     require(
         r'\Aon:\n  workflow_dispatch:\n    inputs:\n      confirm_download:\n'
         r'        description: "[^"\n]+"\n        type: boolean\n'
-        r"        required: true\n        default: false\Z",
+        r"        required: true\n        default: false\n  workflow_call:\n    inputs:\n"
+        r"      confirm_download:\n        description: \"[^\"]+\"\n"
+        r"        type: boolean\n        required: true\Z",
         event_block,
-        "workflow_dispatch-only confirmation defaulting to false",
+        "manual and reusable confirmation inputs with false manual default",
     )
 
     if source.count("permissions: {}") != 2:
         fail("expected empty top-level and job token permissions only")
     require(r"(?m)^permissions: \{\}$", source, "empty top-level permissions")
     require(
-        r"(?m)^    if: github\.ref == 'refs/heads/main' && inputs\.confirm_download == true$",
+        r"(?ms)^    if: >-\n"
+        r"      inputs\.confirm_download == true &&\n"
+        r"      \(\n"
+        r"        \(\n"
+        r"          github\.ref == 'refs/heads/main' &&\n"
+        r"          github\.workflow_ref == 'SMlc666/entis-gls-godot/\.github/workflows/official-artifact-hash-bootstrap\.yml@refs/heads/main'\n"
+        r"        \) \|\|\n"
+        r"        \(\n"
+        r"          github\.ref == 'refs/heads/compat/native-runtime-audit' &&\n"
+        r"          github\.workflow_ref == 'SMlc666/entis-gls-godot/\.github/workflows/asset-free-runtime\.yml@refs/heads/compat/native-runtime-audit'\n"
+        r"        \)\n"
+        r"      \)$",
         source,
-        "main-ref and explicit-confirmation condition",
+        "confirmed direct dispatch from main or exact reusable caller identity on the PR branch",
     )
     require(r"(?m)^    permissions: \{\}$", source, "empty job permissions")
     require(r"(?m)^    timeout-minutes: 20$", source, "bounded job timeout")
@@ -120,12 +130,29 @@ def check_source(source: str) -> None:
         "        type: boolean",
         "        required: true",
         "        default: false",
+        "  workflow_call:",
+        "    inputs:",
+        "      confirm_download:",
+        '        description: "Explicit caller confirmation for the hash-only download"',
+        "        type: boolean",
+        "        required: true",
         "",
         "permissions: {}",
         "",
         "jobs:",
         "  hash-only:",
-        "    if: github.ref == 'refs/heads/main' && inputs.confirm_download == true",
+        "    if: >-",
+        "      inputs.confirm_download == true &&",
+        "      (",
+        "        (",
+        "          github.ref == 'refs/heads/main' &&",
+        "          github.workflow_ref == 'SMlc666/entis-gls-godot/.github/workflows/official-artifact-hash-bootstrap.yml@refs/heads/main'",
+        "        ) ||",
+        "        (",
+        "          github.ref == 'refs/heads/compat/native-runtime-audit' &&",
+        "          github.workflow_ref == 'SMlc666/entis-gls-godot/.github/workflows/asset-free-runtime.yml@refs/heads/compat/native-runtime-audit'",
+        "        )",
+        "      )",
         "    runs-on: ubuntu-24.04",
         "    permissions: {}",
         "    timeout-minutes: 20",
@@ -254,6 +281,49 @@ def check_source(source: str) -> None:
         fail("active shell statements differ from the reviewed hash-only command allowlist")
 
 
+def check_caller_source(source: str) -> None:
+    require(
+        r"(?ms)^  workflow_dispatch:\n    inputs:\n      hash_only_bootstrap:\n"
+        r'        description: "[^"\n]+"\n        type: boolean\n'
+        r"        required: true\n        default: false$",
+        source,
+        "caller hash-only input defaulting to false",
+    )
+    require(
+        r"(?ms)^  official-artifact-hash-bootstrap:\n"
+        r"    name: Official artifact hash-only bootstrap\n"
+        r"    if: >-\n"
+        r"      github\.event_name == 'workflow_dispatch' &&\n"
+        r"      github\.ref == 'refs/heads/compat/native-runtime-audit' &&\n"
+        r"      inputs\.hash_only_bootstrap == true &&\n"
+        r"      github\.repository == 'SMlc666/entis-gls-godot'\n"
+        r"    uses: .*\n"
+        r"    with:\n      confirm_download: \$\{\{ inputs\.hash_only_bootstrap \}\}\n"
+        r"    permissions: \{\}$",
+        source,
+        "same-repository local reusable call with event/ref/input/repository gates and no permissions",
+    )
+    if "uses: ./.github/workflows/official-artifact-hash-bootstrap.yml" not in source:
+        fail("reusable workflow must resolve locally from the caller commit")
+    for job in ("synthetic-fixtures", "native-codec-fixtures"):
+        match = require(
+            rf"(?ms)^  {job}:\n.*?^    if: >-\n(?P<condition>.*?)(?=^    runs-on:)",
+            source,
+            f"{job} conditional exclusion",
+        )
+        condition = match.group("condition")
+        if "inputs.hash_only_bootstrap != true" not in condition:
+            fail(f"{job} does not skip true hash-only dispatches")
+    require(
+        r"(?ms)^  oracle-metadata-preflight:\n.*?^    if: >-\n"
+        r"      github\.event_name == 'pull_request' &&\n"
+        r"      github\.event\.action == 'labeled' &&\n"
+        r"      github\.event\.label\.name == 'oracle-preflight'",
+        source,
+        "metadata preflight remains label-only",
+    )
+
+
 def expect_rejected(label: str, source: str) -> None:
     try:
         check_source(source)
@@ -266,6 +336,8 @@ def main() -> None:
     source = WORKFLOW.read_text(encoding="utf-8")
     try:
         check_source(source)
+        caller_source = CALLER_WORKFLOW.read_text(encoding="utf-8")
+        check_caller_source(caller_source)
         mutations = [
             ("follow redirects", source.replace("--max-redirs 0", "--max-redirs 3", 1)),
             (
@@ -330,15 +402,81 @@ def main() -> None:
                 source.replace("          set -euo pipefail\n", "          set -euo pipefail\n          cat yosuga.csx\n", 1),
             ),
             ("add a push trigger", source.replace("  workflow_dispatch:\n", "  push:\n  workflow_dispatch:\n", 1)),
+            (
+                "broaden reusable callee ref",
+                source.replace("refs/heads/compat/native-runtime-audit", "refs/heads/*", 1),
+            ),
+            (
+                "remove callee confirmation gate",
+                source.replace("      inputs.confirm_download == true", "      true", 1),
+            ),
+            (
+                "allow direct standalone dispatch on PR ref",
+                source.replace(
+                    "github.workflow_ref == 'SMlc666/entis-gls-godot/.github/workflows/asset-free-runtime.yml@refs/heads/compat/native-runtime-audit'",
+                    "github.workflow_ref == 'SMlc666/entis-gls-godot/.github/workflows/official-artifact-hash-bootstrap.yml@refs/heads/compat/native-runtime-audit'",
+                    1,
+                ),
+            ),
+            (
+                "drop reusable caller workflow identity gate",
+                source.replace(
+                    "github.workflow_ref == 'SMlc666/entis-gls-godot/.github/workflows/asset-free-runtime.yml@refs/heads/compat/native-runtime-audit'",
+                    "true",
+                    1,
+                ),
+            ),
+            (
+                "make manual confirmation default true",
+                source.replace("        default: false", "        default: true", 1),
+            ),
         ]
         for label, mutant in mutations:
             if mutant == source:
                 fail(f"mutation fixture did not apply: {label}")
             expect_rejected(label, mutant)
+
+        caller_mutations = [
+            (
+                "remove caller branch gate",
+                caller_source.replace("      github.ref == 'refs/heads/compat/native-runtime-audit' &&\n", "", 1),
+            ),
+            (
+                "broaden caller confirmation gate",
+                caller_source.replace("      inputs.hash_only_bootstrap == true &&\n", "      true &&\n", 1),
+            ),
+            (
+                "use external reusable workflow",
+                caller_source.replace(
+                    "uses: ./.github/workflows/official-artifact-hash-bootstrap.yml",
+                    "uses: attacker/example/.github/workflows/hash.yml@main",
+                    1,
+                ),
+            ),
+            (
+                "escalate reusable job permissions",
+                caller_source.replace("    permissions: {}", "    permissions:\n      contents: write", 1),
+            ),
+            (
+                "run fixtures with hash-only dispatch",
+                caller_source.replace("inputs.hash_only_bootstrap != true", "inputs.hash_only_bootstrap == false", 1),
+            ),
+        ]
+        for label, mutant in caller_mutations:
+            if mutant == caller_source:
+                fail(f"mutation fixture did not apply: {label}")
+            try:
+                check_caller_source(mutant)
+            except GuardError:
+                continue
+            fail(f"guard accepted unsafe caller mutation: {label}")
     except GuardError as error:
         print(f"FAIL Oracle hash-bootstrap guard: {error}", file=sys.stderr)
         raise SystemExit(1) from error
-    print(f"PASS Oracle hash-bootstrap structure and {len(mutations)} mutation guards")
+    print(
+        f"PASS Oracle hash-bootstrap structure and "
+        f"{len(mutations) + len(caller_mutations)} mutation guards"
+    )
 
 
 if __name__ == "__main__":

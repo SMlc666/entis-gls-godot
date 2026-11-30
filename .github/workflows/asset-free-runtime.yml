@@ -5,6 +5,12 @@ on:
   pull_request:
     types: [opened, synchronize, reopened, labeled]
   workflow_dispatch:
+    inputs:
+      hash_only_bootstrap:
+        description: "Run only the confirmed hash-only artifact bootstrap"
+        type: boolean
+        required: true
+        default: false
 
 permissions:
   contents: read
@@ -13,9 +19,10 @@ jobs:
   synthetic-fixtures:
     name: Synthetic fixtures (Godot 4.7, no game resources)
     if: >-
-      github.event_name != 'pull_request' ||
+      (github.event_name != 'workflow_dispatch' || inputs.hash_only_bootstrap != true) &&
+      (github.event_name != 'pull_request' ||
       github.event.action != 'labeled' ||
-      github.event.label.name != 'oracle-preflight'
+      github.event.label.name != 'oracle-preflight')
     runs-on: ubuntu-24.04
     timeout-minutes: 35
     env:
@@ -47,9 +54,10 @@ jobs:
   native-codec-fixtures:
     name: Native codec fixtures (Linux x86_64, no game resources)
     if: >-
-      github.event_name != 'pull_request' ||
+      (github.event_name != 'workflow_dispatch' || inputs.hash_only_bootstrap != true) &&
+      (github.event_name != 'pull_request' ||
       github.event.action != 'labeled' ||
-      github.event.label.name != 'oracle-preflight'
+      github.event.label.name != 'oracle-preflight')
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     env:
@@ -89,6 +97,18 @@ jobs:
 
       - name: Render production tone and shading pixels on Mesa llvmpipe
         run: ./godot_port/tests/run_tone_pixel_ci.sh
+
+  official-artifact-hash-bootstrap:
+    name: Official artifact hash-only bootstrap
+    if: >-
+      github.event_name == 'workflow_dispatch' &&
+      github.ref == 'refs/heads/compat/native-runtime-audit' &&
+      inputs.hash_only_bootstrap == true &&
+      github.repository == 'SMlc666/entis-gls-godot'
+    uses: ./.github/workflows/official-artifact-hash-bootstrap.yml
+    with:
+      confirm_download: ${{ inputs.hash_only_bootstrap }}
+    permissions: {}
 
   oracle-metadata-preflight:
     name: Oracle metadata preflight (metadata only)
