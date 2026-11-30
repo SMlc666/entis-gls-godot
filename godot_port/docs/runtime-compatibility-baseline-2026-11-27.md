@@ -208,10 +208,35 @@ P2 仍按现有差距表保留：A02/A18 的 100 次 lifecycle 测试对象计�
   本次 Godot 4.7 运行使用 `nobody` unprivileged child，在隔离目录中对 staged game/project 只读执行，7/7 native title、story compositor、story selection、story config、AdvScreen sprite、MEI fullstream、Bustup tests 全部 PASS；MEI full stream 完整解码。产物保留于 `/home/yzk-native-real-resource.XYXBJP`。runner 验证 11 个受保护原始文件未变，asset manifest SHA-256 为 `0ad8d77765cf7c40e5a861b9a5dc4d2dab16e9e22e344a6e038cd59e46b9ffce`，asset metadata 前后未变。早前的 2026-11-30 六项通过结果是旧 runner allowlist 的历史记录（当时未包含 Bustup）；上述七项才是当前 allowlist 与本次结果。
 - 同提交的 synthetic asset-free push lane 包含 23 项测试，通过结果仅表示该回归集合在 CI 自运行时下通过。真实资源 smoke 和像素 CI 均非官方运行时差分；保留原有 P1 风险 A01/A04/A06/A14/A15/A19 及 P2 限制，最终 gate 不得标记完成。
 
-## 最新 HEAD 独立门槛审计（2026-11-30）
+## task-150 / HEAD `9293c94` 独立门槛审计（2026-11-30）
 
 独立 Luna 只读审计及复核现已完成，审查基线为 task-150 文档提交 `9293c94c96e5cf6679b9be977556a830d3759369`。审计未发现记录中有**已确认的开放 P0**；这只表示当前证据没有确认的 P0，不证明所有行为正确或达到官方兼容。结论仍为 **BLOCK**：核心 P1 关闭规则要求以证据关闭，或由用户明确排除；目前 A01、A04、A06、A14、A15、A19 六项仍未关闭，也没有用户排除记录。它们是未解决风险候选/未知项，不应一概称为已确认的官方契约缺陷：A01 的官方 flush 与物理输入时序未知；A04 的官方存档语义未差分；A06 的自然场景/转场 renderer ownership 与官方 parity 未证；A14 的 Native File 契约与目标序列运行时可达性未证；A15 的同步调用共享状态契约及调用者可见缺陷未证；A19 的完整 Host API dispatch crosswalk 与官方行为未闭合。
 
 P2 生命周期/内存风险继续开放。100 次 Story lifecycle 测试中对象/资源/节点计数稳定、被测 Host/VM 引用清理，但 `MEMORY_STATIC` 增长约 `1,037,228` 字节；它不是 RSS/native/GPU 归因，既不证明泄漏，也不支持 leak-free 结论。正常 app-close、部分强制退出音频告警、orphan StringName 及其他未覆盖的资源替换/释放路径仍按差距表追踪。像素 CI、asset-free 合成测试及 7/7 隔离真实资源 smoke 均是项目自运行时证据，不是官方 differential，不能关闭上述 P1 或 P2 风险。
 
 本次审计没有在本地运行官方 EntisGLS Runtime、SDK 或 Harness；官方 Oracle 获取、执行及差分工作仍须通过 CI 完成。保持原始游戏资产只读，并在获得权威证据或用户明确排除前保留 **BLOCK** 状态。
+
+## task-151 独立门槛审计（审计基线 HEAD `1ab8657cc0328db6e2ccc05e2092052de235788f`）
+
+本节记录 task-151 的独立只读 Luna 审计。审计基线是 task-152 文档更新后的 HEAD `1ab8657cc0328db6e2ccc05e2092052de235788f`；本节是在该基线上补记，不能理解为已在本节后续提交或更新 HEAD 上重新审计。task-152 只修正文档状态，因此未改变被审查的运行时代码。task-151 使用的审计输出与独立 reviewer 记录分别见 `.pi/messenger/crew/artifacts/a965df77_crew-worker_0_output.md` 和 `.pi/messenger/crew/artifacts/a26ab69f_crew-reviewer_0_output.md`。结论是 **BLOCK**，不是审计通过或兼容性认证。
+
+### 门槛与 P0/P1 分类
+
+在当前目标下，核心 P1 必须由证据关闭，或由用户明确排除；未排除的风险候选/未知项虽不等同于已证明的官方契约缺陷，仍使保守门槛保持 **BLOCK**，不得据此推断 PASS。审计所见没有**已确认的开放 P0**；此结论仅限已审证据，不证明整体正确性或官方 parity。
+
+- **A01 — 候选，未关闭：** 项目队列的 no-op/返回行为与合成集成测试只确立项目自定义策略。官方 `FlushCommandQueue` 的效果、FIFO/事件生命周期及物理输入时序仍未知。
+- **A04 — 候选，未关闭：** 已测试项目 Story UI 存档及冷进程恢复；官方存档格式/契约，以及完整 sprite/audio 状态 parity 未知。
+- **A06 — 候选，未关闭：** 已测试选定场景下的项目 renderer ownership；自然场景及跨模式转场和官方视觉 parity 尚未建立。
+- **A14 — 候选实现缺口，非已证官方缺陷：** 原始 CSX 的静态路径为 `MessageFrame::output`（`0x2DD83`）→ `OutputLogText`（调用点 `0x2E29F`，函数 `0xAC83`）→ `File.Open(4，失败回退 5)` → `Seek(0,2)` → `WriteText` → `Close`。有界项目 trace 未观察到该序列，静态调用点也不证明目标运行时可达。当前项目 `HostFile.open` 接受模式 0/1/2/5 并记录逻辑状态（`godot_port/scripts/csx_host.gd:2749-2780`）；VM dispatch 没有 `Seek`/`WriteText` 路由（`godot_port/scripts/csx_vm.gd:2438-2469`）。Native `File` 的后端与语义、目标动态可达性仍未证明。可见的 SDK `ECSFile::Seek/WriteText` 实现不是 Native `File` 契约证据，不能直接移植其语义。
+- **A15 — 候选/未知，未关闭：** 项目对选定同步调用状态做快照/恢复，选定合成测试通过；官方调用者可见契约及实际缺陷均未证明。
+- **A19 — 完整性/行为未知，未关闭：** 现有 inventory 尚未对 receiver provenance、完整 dispatch 路径、动态可达性与官方效果作完整分类。静态计数或 handled-zero 路由不构成闭合证据。
+
+### N01、测试覆盖与证据边界
+
+渲染像素 CI run `46329125152` / job `141554635119` 在三个 Mesa 进程通过，但仅测量项目自运行时输出。Asset-free run `46329120747` 的 job `141554621291`（23 项合成测试）及 `141554621643`（native codec fixtures）通过。隔离、非特权 staged real-resource suite 7/7 通过，前后核对 11 个源资产及 metadata 未变；覆盖 title、Story compositor/selection/config、AdvScreen sprite、MEI fullstream 与 Bustup。另有独立跨进程 Story save/Title restore 证据。注入输入不等于物理设备覆盖。以上均为项目自运行时证据，不是官方 differential，也不证明官方 parity 或关闭前述 P1。
+
+### P2 生命周期、限制及下一步
+
+100 次 Story lifecycle 循环中 Object/Resource/Node 计数稳定，且测试覆盖的 Host/VM 引用已清理；同时 `MEMORY_STATIC` 增长约 `1,037,228` 字节。没有 RSS/PSS/native/GPU 归因，因此既不能据此证明泄漏，也不能宣称 leak-free。正常 app-close、强制退出时音频告警/orphan StringNames，以及未测试的资源 replacement、unload、cancel 和 stale completion 路径仍是风险。
+
+安全的后续证据应包括：经授权的官方 Oracle/harness 获取与执行只在 CI 进行，并对 A01/A04/A14/A15/A19 做确定性差分、对 A06 覆盖自然 renderer 场景；针对 A14/A19 建立 callsite-to-dispatch 与动态可达性 crosswalk；对 A04 比较完整 save state；并进行 100/500/1000 session 生命周期运行，提供 RSS/PSS/native/GPU 与 app-close 归因。遵守 EntisGLS 许可边界，原始游戏资产始终只读；在未知语义上不作推测性修改。
