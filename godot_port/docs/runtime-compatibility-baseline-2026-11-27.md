@@ -4,6 +4,8 @@
 
 > **当前产品与 Oracle 政策（2026-11-30）：** yzk2godot 是独立、跨平台的 EntisGLS/GLS3-compatible runtime；CSX VM、Host API、VFS、renderer 与 codecs 均由项目维护，Godot 是渲染/平台层。官方 GLS3 Runtime/SDK 仅是 Reference Oracle，不是产品依赖或发布前提。官方 Oracle 的获取、构建、执行与差分只能在 CI 进行；不得在开发者机器上运行官方组件，也不得分发未经授权的官方源码/库。原始 NOA/CSX/MEI/ERI/MIO 游戏资源严格只读并遵守适用许可。对本次检查的 tracked workflows 与 GitHub 可见分支 metadata，未发现官方执行/差分 job 或证据；这不代表对私有外部基础设施的判断。当前 `asset-free-runtime.yml`、`tone-pixel-ci.yml` 仅覆盖项目自运行时、codec 与 pixel 行为。检查到的 current-head push/PR runs `46335925396`、`46335925383`、`46335931235`、`46335931273` 都是 self-runtime-only evidence，不是官方 parity 证据。Oracle pipeline/input 缺失是验证阻塞，不是产品依赖或移植官方 Runtime 的指令。
 
+**Oracle 预检更新（2026-11-30）：** [`.github/workflows/oracle-readiness-preflight.yml`](../../.github/workflows/oracle-readiness-preflight.yml) 仅是手动 `workflow_dispatch` metadata shape 预检；不会访问或运行任何官方 artifact/runtime，当前也不存在官方执行/差分 job 或证据。字段语法通过不代表批准/授权、来源可信、runner 就绪或 parity。实际的授权输入、隔离 runner、许可/来源与 harness/scenario 阻塞仍未解决；Oracle 获取与执行仍仅允许在 CI。详见 [Oracle 预检范围与阻塞项](oracle-readiness-preflight.md)。
+
 ## 快照、证据标准与只读边界
 
 - 仓库：PR 分支 `compat/native-runtime-audit`，本轮补充的基线提交为 `59a83684b90dbe0b898e1cdd7dc864b58ed59610`。本文记录该提交后的 Host command dispatch、VFS 存在性查询与回归结果；`.pi/` 是本地 Goal/session state，不是游戏资源或产品代码，也不纳入提交。

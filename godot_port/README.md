@@ -95,6 +95,8 @@ godot --headless --audio-driver Dummy --path godot_port \
 
 [`.github/workflows/asset-free-runtime.yml`](../.github/workflows/asset-free-runtime.yml) 在 Linux x86_64 上运行两条隔离 job：23 个显式扩展无关合成 fixture，以及构建进程内 codec 后的 2 个 native-only 合成 fixture。CI 不下载或暂存商业游戏资源；codec job 只抓取 `codec_build_sources.sh` 固定的公开源码 revisions。
 
+[Oracle metadata preflight](docs/oracle-readiness-preflight.md) 是独立的手动 `workflow_dispatch` 元数据格式检查；不会访问或运行官方 artifact/runtime，也不代表批准、来源可信、runner 就绪或 parity。Oracle 输入、许可/来源、隔离 runner 与 harness 阻塞仍未解决；官方获取/执行仅允许在 CI。
+
 Godot 使用官方 4.7 stable Linux x86_64 下载，并在 `tools/install_ci_godot.sh` 校验固定 SHA-256。测试 runner 不按 `*_smoke.gd` 通配：它只运行固定 allowlist，要求 `YOSUGA_GAME_DIR` 为空、拒绝 checkout 中出现 `.noa/.csx/.mei/.eri/.mio` 文件或任何 symlink，并把 `HOME`、XDG、`user://` 和日志放在 checkout 外；测试前后比较 Git 状态及所有 tracked-file SHA-256。资产扫描使用 checkout 外的临时文件收集结果，`find` 失败或临时目录指向 checkout 时 fail-closed。`tests/asset_free_ci_guard_smoke.sh` 用合成 Git 仓库验证扫描错误、受保护后缀、symlink 和临时路径拒绝逻辑。runner 允许仓库自带的 `assets/codepages/cp932.tbl`，但 `TestSupport.resolve_game_dir()` 找不到 `system/yosuga.csx` 与 `data1.noa` 时不会将其误认为游戏目录。
 
 在没有本地原始游戏安装的干净 checkout/worktree 中可复跑：
