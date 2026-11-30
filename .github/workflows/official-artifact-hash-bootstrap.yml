@@ -1,0 +1,63 @@
+name: Official artifact hash bootstrap (CI only)
+
+on:
+  workflow_dispatch:
+    inputs:
+      confirm_download:
+        description: "Confirm one-time download of the public EntisGLS 4.07.03 ZIP for hashing only"
+        type: boolean
+        required: true
+        default: false
+
+permissions: {}
+
+jobs:
+  hash-only:
+    if: github.ref == 'refs/heads/main' && inputs.confirm_download == true
+    runs-on: ubuntu-24.04
+    permissions: {}
+    timeout-minutes: 20
+    steps:
+      - name: Download and hash package (no extraction or execution)
+        shell: bash
+        env:
+          RUNNER_TEMP: ${{ runner.temp }}
+          COMMIT_SHA: ${{ github.sha }}
+          RUN_ID: ${{ github.run_id }}
+          RUN_ATTEMPT: ${{ github.run_attempt }}
+          REF_NAME: ${{ github.ref }}
+        run: |
+          set -euo pipefail
+          readonly source_url='https://www.entis.jp/gls/bin/EntisGLS4.07.03.zip'
+          readonly archive="${RUNNER_TEMP}/EntisGLS4.07.03.zip"
+          trap 'rm -f -- "$archive"' EXIT
+
+          # Fixed public URL; HTTPS-only for both the request and redirects.
+          # Cap transfer size and duration. Keep tool output out of logs/summary.
+          if ! effective_url="$(curl --fail --silent --show-error --location \
+            --proto '=https' --proto-redir '=https' \
+            --connect-timeout 20 --max-time 900 --max-filesize 4000000000 \
+            --output "$archive" --write-out '%{url_effective}' "$source_url" 2>/dev/null)"; then
+            echo 'Hash-only download failed (details suppressed).' >&2
+            exit 1
+          fi
+          bytes="$(stat --format='%s' -- "$archive")"
+          if (( bytes <= 0 || bytes > 4000000000 )); then
+            echo 'Downloaded file size is outside the configured limit.' >&2
+            exit 1
+          fi
+          digest="$(sha256sum -- "$archive" | cut -d ' ' -f 1)"
+          timestamp="$(date -u '+%Y-%m-%dT%H:%M:%SZ')"
+
+          {
+            printf '%s\n' '## Official artifact hash bootstrap — hash only'
+            printf '%s\n\n' '> **Provisional TOFU:** the first-run digest is not publisher-authenticated and is not verified against an independent trusted checksum/signature.'
+            printf -- '- Source URL/version: `%s` (EntisGLS 4.07.03)\n' "$source_url"
+            printf -- '- Effective URL: `%s`\n' "$effective_url"
+            printf -- '- SHA-256: `%s`\n' "$digest"
+            printf -- '- Size: `%s` bytes\n' "$bytes"
+            printf -- '- Timestamp (UTC): `%s`\n' "$timestamp"
+            printf -- '- Commit: `%s`\n' "$COMMIT_SHA"
+            printf -- '- Run: `%s` (attempt `%s`, ref `%s`)\n' "$RUN_ID" "$RUN_ATTEMPT" "$REF_NAME"
+            printf '\n%s\n' 'The archive was only downloaded to runner temporary storage and hashed; it was not extracted, inspected, installed, built, launched, or executed. It is deleted on exit. This is not Oracle readiness or compatibility evidence.'
+          } >> "$GITHUB_STEP_SUMMARY"
