@@ -29,23 +29,29 @@ jobs:
         run: |
           set -euo pipefail
           readonly source_url='https://www.entis.jp/gls/bin/EntisGLS4.07.03.zip'
+          readonly max_bytes=4000000000
           readonly archive="${RUNNER_TEMP}/EntisGLS4.07.03.zip"
           trap 'rm -f -- "$archive"' EXIT
 
-          # Fixed public URL; HTTPS-only for both the request and redirects.
+          # Bash ulimit -f uses 1024-byte blocks; set both limits to this byte-exact cap.
+          # The kernel refuses an over-cap write; head consumes a sentinel byte to detect it.
+          ulimit -S -f "$((max_bytes / 1024))"
+          ulimit -H -f "$((max_bytes / 1024))"
+          # Fixed public URL; never follow redirects to a different endpoint.
           # Cap transfer size and duration. Keep tool output out of logs/summary.
-          if ! effective_url="$(curl --fail --silent --show-error --location \
-            --proto '=https' --proto-redir '=https' \
-            --connect-timeout 20 --max-time 900 --max-filesize 4000000000 \
-            --output "$archive" --write-out '%{url_effective}' "$source_url" 2>/dev/null)"; then
-            echo 'Hash-only download failed (details suppressed).' >&2
+          if ! curl --fail --silent --show-error --location \
+            --proto '=https' --proto-redir '=https' --max-redirs 0 \
+            --connect-timeout 20 --max-time 900 --max-filesize "$max_bytes" \
+            "$source_url" 2>/dev/null | head -c "$((max_bytes + 1))" > "$archive"; then
+            echo 'Hash-only download failed or exceeded the bounded archive-output limit (details suppressed).' >&2
             exit 1
           fi
           bytes="$(stat --format='%s' -- "$archive")"
-          if (( bytes <= 0 || bytes > 4000000000 )); then
+          if (( bytes <= 0 || bytes > max_bytes )); then
             echo 'Downloaded file size is outside the configured limit.' >&2
             exit 1
           fi
+          effective_url="$source_url"
           digest="$(sha256sum -- "$archive" | cut -d ' ' -f 1)"
           timestamp="$(date -u '+%Y-%m-%dT%H:%M:%SZ')"
 

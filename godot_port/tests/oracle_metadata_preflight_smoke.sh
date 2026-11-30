@@ -115,4 +115,7 @@ if [[ "$checker_source" =~ \$\( ]] || [[ "$checker_source" == *'`'* ]] || \
   exit 1
 fi
 
-printf '%s\n' 'Oracle metadata preflight synthetic tests passed.'
+# Static policy guard only: it never dispatches the workflow or accesses assets.
+python3 "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/oracle_hash_bootstrap_guard_smoke.py"
+
+printf '%s\n' 'Oracle metadata preflight and hash-bootstrap static guards passed.'
