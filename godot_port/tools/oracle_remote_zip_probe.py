@@ -36,6 +36,9 @@ MAX_MEMBER_OUT = 128 * 1024 * 1024
 MAX_TOTAL_OUT = 512 * 1024 * 1024
 MAX_CANDIDATE_PATHS = 32
 MAX_CANDIDATE_OUTPUT = 8 * 1024
+DEPENDENCY_BASENAMES = frozenset(("eritypes.h", "experi.inc"))
+MAX_DEPENDENCY_CANDIDATE_PATHS = 16
+MAX_DEPENDENCY_CANDIDATE_OUTPUT = 4 * 1024
 PROJECT_SUFFIXES = {".sln", ".slnx", ".vcxproj"}
 PREFIXES = ("EntisGLS4.07.03/EntisGLS3/GLS3/", "EntisGLS4.07.03/EntisGLS3/ESL/", "EntisGLS4.07.03/Cotopha/Include/")
 SUFFIXES = {".sln", ".slnx", ".vcxproj", ".props", ".targets", ".filters", ".rc", ".c", ".cc", ".cpp", ".cxx", ".h", ".hh", ".hpp", ".hxx", ".asm", ".idl"}
@@ -384,6 +387,7 @@ class RemoteZip:
                 if len(entries) > MAX_ENTRIES:
                     raise ProbeError("entry cap exceeded")
                 project_candidates = _project_candidates(entries)
+                dependency_candidates = _dependency_candidates(entries)
                 for info in entries:
                     self._check()
                     normalized, parts = _safe_member(info)
@@ -430,7 +434,8 @@ class RemoteZip:
                     if written != info.file_size:
                         raise ProbeError("decompressed size differs from ZIP metadata")
             return temp, {"members": selected, "bytes": total_out, "requests": self.requests, "received_bytes": self.received,
-                          "project_candidates": project_candidates}
+                          "project_candidates": project_candidates,
+                          "dependency_candidates": dependency_candidates}
         except BaseException:
             if temp is not None:
                 shutil.rmtree(temp, ignore_errors=True)
@@ -492,6 +497,51 @@ def _project_candidates(entries):
         raise ProbeError("project candidate output bound exceeded")
     return {"count": total, "sln": counts[".sln"], "slnx": counts[".slnx"],
             "vcxproj": counts[".vcxproj"], "lines": lines}
+
+
+def _dependency_candidates(entries):
+    """Return bounded path-only index matches for the exact unresolved include basenames."""
+    candidates = []
+    total = 0
+    counts = {name: 0 for name in sorted(DEPENDENCY_BASENAMES)}
+    for info in entries:
+        if info.is_dir():
+            continue
+        basename = info.filename.replace("\\", "/").rsplit("/", 1)[-1].casefold()
+        if basename not in DEPENDENCY_BASENAMES:
+            continue
+        total += 1
+        counts[basename] += 1
+        if len(candidates) < MAX_DEPENDENCY_CANDIDATE_PATHS:
+            normalized, _ = _safe_member(info)
+            candidates.append(normalized)
+
+    truncated = total > len(candidates)
+    marker = "dependency_candidates_truncated=true"
+    bounded = []
+    for path in candidates:
+        line = f"dependency_candidate_path={path}"
+        proposed_shown = len(bounded) + 1
+        proposed_truncated = truncated or proposed_shown < total
+        header = (f"dependency_candidates total={total} shown={proposed_shown} "
+                  f"truncated={str(proposed_truncated).lower()} "
+                  f"eritypes.h={counts['eritypes.h']} experi.inc={counts['experi.inc']}")
+        proposed = [header, *bounded, line] + ([marker] if proposed_truncated else [])
+        if len(("\n".join(proposed) + "\n").encode("utf-8")) > MAX_DEPENDENCY_CANDIDATE_OUTPUT:
+            truncated = True
+            break
+        bounded.append(line)
+    truncated = truncated or len(bounded) < total
+    header = (f"dependency_candidates total={total} shown={len(bounded)} "
+              f"truncated={str(truncated).lower()} eritypes.h={counts['eritypes.h']} "
+              f"experi.inc={counts['experi.inc']}")
+    lines = [header, *bounded]
+    if truncated:
+        lines.append(marker)
+    if len(("\n".join(lines) + "\n").encode("utf-8")) > MAX_DEPENDENCY_CANDIDATE_OUTPUT:
+        raise ProbeError("dependency candidate output bound exceeded")
+    return {"count": total, "shown": len(bounded), "truncated": truncated,
+            "eritypes.h": counts["eritypes.h"], "experi.inc": counts["experi.inc"], "lines": lines}
 
 
 def _safe_member(info):
@@ -568,6 +618,8 @@ def main(argv=None):
         root, summary = remote.extract(args.destination)
         print(f"members={summary['members']} bytes={summary['bytes']} requests={summary['requests']} received_bytes={summary['received_bytes']}")
         for line in summary["project_candidates"]["lines"]:
+            print(line)
+        for line in summary["dependency_candidates"]["lines"]:
             print(line)
         print(f"extraction_root={root}")
     except (ProbeError, OSError, zipfile.BadZipFile, zipfile.LargeZipFile) as exc:

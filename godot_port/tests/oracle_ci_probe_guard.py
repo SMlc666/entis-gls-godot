@@ -128,6 +128,26 @@ def main():
             'archive-index inventory must emit bounded path-only candidates and a truncation marker')
     require('project_candidate_path=' in probe and 'project_candidates' in probe,
             'CI log/summary must receive the bounded archive-index candidate paths and counts')
+    require('DEPENDENCY_BASENAMES = frozenset(("eritypes.h", "experi.inc"))' in source_probe
+            and 'MAX_DEPENDENCY_CANDIDATE_PATHS = 16' in source_probe
+            and 'MAX_DEPENDENCY_CANDIDATE_OUTPUT = 4 * 1024' in source_probe,
+            'dependency index search names and strict count/output caps must remain exact')
+    dependency_scan = re.search(r'def _dependency_candidates\(entries\):(?P<body>.*?)(?=\ndef _safe_member)', source_probe, re.S)
+    require(dependency_scan is not None
+            and 'info.filename.replace("\\\\", "/").rsplit("/", 1)[-1].casefold()' in dependency_scan.group('body')
+            and '_safe_member(info)' in dependency_scan.group('body')
+            and 'dependency_candidate_path=' in dependency_scan.group('body')
+            and 'MAX_DEPENDENCY_CANDIDATE_OUTPUT' in dependency_scan.group('body'),
+            'dependency report must be case-insensitive, path-only, and byte/count bounded')
+    require(not any(token in dependency_scan.group('body') for token in ('zf.open(', '.open(', 'extract(')),
+            'dependency discovery must inspect paths only and never open/extract candidate payloads')
+    require('dependency_candidates' in source_probe and '"dependency_candidates": dependency_candidates' in source_probe,
+            'dependency report must be returned by the probe')
+    require("dependency_candidates|dependency_candidate_path=" in probe,
+            'hosted log/summary must forward bounded dependency paths and counts')
+    require('dependency_candidates total=24' in
+            (ROOT / 'godot_port/tests/oracle_remote_zip_probe_smoke.py').read_text(encoding='utf-8'),
+            'loopback suite must verify exact dependency basename discovery and bounds')
     violations = probe_violations(probe) + diagnostic_violations(probe)
     require(not violations, '; '.join(violations))
 

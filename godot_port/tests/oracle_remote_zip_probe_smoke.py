@@ -171,6 +171,12 @@ class RangeZipTests(unittest.TestCase):
         entries.extend((f"elsewhere/project-{index:02d}.vcxproj", b"project source secret", 0o100644)
                        for index in range(40))
         entries.append(("elsewhere/solution.slnx", b"solution source secret", 0o100644))
+        dependency_names = [
+            (f"arbitrary/{index:02d}/" + ("深" * 80) + "/" + ("ERITYPES.H" if index % 2 == 0 else "Experi.Inc"),
+             b"include payload must not be extracted", 0o100644)
+            for index in range(24)
+        ]
+        entries.extend(dependency_names)
         archive = make_zip(entries, junk=False)
         self.server.close(); self.server = Server(archive)
         client = self.client()
@@ -188,6 +194,20 @@ class RangeZipTests(unittest.TestCase):
             self.assertNotIn("project source secret", rendered)
             self.assertFalse((root / outside).exists(), "inventory must not extract candidates outside source allowlist")
             self.assertEqual(report["count"], sum(report[key] for key in ("sln", "slnx", "vcxproj")))
+            dependencies = summary["dependency_candidates"]
+            dependency_rendered = "\n".join(dependencies["lines"])
+            self.assertEqual((dependencies["count"], dependencies["truncated"]), (24, True))
+            self.assertLessEqual(dependencies["shown"], probe.MAX_DEPENDENCY_CANDIDATE_PATHS)
+            self.assertLess(dependencies["shown"], dependencies["count"])
+            self.assertEqual((dependencies["eritypes.h"], dependencies["experi.inc"]), (12, 12))
+            self.assertIn("dependency_candidates total=24 shown=", dependency_rendered)
+            self.assertIn("dependency_candidates_truncated=true", dependency_rendered)
+            self.assertLessEqual(len(dependencies["lines"]) - 2, probe.MAX_DEPENDENCY_CANDIDATE_PATHS)
+            self.assertLessEqual(len((dependency_rendered + "\n").encode("utf-8")),
+                                 probe.MAX_DEPENDENCY_CANDIDATE_OUTPUT)
+            self.assertFalse(any((root / path).exists() for path, _, _ in dependency_names),
+                             "central-directory dependency candidates must remain unextracted")
+            self.assertNotIn("include payload", dependency_rendered)
         finally:
             client.close()
             if root is not None:

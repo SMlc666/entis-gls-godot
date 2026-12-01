@@ -123,7 +123,7 @@ try {
     if ($extractExit -ne 0) { throw "Acquisition failed: range helper exited with code $extractExit." }
     $metadata = @($extractOutput | Where-Object { $_ -match '^(members|bytes|requests|received_bytes|extraction_root)=' })
     foreach ($line in $metadata) { Write-Status "Acquisition: $line" }
-    $candidateReport = @($extractOutput | Where-Object { $_ -match '^(project_candidates|project_candidate_path=)' })
+    $candidateReport = @($extractOutput | Where-Object { $_ -match '^(project_candidates|project_candidate_path=|dependency_candidates|dependency_candidate_path=)' })
     foreach ($line in $candidateReport) {
         Write-Host $line
         Add-Content -LiteralPath $summary -Value $line
