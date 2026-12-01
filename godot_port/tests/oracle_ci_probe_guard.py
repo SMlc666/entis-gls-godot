@@ -74,6 +74,10 @@ def main():
     probe = PROBE.read_text(encoding='utf-8')
     source_probe = (ROOT / 'godot_port/tools/oracle_remote_zip_probe.py').read_text(encoding='utf-8')
 
+    require('("/p:OutDir=`"{0}`"" -f $outDir)' in probe,
+            'MSBuild OutDir must be quoted without a trailing backslash so paths with spaces remain supported')
+    require(not re.search(r'/p:OutDir=`"\{0\}\\`"', probe),
+            'MSBuild OutDir must not end in a backslash immediately before its closing quote')
     require('options: [quick-guards, full-regression, oracle-probe]' in workflow,
             'manual choice must expose oracle-probe')
     require("run_oracle_probe: ${{ steps.select.outputs.run_oracle_probe }}" in workflow,
