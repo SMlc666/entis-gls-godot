@@ -41,6 +41,21 @@ def make_zip(names=None, junk=True):
     return data.getvalue()
 
 
+def make_zip_with_fake_eocd_comment():
+    archive = bytearray(make_zip(junk=False))
+    eocd = archive.rfind(b"PK\x05\x06")
+    count = struct.unpack_from("<H", archive, eocd + 10)[0]
+    cd_size, cd_off = struct.unpack_from("<II", archive, eocd + 12)
+    # This later, EOCD-shaped comment payload has a comment length of zero, so
+    # its apparent EOCD also lands exactly at EOF. Its count is plausible but
+    # inconsistent with the actual one-record central directory.
+    fake = struct.pack("<4sHHHHIIH", b"PK\x05\x06", 0, 0, count + 1, count + 1, cd_size, cd_off, 0)
+    comment = b"comment-prefix:" + fake
+    archive[eocd + 20:eocd + 22] = len(comment).to_bytes(2, "little")
+    archive.extend(comment)
+    return bytes(archive)
+
+
 class QuietServer(ThreadingHTTPServer):
     def handle_error(self, request, client_address):
         # Malformed-response tests intentionally close the client early.
@@ -122,6 +137,33 @@ class RangeZipTests(unittest.TestCase):
         self.server = Server()
     def tearDown(self): self.server.close()
     def client(self, **kw): return probe.RemoteZip(self.server.url, **kw)
+
+    def test_fake_eocd_signature_in_comment_directory_and_extraction(self):
+        archive = make_zip_with_fake_eocd_comment()
+        self.server.close(); self.server = Server(archive)
+        directory_client = self.client()
+        try:
+            directory_client.head()
+            self.assertEqual(directory_client.directory()[1], struct.unpack_from("<I", archive, archive.rfind(b"PK\x05\x06") + 12)[0])
+            fake_signature = archive.rfind(b"PK\x05\x06")
+            self.assertIn(fake_signature, directory_client._comment_signature_offsets)
+            self.assertEqual(directory_client.read(fake_signature, 4), b"PK\x05\x06")
+            self.assertNotEqual(probe._RangeFile(directory_client).read()[fake_signature:fake_signature + 4], b"PK\x05\x06")
+        finally:
+            directory_client.close()
+
+        # zipfile independently scans for EOCD signatures, so exercise the full
+        # extraction path through the metadata-sanitizing range adapter too.
+        extract_client = self.client()
+        root = None
+        try:
+            root, summary = extract_client.extract()
+            self.assertEqual((root / GOOD).read_bytes(), b"synthetic source\n")
+            self.assertEqual(summary["members"], 1)
+        finally:
+            extract_client.close()
+            if root is not None:
+                import shutil; shutil.rmtree(root, ignore_errors=True)
 
     def test_selective_ranges_and_extraction(self):
         client = self.client()

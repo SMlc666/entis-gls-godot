@@ -84,6 +84,7 @@ class RemoteZip:
         self.requests = self.received = 0
         self.size = 0
         self.validator = None
+        self._comment_signature_offsets = ()
 
     def close(self):
         self.cache.clear()
@@ -253,21 +254,59 @@ class RemoteZip:
         return bytes(out)
 
     def directory(self):
-        # Search the permitted EOCD tail and reject ZIP64 sentinel/records before zipfile.
+        # The EOCD is the last candidate whose fixed header and declared comment
+        # end exactly at EOF. Signatures inside a comment are candidates too, so
+        # validate the entire candidate (including its central directory) before
+        # selecting it; a malformed later candidate must not hide an earlier one.
         tail_len = min(self.size, 65557)
-        tail = self.read(self.size - tail_len, tail_len)
-        pos = tail.rfind(b"PK\x05\x06")
-        if pos < 0 or pos + 22 > len(tail):
-            raise ProbeError("EOCD not found")
+        tail_start = self.size - tail_len
+        tail = self.read(tail_start, tail_len)
+        signature = b"PK\x05\x06"
+        search_end = len(tail)
+        last_error = None
+        while True:
+            pos = tail.rfind(signature, 0, search_end)
+            if pos < 0:
+                break
+            search_end = pos
+            if pos + 22 > len(tail):
+                continue
+            comment = struct.unpack_from("<H", tail, pos + 20)[0]
+            if pos + 22 + comment != len(tail):
+                continue
+            try:
+                cd_off, cd_size = self._validate_eocd_candidate(tail, pos, tail_start)
+            except ProbeError as exc:
+                last_error = exc
+                continue
+            comment_start = tail_start + pos + 22
+            comment_bytes = tail[pos + 22:]
+            # zipfile performs its own signature scan in the comment. Record the
+            # false signatures for _RangeFile to mask in metadata reads only.
+            offsets = []
+            scan = 0
+            while True:
+                found = comment_bytes.find(signature, scan)
+                if found < 0:
+                    break
+                offsets.append(comment_start + found)
+                scan = found + 1
+            self._comment_signature_offsets = tuple(offsets)
+            return cd_off, cd_size
+        if last_error is not None:
+            raise last_error
+        raise ProbeError("EOCD not found")
+
+    def _validate_eocd_candidate(self, tail, pos, tail_start):
         disk, cd_disk, disk_n, count, cd_size, cd_off, comment = struct.unpack_from("<HHHHIIH", tail, pos + 4)
-        if pos + 22 + comment != len(tail) or disk or cd_disk or disk_n != count:
+        if disk or cd_disk or disk_n != count:
             raise ProbeError("unsupported/malformed EOCD")
         if count == 0xffff or cd_size == 0xffffffff or cd_off == 0xffffffff:
             raise ProbeError("ZIP64 sentinel values are not accepted")
         # ZIP64 locator, if present, occupies exactly the 20 bytes immediately
         # before classic EOCD. Validate its pointed-to record structurally; an
         # EOCD comment may contain these same bytes without being a ZIP64 archive.
-        eocd_abs = self.size - tail_len + pos
+        eocd_abs = tail_start + pos
         if pos >= 20 and tail[pos - 20:pos - 16] == b"PK\x06\x07":
             locator = tail[pos - 20:pos]
             _, zip64_disk, zip64_off, disks = struct.unpack("<4sIQI", locator)
@@ -282,7 +321,7 @@ class RemoteZip:
             if count64 > MAX_ENTRIES or cd_size64 > MAX_CDIR or cd_off64 + cd_size64 > zip64_off:
                 raise ProbeError("ZIP64 central directory exceeds bounds")
             raise ProbeError("ZIP64 EOCD structures are not accepted")
-        if count > MAX_ENTRIES or cd_size > MAX_CDIR or cd_off + cd_size > self.size:
+        if count > MAX_ENTRIES or cd_size > MAX_CDIR or cd_off + cd_size > eocd_abs:
             raise ProbeError("central directory exceeds bounds")
         directory = self.read(cd_off, cd_size)
         # Validate fixed-size central records and entry count before ZipFile builds ZipInfo objects.
@@ -434,7 +473,18 @@ class _RangeFile:
     def read(self, n=-1):
         if n is None or n < 0: n = self.remote.size - self.pos
         n = min(n, self.remote.size - self.pos)
-        data = self.remote.read(self.pos, n); self.pos += len(data); return data
+        start = self.pos
+        data = bytearray(self.remote.read(start, n))
+        end = start + len(data)
+        # This is a metadata-only view for zipfile's EOCD scan. The remote
+        # archive and extraction payload reads remain byte-for-byte unchanged.
+        for signature_start in self.remote._comment_signature_offsets:
+            left = max(start, signature_start)
+            right = min(end, signature_start + 4)
+            if left < right:
+                data[left - start:right - start] = b"\x00" * (right - left)
+        self.pos += len(data)
+        return bytes(data)
     def readable(self): return True
     def seekable(self): return True
 
