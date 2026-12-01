@@ -17,6 +17,7 @@ import struct
 import tempfile
 import threading
 import time
+import unicodedata
 from urllib.parse import urlsplit
 import zipfile
 
@@ -401,7 +402,7 @@ def _safe_member(info):
     for part in parts:
         if part.endswith((".", " ")):
             raise ProbeError("trailing dot/space in path component")
-        if any(ord(ch) < 32 or ch in '<>:"/\\\\|?*' for ch in part):
+        if any(unicodedata.category(ch) == "Cc" or ch in '<>:"/\\\\|?*' for ch in part):
             raise ProbeError("Windows-invalid character in path component")
         device_base = part.split(".", 1)[0].rstrip(". ").upper()
         if device_base in reserved:

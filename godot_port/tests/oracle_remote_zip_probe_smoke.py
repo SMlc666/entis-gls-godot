@@ -14,6 +14,7 @@ import tempfile
 import threading
 import time
 import unittest
+from unittest import mock
 import zipfile
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
@@ -292,13 +293,20 @@ class RangeZipTests(unittest.TestCase):
             # Visit nine distinct blocks in the synthetic archive. The first is
             # evicted; revisiting it must issue a real range request and return data.
             starts = [i * probe.BLOCK for i in range(9)]
+            expected_ranges = []
             for start in starts:
-                self.assertEqual(c.read(start, 1), self.server.archive[start:start + 1])
+                end = min(len(self.server.archive) - 1, start + probe.BLOCK - 1)
+                expected_ranges.append((start, end))
+                length = min(16, len(self.server.archive) - start)
+                expected = self.server.archive[start:start + length]
+                self.assertEqual(c.read(start, length), expected)
             self.assertEqual(len(c.cache), 8)
-            self.assertEqual(c.requests, 10)  # HEAD + nine GETs
-            self.assertEqual(c.read(0, 1), self.server.archive[:1])
+            self.assertEqual(c.requests, 10)  # HEAD + nine GETs; no retries
+            self.assertEqual(self.server.ranges, expected_ranges)
+            self.assertEqual(c.read(0, 16), self.server.archive[:16])
+            expected_ranges.append(expected_ranges[0])
             self.assertEqual(c.requests, 11)
-            self.assertEqual(self.server.ranges[0], self.server.ranges[-1])
+            self.assertEqual(self.server.ranges, expected_ranges)
         finally: c.close()
 
     def test_directory_rejects_zip64_and_bad_extra_tlvs(self):
@@ -353,7 +361,7 @@ class RangeZipTests(unittest.TestCase):
         finally: c.close()
 
     def test_safe_windows_component_names(self):
-        bad = ["foo:bar.cpp", "NUL.cpp", "nul.txt", "COM1.h", "lpt9.asm", "CON .txt", "AUX...", "trailing.", "trailing ", "bad<name.cpp", 'bad"name.cpp', "bad|name.cpp", "bad?name.cpp", "bad*name.cpp", "bad" + chr(1) + ".cpp"]
+        bad = ["foo:bar.cpp", "NUL.cpp", "nul.txt", "COM1.h", "lpt9.asm", "CON .txt", "AUX...", "trailing.", "trailing ", "bad<name.cpp", 'bad"name.cpp', "bad|name.cpp", "bad?name.cpp", "bad*name.cpp", "bad" + chr(1) + ".cpp", "bad\x7f.cpp", "bad\x80.cpp", "bad\x9f.cpp"]
         for name in bad:
             info = zipfile.ZipInfo("safe/" + name)
             with self.subTest(name=name), self.assertRaises(probe.ProbeError): probe._safe_member(info)
@@ -364,10 +372,28 @@ class RangeZipTests(unittest.TestCase):
             c = self.client(deadline_seconds=2)
             try:
                 c.head(); c.deadline = time.monotonic() + 0.12
+                connections, timers = [], []
+                base_connection = probe.http.client.HTTPConnection
+                base_timer = probe.threading.Timer
+                class TrackingConnection(base_connection):
+                    def __init__(self, *args, **kwargs):
+                        super().__init__(*args, **kwargs)
+                        connections.append(self)
+                class TrackingTimer(base_timer):
+                    def __init__(self, *args, **kwargs):
+                        super().__init__(*args, **kwargs)
+                        timers.append(self)
                 started = time.monotonic()
-                with self.assertRaises((probe.ProbeError, socket.timeout, TimeoutError, OSError)):
-                    c.read(0, 1)
+                with mock.patch.object(probe.http.client, "HTTPConnection", TrackingConnection):
+                    with mock.patch.object(probe.threading, "Timer", TrackingTimer):
+                        with self.assertRaises((probe.ProbeError, socket.timeout, TimeoutError, OSError, probe.http.client.HTTPException)):
+                            c.read(0, 1)
                 self.assertLess(time.monotonic() - started, 0.8)
+                self.assertEqual(c.cache, {})
+                self.assertTrue(connections)
+                self.assertTrue(all(conn.sock is None for conn in connections), "request connection remained open")
+                self.assertTrue(timers)
+                self.assertTrue(all(not timer.is_alive() and timer.finished.is_set() for timer in timers), "watchdog timer remained live")
             finally: c.close()
         self.server.close(); self.server = Server()
         self.server.drop_gets = 1
