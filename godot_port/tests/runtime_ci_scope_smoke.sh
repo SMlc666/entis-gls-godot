@@ -27,8 +27,8 @@ git -C "$repo" commit -qm 'runtime change'
 code_sha="$(git -C "$repo" rev-parse HEAD)"
 
 run_case() {
-  local label="$1" expected_quick="$2" expected_full="$3"
-  shift 3
+  local label="$1" expected_quick="$2" expected_full="$3" expected_oracle="$4"
+  shift 4
   local output="$temp_root/${label//[^A-Za-z0-9_-]/_}.out"
   : > "$output"
   (
@@ -37,33 +37,47 @@ run_case() {
   )
   grep -Fxq "run_quick_guards=$expected_quick" "$output"
   grep -Fxq "run_full_regression=$expected_full" "$output"
+  grep -Fxq "run_oracle_probe=$expected_oracle" "$output"
   printf 'PASS scope selection: %s\n' "$label"
 }
 
-run_case 'markdown-only pull request' false false \
+run_case 'markdown-only pull request' false false false \
   EVENT_NAME=pull_request REGRESSION_MODE=full-regression \
   PR_BASE_SHA="$base_sha" PR_HEAD_SHA="$docs_sha" PUSH_BEFORE_SHA= PUSH_AFTER_SHA=
-run_case 'mixed pull request' true true \
+run_case 'mixed pull request' true true false \
   EVENT_NAME=pull_request REGRESSION_MODE=full-regression \
   PR_BASE_SHA="$base_sha" PR_HEAD_SHA="$code_sha" PUSH_BEFORE_SHA= PUSH_AFTER_SHA=
-run_case 'code push' true true \
+run_case 'code push' true true false \
   EVENT_NAME=push REGRESSION_MODE= \
   PR_BASE_SHA= PR_HEAD_SHA= PUSH_BEFORE_SHA="$docs_sha" PUSH_AFTER_SHA="$code_sha"
-run_case 'empty push diff' false false \
+run_case 'empty push diff' false false false \
   EVENT_NAME=push REGRESSION_MODE= \
   PR_BASE_SHA= PR_HEAD_SHA= PUSH_BEFORE_SHA="$base_sha" PUSH_AFTER_SHA="$base_sha"
-run_case 'initial push without base' true true \
+run_case 'initial push without base' true true false \
   EVENT_NAME=push REGRESSION_MODE= \
   PR_BASE_SHA= PR_HEAD_SHA= PUSH_BEFORE_SHA=0000000000000000000000000000000000000000 PUSH_AFTER_SHA="$code_sha"
-run_case 'manual quick guards' true false \
+run_case 'manual quick guards' true false false \
   EVENT_NAME=workflow_dispatch REGRESSION_MODE=quick-guards \
   PR_BASE_SHA= PR_HEAD_SHA= PUSH_BEFORE_SHA= PUSH_AFTER_SHA=
-run_case 'manual full regression' true true \
+run_case 'manual full regression' true true false \
   EVENT_NAME=workflow_dispatch REGRESSION_MODE=full-regression \
   PR_BASE_SHA= PR_HEAD_SHA= PUSH_BEFORE_SHA= PUSH_AFTER_SHA=
-run_case 'missing history fails safe' true true \
+run_case 'manual oracle probe is isolated' false false true \
+  EVENT_NAME=workflow_dispatch REGRESSION_MODE=oracle-probe \
+  PR_BASE_SHA= PR_HEAD_SHA= PUSH_BEFORE_SHA= PUSH_AFTER_SHA=
+if (
+  cd "$repo"
+  env EVENT_NAME=workflow_dispatch REGRESSION_MODE=unexpected \
+    PR_BASE_SHA= PR_HEAD_SHA= PUSH_BEFORE_SHA= PUSH_AFTER_SHA= \
+    bash "$scope_script" >/dev/null 2>&1
+); then
+  echo 'FAIL unsupported manual mode was accepted' >&2
+  exit 1
+fi
+printf 'PASS scope selection: unsupported manual mode fails closed\n'
+run_case 'missing history fails safe' true true false \
   EVENT_NAME=pull_request REGRESSION_MODE=full-regression \
   PR_BASE_SHA=1111111111111111111111111111111111111111 PR_HEAD_SHA="$code_sha" \
   PUSH_BEFORE_SHA= PUSH_AFTER_SHA=
 
-printf 'PASS Runtime CI scope smoke (8 cases)\n'
+printf 'PASS Runtime CI scope smoke (10 cases)\n'

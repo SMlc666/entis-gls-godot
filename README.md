@@ -18,6 +18,10 @@ YOSUGA_GAME_DIR="/path/to/your/game" ./play.sh --title
 
 The local game directory is read-only to the runtime and is excluded from Git. See [the Godot project guide](godot_port/README.md) for launch modes, test commands, Android status, and codec build details.
 
+## Runtime and Oracle CI
+
+The project owns its EntisGLS/GLS3-compatible runtime; Godot is the rendering/platform layer. The official GLS3 Runtime/SDK is a CI-only reference oracle, not a product dependency. In unified Runtime CI, only an explicit manual `oracle-probe` dispatch acquires a bounded source/build subset on hosted Windows for feasibility diagnostics. Ordinary pushes, pull requests, and other dispatch modes never acquire Oracle source. The probe does not execute SDK binaries or establish compatibility parity; there are no approval, hash, metadata, or inventory gates. See [Oracle CI probe scope and limits](godot_port/docs/oracle-ci-probe.md). Original game assets remain strictly read-only.
+
 ## Repository layout
 
 - [`godot_port/`](godot_port/) — Godot application, CSX VM, host APIs, codecs, tests, and technical notes.
