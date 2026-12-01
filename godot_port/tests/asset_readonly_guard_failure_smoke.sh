@@ -17,8 +17,14 @@ cleanup() {
   local status=$?
   trap - EXIT
   for path in "${PRESERVED_ROOTS[@]}"; do
-    [[ -n "$path" && -d "$path" ]] && rm -rf -- "$path"
+    if [[ -n "$path" && -d "$path" ]]; then
+      # These are test-owned staged copies; the runners deliberately made them
+      # read-only before failure, so restore owner write permission for teardown.
+      chmod -R u+rwX -- "$path" 2>/dev/null || true
+      rm -rf -- "$path"
+    fi
   done
+  chmod -R u+rwX -- "$FIXTURE_ROOT" 2>/dev/null || true
   rm -rf -- "$FIXTURE_ROOT"
   exit "$status"
 }
