@@ -17,6 +17,44 @@ function Write-Status([string]$Text) {
     Add-Content -LiteralPath $summary -Value $Text
 }
 
+function Write-BuildDiagnostics([string]$StdoutPath, [string]$StderrPath) {
+    # Stream only recognized diagnostic records; never emit unrestricted build output.
+    $pattern = '(?i)(?:\b(?:error|warning)\s+(?:MSB|[A-Z]{1,4})\d{4,5}\b|\b(?:MSB|C|CS|LNK|LINK)\d{4,5}\b|\bBuild FAILED\b)'
+    $maxLines = 40
+    $maxBytes = 12 * 1024
+    $usedBytes = 0
+    $matched = 0
+    $emitted = 0
+    foreach ($path in @($StdoutPath, $StderrPath)) {
+        if (-not (Test-Path -LiteralPath $path -PathType Leaf)) { continue }
+        foreach ($line in [System.IO.File]::ReadLines($path)) {
+            if ($line -notmatch $pattern) { continue }
+            $matched++
+            if ($emitted -ge $maxLines) { break }
+            # Strip terminal/control characters and redact the disposable path before logging.
+            $clean = [regex]::Replace($line, '[\x00-\x08\x0B\x0C\x0E-\x1F\x7F]', '')
+            $clean = $clean.Replace($root, '<temporary-root>')
+            $record = "Build diagnostic: $clean"
+            $recordBytes = [System.Text.Encoding]::UTF8.GetByteCount($record) + 1
+            while (($usedBytes + $recordBytes) -gt $maxBytes -and $clean.Length -gt 0) {
+                $clean = $clean.Substring(0, $clean.Length - 1)
+                $record = "Build diagnostic: $clean"
+                $recordBytes = [System.Text.Encoding]::UTF8.GetByteCount($record) + 1
+            }
+            if (($usedBytes + $recordBytes) -gt $maxBytes) { break }
+            Write-Status $record
+            $usedBytes += $recordBytes
+            $emitted++
+        }
+        if ($emitted -ge $maxLines -or $usedBytes -ge $maxBytes) { break }
+    }
+    if ($matched -eq 0) {
+        Write-Status 'Build diagnostics: no matching error, warning, or build-failed summary lines.'
+    } elseif ($emitted -eq $maxLines -or $usedBytes -ge $maxBytes -or $matched -gt $emitted) {
+        Write-Status 'Build diagnostics: excerpt capped at 40 lines / 12 KiB.'
+    }
+}
+
 function Get-DescendantProcessIds([int]$ParentId) {
     # Snapshot descendants before timeout termination so cleanup can verify they exited.
     $all = @(Get-CimInstance -ClassName Win32_Process -ErrorAction Stop | Select-Object ProcessId, ParentProcessId)
@@ -114,6 +152,7 @@ try {
             } else {
                 $buildOutcomes.Add("failed:$($target.Extension):exit-$($process.ExitCode)")
             }
+            Write-BuildDiagnostics -StdoutPath $stdoutLog -StderrPath $stderrLog
         }
         Write-Status "Build: attempts=$buildAttempts outcomes=$($buildOutcomes -join ','); per-attempt timeout=8 minutes; diagnostic logs were kept only in temporary storage."
     }

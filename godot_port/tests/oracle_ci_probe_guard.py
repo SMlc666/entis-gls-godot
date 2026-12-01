@@ -37,6 +37,29 @@ def probe_violations(probe):
     return errors
 
 
+def diagnostic_violations(probe):
+    errors = []
+    function = re.search(r'function Write-BuildDiagnostics\b(?P<body>.*?)(?=\nfunction )', probe, re.S)
+    body = function.group('body') if function else ''
+    if not function:
+        errors.append('build diagnostics must use a dedicated bounded filter')
+    if not re.search(r'^\s*\$maxLines = 40\s*$', body, re.M):
+        errors.append('diagnostic line cap must remain exactly 40')
+    if not re.search(r'^\s*\$maxBytes = 12 \* 1024\s*$', body, re.M):
+        errors.append('diagnostic byte cap must remain exactly 12 KiB')
+    for token in ('GetByteCount($record)',
+                  '[System.IO.File]::ReadLines($path)', 'if ($line -notmatch $pattern) { continue }', '$matched++',
+                  "'[\\x00-\\x08\\x0B\\x0C\\x0E-\\x1F\\x7F]'", "$clean.Replace($root, '<temporary-root>')",
+                  'no matching error, warning, or build-failed summary lines.'):
+        if token not in body:
+            errors.append(f'bounded diagnostics must retain {token!r}')
+    if 'Write-BuildDiagnostics -StdoutPath $stdoutLog -StderrPath $stderrLog' not in probe:
+        errors.append('each MSBuild attempt must surface its bounded diagnostics')
+    if re.search(r'(?:Get-Content|Write-(?:Host|Status)).{0,100}(?:stdoutLog|stderrLog)', probe, re.S | re.I):
+        errors.append('raw build logs must not be dumped directly')
+    return errors
+
+
 def main():
     workflow = WORKFLOW.read_text(encoding='utf-8')
     scope = SCOPE.read_text(encoding='utf-8')
@@ -76,7 +99,7 @@ def main():
             'build must be bounded and source probe must not launch SDK executables')
     require('oracle_remote_zip_probe.py' in probe and '--destination $sourceRoot' in probe,
             'probe must use the reviewed fixed-URL range reader')
-    violations = probe_violations(probe)
+    violations = probe_violations(probe) + diagnostic_violations(probe)
     require(not violations, '; '.join(violations))
 
     # Mutation checks ensure each safety contract is actually enforced by this guard.
@@ -90,7 +113,17 @@ def main():
         require(original in probe, f'mutation fixture not found: {original}')
         require(probe_violations(probe.replace(original, mutated, 1)),
                 f'safety mutation was not rejected: {original}')
-    print('PASS Oracle CI probe structural guard (timeout/cleanup mutations)')
+    diagnostic_mutations = (
+        ('$maxLines = 40', '$maxLines = 400'),
+        ('$maxBytes = 12 * 1024', '$maxBytes = 120 * 1024'),
+        ("if ($line -notmatch $pattern) { continue }", 'if ($false) { continue }'),
+        ('Write-BuildDiagnostics -StdoutPath $stdoutLog -StderrPath $stderrLog', 'Get-Content $stdoutLog | Write-Host'),
+    )
+    for original, mutated in diagnostic_mutations:
+        require(original in probe, f'diagnostic mutation fixture not found: {original}')
+        require(diagnostic_violations(probe.replace(original, mutated, 1)),
+                f'diagnostic mutation was not rejected: {original}')
+    print('PASS Oracle CI probe structural guard (timeout/cleanup/diagnostic mutations)')
 
 
 if __name__ == '__main__':
