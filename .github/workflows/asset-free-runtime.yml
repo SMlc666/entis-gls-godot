@@ -117,7 +117,8 @@ jobs:
     uses: ./.github/workflows/official-artifact-hash-bootstrap.yml
     with:
       confirm_download: ${{ inputs.hash_only_bootstrap }}
-    permissions: {}
+    permissions:
+      contents: read
 
   official-artifact-inventory:
     name: Official artifact metadata inventory (CI only)

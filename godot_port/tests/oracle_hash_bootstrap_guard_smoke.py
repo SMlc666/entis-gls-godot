@@ -182,7 +182,7 @@ def check_caller_source(source: str) -> None:
         r"      github\.repository == 'SMlc666/entis-gls-godot'\n"
         r"    uses: \.\/\.github\/workflows\/official-artifact-hash-bootstrap\.yml\n"
         r"    with:\n      confirm_download: \$\{\{ inputs\.hash_only_bootstrap \}\}\n"
-        r"    permissions: \{\}$",
+        r"    permissions:\n      contents: read$",
         source,
         "same-repository manually gated local reusable workflow caller",
     )
@@ -257,7 +257,7 @@ def main() -> None:
             ("remove caller ref gate", caller_source.replace("      github.ref == 'refs/heads/compat/native-runtime-audit' &&\n", "", 1)),
             ("remove caller confirmation", caller_source.replace("      inputs.hash_only_bootstrap == true &&\n", "      true &&\n", 1)),
             ("use external reusable workflow", caller_source.replace("uses: ./.github/workflows/official-artifact-hash-bootstrap.yml", "uses: attacker/example/.github/workflows/hash.yml@main", 1)),
-            ("grant reusable workflow write access", caller_source.replace("    permissions: {}", "    permissions:\n      contents: write", 1)),
+            ("grant reusable workflow write access", caller_source.replace("      confirm_download: ${{ inputs.hash_only_bootstrap }}\n    permissions:\n      contents: read\n\n  official-artifact-inventory:", "      confirm_download: ${{ inputs.hash_only_bootstrap }}\n    permissions:\n      contents: write\n\n  official-artifact-inventory:", 1)),
             ("run fixture suites on hash dispatch", caller_source.replace("inputs.hash_only_bootstrap != true", "inputs.hash_only_bootstrap == false", 1)),
             ("allow both artifact-only jobs", caller_source.replace("inputs.oracle_archive_inventory != true", "true", 1)),
             ("allow inventory alongside hash-only job", caller_source.replace("inputs.hash_only_bootstrap != true", "true", 1)),
