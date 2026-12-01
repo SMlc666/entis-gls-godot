@@ -148,6 +148,11 @@ def check_workflow_source(source: str) -> None:
     require(r"(?m)^          fetch-depth: 1$", source, "shallow checkout")
     if 'download_metadata="$(bash godot_port/tools/download_official_oracle_archive.sh "$archive")"' not in source:
         fail("call to shared guarded downloader missing")
+    require(
+        r"""(?m)^          printf 'ORACLE_ARTIFACT_SHA256=%s \(provisional TOFU\)\\n' "\$digest"$""",
+        source,
+        "emit parsed provisional digest as one bounded job-log line",
+    )
     require(r"(?m)^          trap 'rm -rf -- \"\$download_dir\"' EXIT$", source, "temporary archive deletion")
     for marker in (
         "Provisional TOFU", "SHA-256", "GITHUB_STEP_SUMMARY",
@@ -234,6 +239,8 @@ def main() -> None:
             ("add upload action", workflow_source.replace("uses: actions/checkout@v4", "uses: actions/upload-artifact@v4", 1)),
             ("launch Godot", workflow_source.replace("set -euo pipefail", "set -euo pipefail\n          godot --headless", 1)),
             ("add push trigger", workflow_source.replace("  workflow_dispatch:\n", "  push:\n  workflow_dispatch:\n", 1)),
+            ("remove digest log line", workflow_source.replace('          printf \'ORACLE_ARTIFACT_SHA256=%s (provisional TOFU)\\n\' "$digest"\n', "", 1)),
+            ("log captured downloader metadata instead of parsed digest", workflow_source.replace('          printf \'ORACLE_ARTIFACT_SHA256=%s (provisional TOFU)\\n\' "$digest"', '          printf \'ORACLE_ARTIFACT_SHA256=%s (provisional TOFU)\\n\' "$download_metadata"', 1)),
         ]
         helper_mutations = [
             ("follow redirects", helper_source.replace("--max-redirs 0", "--max-redirs 3", 1)),

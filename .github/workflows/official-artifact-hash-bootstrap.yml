@@ -64,6 +64,8 @@ jobs:
             <<< "$download_metadata"
           timestamp="$(date -u '+%Y-%m-%dT%H:%M:%SZ')"
 
+          printf 'ORACLE_ARTIFACT_SHA256=%s (provisional TOFU)\n' "$digest"
+
           {
             printf '%s\n' '## Official artifact hash bootstrap — hash only'
             printf '%s\n\n' '> **Provisional TOFU:** the first-run digest is not publisher-authenticated and is not verified against an independent trusted checksum/signature.'
