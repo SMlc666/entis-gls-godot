@@ -179,6 +179,33 @@ class RangeZipTests(unittest.TestCase):
             # Successful extraction ownership belongs to caller; remove fixture output.
             import shutil; shutil.rmtree(root, ignore_errors=True)
 
+    def test_extraction_uses_one_canonical_temp_root(self):
+        client = self.client()
+        seen = []
+        original = probe._reject_reparse
+
+        def check_canonical_root(root, parent):
+            # On Windows Path.resolve may switch a long temp path to its 8.3
+            # alias. Extraction must derive descendants from that same resolved
+            # base before the containment/reparse walk.
+            self.assertEqual(root, root.resolve(strict=True))
+            parent.relative_to(root)
+            seen.append((root, parent))
+            return original(root, parent)
+
+        root = None
+        try:
+            with mock.patch.object(probe, "_reject_reparse", check_canonical_root):
+                root, summary = client.extract()
+            self.assertTrue(seen)
+            self.assertEqual(root, root.resolve(strict=True))
+            self.assertEqual((root / GOOD).read_bytes(), b"synthetic source\n")
+            self.assertEqual(summary["members"], 1)
+        finally:
+            client.close()
+            if root is not None:
+                import shutil; shutil.rmtree(root, ignore_errors=True)
+
     def test_validator_and_range_rejections(self):
         for mode in ("ignore-range", "bad-content-range", "bad-content-length", "changed-validator", "encoded", "short", "oversize"):
             with self.subTest(mode=mode):

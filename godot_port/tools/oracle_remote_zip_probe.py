@@ -365,6 +365,11 @@ class RemoteZip:
             self.head()
             self.directory()
             temp = Path(tempfile.mkdtemp(prefix="oracle-probe-", dir=destination))
+            # Resolve the newly-created root once so it and all descendant paths
+            # use the same Windows canonical spelling (including 8.3 aliases).
+            # Keep temp assigned before resolving so the exception path can still
+            # remove the directory if canonicalization itself fails.
+            temp = temp.resolve(strict=True)
             total_out = selected = 0
             seen = set()
             component_spellings = {}
