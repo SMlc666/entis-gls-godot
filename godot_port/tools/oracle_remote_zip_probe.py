@@ -1,0 +1,377 @@
+#!/usr/bin/env python3
+"""Bounded selective ZIP member acquisition over validated HTTP ranges.
+
+The default endpoint is fixed. An alternate URL is accepted only for loopback
+synthetic tests. This module never downloads the archive as a fallback.
+"""
+from __future__ import annotations
+
+import argparse
+from collections import OrderedDict
+import http.client
+from pathlib import Path, PurePosixPath
+import re
+import shutil
+import socket
+import struct
+import tempfile
+import time
+from urllib.parse import urlsplit
+import zipfile
+
+URL = "https://www.entis.jp/gls/bin/EntisGLS4.07.03.zip"
+MAX_ARCHIVE = 4_000_000_000
+BLOCK = 1024 * 1024
+CACHE_BLOCKS = 8
+MAX_REQUESTS = 4096
+MAX_RECEIVED = 512 * 1024 * 1024
+DEADLINE = 30 * 60
+MAX_CDIR = 32 * 1024 * 1024
+MAX_ENTRIES = 20_000
+MAX_SELECTED = 4096
+MAX_COMPRESSED = 64 * 1024 * 1024
+MAX_MEMBER_OUT = 128 * 1024 * 1024
+MAX_TOTAL_OUT = 512 * 1024 * 1024
+PREFIXES = ("EntisGLS4.07.03/EntisGLS3/GLS3/", "EntisGLS4.07.03/EntisGLS3/ESL/", "EntisGLS4.07.03/Cotopha/Include/")
+SUFFIXES = {".sln", ".slnx", ".vcxproj", ".props", ".targets", ".filters", ".rc", ".c", ".cc", ".cpp", ".cxx", ".h", ".hh", ".hpp", ".hxx", ".asm", ".idl"}
+ETAG = re.compile(r'^"[!#-~]*"$')
+
+
+class ProbeError(Exception):
+    pass
+
+
+def _url_ok(url: str) -> bool:
+    try:
+        p = urlsplit(url)
+        port = p.port
+    except (TypeError, ValueError):
+        return False
+    if p.username is not None or p.password is not None:
+        return False
+    if p.scheme == "https" and p.hostname == "www.entis.jp" and p.path == "/gls/bin/EntisGLS4.07.03.zip" and not p.query and not p.fragment and port in (None, 443):
+        return True
+    # Explicitly permit a loopback HTTP endpoint for synthetic tests only.
+    return p.scheme == "http" and p.hostname in ("127.0.0.1", "localhost", "::1") and not p.query and not p.fragment
+
+
+def _validator(headers):
+    etag = headers.get("ETag")
+    modified = headers.get("Last-Modified")
+    if etag is not None and ETAG.fullmatch(etag):
+        return ("ETag", etag)
+    if modified is not None:
+        try:
+            from email.utils import parsedate_to_datetime, format_datetime
+            dt = parsedate_to_datetime(modified)
+            if dt.tzinfo is not None and format_datetime(dt, usegmt=True) == modified:
+                return ("Last-Modified", modified)
+        except (ValueError, TypeError, OverflowError):
+            pass
+    raise ProbeError("missing valid strong ETag or canonical Last-Modified")
+
+
+class RemoteZip:
+    def __init__(self, url=URL, *, deadline_seconds=DEADLINE, clock=time.monotonic, sleep=time.sleep):
+        if not _url_ok(url):
+            raise ProbeError("URL is not the fixed endpoint or loopback synthetic server")
+        self.url = url
+        self.clock, self.sleep = clock, sleep
+        self.deadline = clock() + deadline_seconds
+        self.cache = OrderedDict()
+        self.requests = self.received = 0
+        self.size = 0
+        self.validator = None
+
+    def close(self):
+        self.cache.clear()
+
+    def _check(self):
+        if self.clock() > self.deadline:
+            raise ProbeError("30-minute operation deadline exceeded")
+
+    def _conn(self):
+        p = urlsplit(self.url)
+        if p.scheme == "https":
+            c = http.client.HTTPSConnection(p.hostname, p.port or 443, timeout=15)
+        else:
+            c = http.client.HTTPConnection(p.hostname, p.port or 80, timeout=15)
+        return c, (p.path or "/")
+
+    def _request(self, method, headers):
+        self._check()
+        if self.requests >= MAX_REQUESTS:
+            raise ProbeError("request budget exceeded")
+        self.requests += 1
+        conn, path = self._conn()
+        try:
+            conn.request(method, path, headers={"Accept-Encoding": "identity", "Connection": "close", **headers})
+            response = conn.getresponse()
+            self._check()
+            if conn.sock is not None:
+                conn.sock.settimeout(60)
+            if response.status in (301, 302, 303, 307, 308):
+                raise ProbeError("redirect rejected")
+            if response.getheader("Content-Encoding", "identity").lower() != "identity":
+                raise ProbeError("encoded response rejected")
+            return conn, response
+        except BaseException:
+            conn.close()
+            raise
+
+    def head(self):
+        last = None
+        for attempt in range(3):
+            try:
+                conn, r = self._request("HEAD", {})
+                try:
+                    if r.status != 200:
+                        raise ProbeError("HEAD must return 200")
+                    raw = r.getheader("Content-Length")
+                    if raw is None or not raw.isdecimal():
+                        raise ProbeError("invalid archive Content-Length")
+                    self.size = int(raw)
+                    if not (1 <= self.size <= MAX_ARCHIVE):
+                        raise ProbeError("archive size outside bound")
+                    self.validator = _validator(r.headers)
+                    return
+                finally:
+                    r.close(); conn.close()
+            except ProbeError:
+                raise
+            except (OSError, http.client.HTTPException) as e:
+                last = e
+                if attempt < 2:
+                    self._check(); self.sleep((0.5, 1.0)[attempt])
+        raise ProbeError("HEAD failed after retries") from last
+
+    def _range(self, start, end):
+        if start < 0 or end < start or end >= self.size or end - start + 1 > BLOCK:
+            raise ProbeError("invalid range")
+        key = start // BLOCK
+        if key in self.cache:
+            self.cache.move_to_end(key)
+            data = self.cache[key]
+            return data[start - key * BLOCK:end - key * BLOCK + 1]
+        block_start = key * BLOCK
+        block_end = min(self.size - 1, block_start + BLOCK - 1)
+        last = None
+        for attempt in range(3):
+            try:
+                vname, vvalue = self.validator
+                conn, r = self._request("GET", {"Range": f"bytes={block_start}-{block_end}", "If-Range": vvalue})
+                try:
+                    if r.status != 206:
+                        raise ProbeError("range response must be 206")
+                    expected_cr = f"bytes {block_start}-{block_end}/{self.size}"
+                    if r.getheader("Content-Range") != expected_cr:
+                        raise ProbeError("incorrect Content-Range")
+                    if r.getheader("Content-Length") != str(block_end - block_start + 1):
+                        raise ProbeError("incorrect range Content-Length")
+                    if r.getheader(vname) != vvalue:
+                        raise ProbeError("range validator changed")
+                    length = block_end - block_start + 1
+                    if self.received + length > MAX_RECEIVED:
+                        raise ProbeError("received-byte budget exceeded")
+                    data = bytearray()
+                    while len(data) < length:
+                        self._check()
+                        chunk = r.read(min(65536, length - len(data)))
+                        self._check()
+                        if not chunk:
+                            raise ProbeError("truncated range body")
+                        if self.received + len(chunk) > MAX_RECEIVED:
+                            raise ProbeError("received-byte budget exceeded")
+                        self.received += len(chunk)
+                        data.extend(chunk)
+                    extra = r.read(1)
+                    if extra:
+                        if self.received >= MAX_RECEIVED:
+                            raise ProbeError("received-byte budget exceeded")
+                        self.received += len(extra)
+                        raise ProbeError("oversized range body")
+                    self._check()
+                    self.cache[key] = bytes(data)
+                    self.cache.move_to_end(key)
+                    while len(self.cache) > CACHE_BLOCKS:
+                        self.cache.popitem(last=False)
+                    return bytes(data[start - block_start:end - block_start + 1])
+                finally:
+                    r.close(); conn.close()
+            except ProbeError:
+                raise
+            except (OSError, http.client.HTTPException, socket.timeout) as e:
+                last = e
+                if attempt < 2:
+                    self._check(); self.sleep((0.5, 1.0)[attempt])
+        raise ProbeError("range failed after retries") from last
+
+    def read(self, start, length):
+        if length < 0 or length > MAX_CDIR + 65557 or start < 0 or start + length > self.size:
+            raise ProbeError("read outside bounded archive range")
+        out = bytearray()
+        while length:
+            self._check()
+            take = min(length, BLOCK - (start % BLOCK))
+            out.extend(self._range(start, start + take - 1))
+            start += take; length -= take
+        return bytes(out)
+
+    def directory(self):
+        # Search the permitted EOCD tail and reject ZIP64 sentinel/records before zipfile.
+        tail_len = min(self.size, 65557)
+        tail = self.read(self.size - tail_len, tail_len)
+        pos = tail.rfind(b"PK\x05\x06")
+        if pos < 0 or pos + 22 > len(tail):
+            raise ProbeError("EOCD not found")
+        disk, cd_disk, disk_n, count, cd_size, cd_off, comment = struct.unpack_from("<HHHHIIH", tail, pos + 4)
+        if pos + 22 + comment != len(tail) or disk or cd_disk or disk_n != count:
+            raise ProbeError("unsupported/malformed EOCD")
+        if count == 0xffff or cd_size == 0xffffffff or cd_off == 0xffffffff:
+            raise ProbeError("ZIP64 sentinel values are not accepted")
+        if count > MAX_ENTRIES or cd_size > MAX_CDIR or cd_off + cd_size > self.size:
+            raise ProbeError("central directory exceeds bounds")
+        directory = self.read(cd_off, cd_size)
+        # Validate fixed-size central records and entry count before ZipFile builds ZipInfo objects.
+        i = n = 0
+        while i < len(directory):
+            if directory[i:i+4] != b"PK\x01\x02" or i + 46 > len(directory):
+                raise ProbeError("malformed central directory record")
+            fn, ex, cm = struct.unpack_from("<HHH", directory, i + 28)
+            size = 46 + fn + ex + cm
+            if size > len(directory) - i:
+                raise ProbeError("central directory record overrun")
+            if b"PK\x06\x07" in directory[i+46+fn:i+size] or b"PK\x06\x06" in directory[i+46+fn:i+size]:
+                raise ProbeError("ZIP64 extra records are not accepted")
+            i += size; n += 1
+            if n > MAX_ENTRIES:
+                raise ProbeError("central directory entry count exceeds bound")
+        if i != len(directory) or n != count:
+            raise ProbeError("central directory count mismatch")
+        return cd_off, cd_size
+
+    def extract(self, destination=None):
+        temp = None
+        try:
+            self.head()
+            self.directory()
+            temp = Path(tempfile.mkdtemp(prefix="oracle-probe-", dir=destination))
+            total_out = selected = 0
+            seen = set()
+            component_spellings = {}
+            # zipfile is given a seekable bounded adapter, not a full archive download.
+            with zipfile.ZipFile(_RangeFile(self), "r") as zf:
+                entries = zf.infolist()
+                if len(entries) > MAX_ENTRIES:
+                    raise ProbeError("entry cap exceeded")
+                for info in entries:
+                    self._check()
+                    normalized, parts = _safe_member(info)
+                    if info.is_dir() or not normalized.startswith(PREFIXES) or PurePosixPath(normalized).suffix.lower() not in SUFFIXES:
+                        continue
+                    if info.flag_bits & 1 or info.file_size > MAX_MEMBER_OUT or info.compress_size > MAX_COMPRESSED:
+                        raise ProbeError("selected member size/encryption bound exceeded")
+                    selected += 1
+                    if selected > MAX_SELECTED:
+                        raise ProbeError("selected member count exceeded")
+                    key = normalized.casefold()
+                    if key in seen:
+                        raise ProbeError("duplicate/case-fold collision")
+                    seen.add(key)
+                    for index in range(1, len(parts) + 1):
+                        folded = tuple(part.casefold() for part in parts[:index])
+                        spelling = tuple(parts[:index])
+                        prior = component_spellings.setdefault(folded, spelling)
+                        if prior != spelling:
+                            raise ProbeError("case-fold-colliding path component")
+                    target = temp.joinpath(*parts)
+                    cursor = temp
+                    for part in parts[:-1]:
+                        cursor = cursor / part
+                        if cursor.exists() or cursor.is_symlink():
+                            if cursor.is_symlink() or not cursor.is_dir():
+                                raise ProbeError("unsafe destination component")
+                        else:
+                            cursor.mkdir()
+                    _reject_reparse(temp, target.parent)
+                    written = 0
+                    with zf.open(info, "r") as src, target.open("xb") as out:
+                        while True:
+                            self._check()
+                            chunk = src.read(65536)
+                            if not chunk:
+                                break
+                            if written + len(chunk) > MAX_MEMBER_OUT or total_out + len(chunk) > MAX_TOTAL_OUT:
+                                raise ProbeError("actual decompressed-byte cap exceeded")
+                            out.write(chunk); written += len(chunk); total_out += len(chunk)
+                    if written != info.file_size:
+                        raise ProbeError("decompressed size differs from ZIP metadata")
+            return temp, {"members": selected, "bytes": total_out, "requests": self.requests, "received_bytes": self.received}
+        except BaseException:
+            if temp is not None:
+                shutil.rmtree(temp, ignore_errors=True)
+            raise
+        finally:
+            self.close()
+
+
+def _safe_member(info):
+    import stat
+    mode = (info.external_attr >> 16) & 0xffff
+    if stat.S_ISLNK(mode):
+        raise ProbeError("symlink entry rejected")
+    name = info.filename.replace("\\", "/")
+    if name.startswith("/") or name.startswith("//") or re.match(r"^[A-Za-z]:", name):
+        raise ProbeError("absolute/drive/UNC path rejected")
+    parts = name.rstrip("/").split("/")
+    if not parts or any(p in ("", ".", "..") for p in parts):
+        raise ProbeError("unsafe path component")
+    return "/".join(parts), parts
+
+
+def _reject_reparse(root, parent):
+    import stat
+    root = root.resolve()
+    current = root
+    for part in parent.relative_to(root).parts:
+        current /= part
+        st = current.lstat()
+        if stat.S_ISLNK(st.st_mode) or (hasattr(st, "st_file_attributes") and st.st_file_attributes & 0x400):
+            raise ProbeError("symlink/reparse destination rejected")
+
+
+class _RangeFile:
+    def __init__(self, remote): self.remote, self.pos = remote, 0
+    def seek(self, offset, whence=0):
+        if whence == 0: self.pos = offset
+        elif whence == 1: self.pos += offset
+        elif whence == 2: self.pos = self.remote.size + offset
+        else: raise ValueError("bad whence")
+        if self.pos < 0: raise OSError("negative seek")
+        return self.pos
+    def tell(self): return self.pos
+    def read(self, n=-1):
+        if n is None or n < 0: n = self.remote.size - self.pos
+        n = min(n, self.remote.size - self.pos)
+        data = self.remote.read(self.pos, n); self.pos += len(data); return data
+    def readable(self): return True
+    def seekable(self): return True
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--destination")
+    args = parser.parse_args(argv)
+    remote = RemoteZip()
+    try:
+        root, summary = remote.extract(args.destination)
+        print(f"members={summary['members']} bytes={summary['bytes']} requests={summary['requests']} received_bytes={summary['received_bytes']}")
+        print(f"extraction_root={root}")
+    except (ProbeError, OSError, zipfile.BadZipFile, zipfile.LargeZipFile) as exc:
+        print(f"probe failed: {type(exc).__name__}: {exc}")
+        return 1
+    finally:
+        remote.close()
+    return 0
+
+if __name__ == "__main__": raise SystemExit(main())
