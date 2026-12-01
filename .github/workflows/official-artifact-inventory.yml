@@ -1,12 +1,13 @@
 name: Official artifact metadata inventory (CI only)
 
 on:
-  workflow_call:
+  workflow_dispatch:
     inputs:
       confirm_inventory:
-        description: "Explicit owner confirmation for a no-extraction, metadata-only archive inventory"
+        description: "Run a separate, manual metadata-only archive inventory"
         type: boolean
         required: true
+        default: false
 
 permissions:
   contents: read
@@ -14,11 +15,11 @@ permissions:
 jobs:
   archive-inventory:
     if: >-
+      github.event_name == 'workflow_dispatch' &&
       inputs.confirm_inventory == true &&
       github.repository == 'SMlc666/entis-gls-godot' &&
-      github.actor == 'SMlc666' &&
-      github.ref == 'refs/heads/compat/native-runtime-audit' &&
-      github.workflow_ref == 'SMlc666/entis-gls-godot/.github/workflows/asset-free-runtime.yml@refs/heads/compat/native-runtime-audit'
+      github.ref == 'refs/heads/main' &&
+      github.workflow_ref == 'SMlc666/entis-gls-godot/.github/workflows/official-artifact-inventory.yml@refs/heads/main'
     runs-on: ubuntu-24.04
     permissions:
       contents: read

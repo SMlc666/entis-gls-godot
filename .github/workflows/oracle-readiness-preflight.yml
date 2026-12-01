@@ -20,6 +20,9 @@ jobs:
           persist-credentials: false
           fetch-depth: 1
 
+      - name: Run Oracle metadata synthetic structural guards
+        run: ./godot_port/tests/oracle_metadata_preflight_smoke.sh
+
       - name: Check metadata shape (no Oracle access)
         env:
           ORACLE_AUTHORIZATION_REF: ${{ vars.ORACLE_AUTHORIZATION_REF }}

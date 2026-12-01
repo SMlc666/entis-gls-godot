@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
-"""Structural guard for the manual Oracle hash-only transfer workflow.
+"""Structural guard for the separate manual Oracle hash-only workflow.
 
-Checks the workflow, shared downloader, caller gates, and representative unsafe
-mutations. This is not a general YAML security proof or sandbox; it never
-fetches the official archive, dispatches a job, launches a runtime, or accesses
-game assets.
+Checks the workflow, shared downloader, isolation from Runtime CI, and
+representative unsafe mutations. This is not a general YAML security proof or
+sandbox; it never fetches the official archive, dispatches a job, launches a
+runtime, or accesses game assets.
 """
 from __future__ import annotations
 
@@ -15,7 +15,7 @@ import sys
 ROOT = Path(__file__).resolve().parents[2]
 WORKFLOW = ROOT / ".github" / "workflows" / "official-artifact-hash-bootstrap.yml"
 HELPER = ROOT / "godot_port" / "tools" / "download_official_oracle_archive.sh"
-CALLER_WORKFLOW = ROOT / ".github" / "workflows" / "asset-free-runtime.yml"
+RUNTIME_WORKFLOW = ROOT / ".github" / "workflows" / "asset-free-runtime.yml"
 
 
 class GuardError(Exception):
@@ -106,11 +106,9 @@ def check_workflow_source(source: str) -> None:
     require(
         r'\Aon:\n  workflow_dispatch:\n    inputs:\n      confirm_download:\n'
         r'        description: "[^"]+"\n        type: boolean\n'
-        r'        required: true\n        default: false\n  workflow_call:\n    inputs:\n'
-        r'      confirm_download:\n        description: "[^"]+"\n'
-        r"        type: boolean\n        required: true\Z",
+        r"        required: true\n        default: false\Z",
         event_block,
-        "manual confirmation defaults false and reusable caller confirmation is required",
+        "standalone manual confirmation defaults false",
     )
     if "permissions:\n  contents: read" not in source:
         fail("top-level token permissions must be read-only")
@@ -118,19 +116,12 @@ def check_workflow_source(source: str) -> None:
     require(r"(?m)^    timeout-minutes: 260$", source, "bounded hash job timeout")
     require(
         r"(?ms)^    if: >-\n"
+        r"      github\.event_name == 'workflow_dispatch' &&\n"
         r"      inputs\.confirm_download == true &&\n"
-        r"      \(\n"
-        r"        \(\n"
-        r"          github\.ref == 'refs/heads/main' &&\n"
-        r"          github\.workflow_ref == 'SMlc666/entis-gls-godot/\.github/workflows/official-artifact-hash-bootstrap\.yml@refs/heads/main'\n"
-        r"        \) \|\|\n"
-        r"        \(\n"
-        r"          github\.ref == 'refs/heads/compat/native-runtime-audit' &&\n"
-        r"          github\.workflow_ref == 'SMlc666/entis-gls-godot/\.github/workflows/asset-free-runtime\.yml@refs/heads/compat/native-runtime-audit'\n"
-        r"        \)\n"
-        r"      \)$",
+        r"      github\.ref == 'refs/heads/main' &&\n"
+        r"      github\.workflow_ref == 'SMlc666/entis-gls-godot/\.github/workflows/official-artifact-hash-bootstrap\.yml@refs/heads/main'$",
         source,
-        "confirmed dispatch from main or exact same-repository caller ref",
+        "explicitly confirmed standalone main-branch dispatch",
     )
     jobs_start = source.find("\njobs:\n")
     if jobs_start < 0:
@@ -168,50 +159,27 @@ def check_workflow_source(source: str) -> None:
         fail("expected exactly one literal shell run block")
 
 
-def check_caller_source(source: str) -> None:
+def check_runtime_source(source: str) -> None:
     require(
-        r'(?ms)^  workflow_dispatch:\n    inputs:\n      hash_only_bootstrap:\n'
-        r'        description: "[^"\n]+"\n        type: boolean\n'
-        r"        required: true\n        default: false$",
+        r"(?ms)^on:\n  push:\n    branches: \[main\]\n"
+        r"  pull_request:\n    types: \[opened, synchronize, reopened\]\n"
+        r"  workflow_dispatch:\n    inputs:\n      regression_mode:",
         source,
-        "caller hash-only input defaults false",
+        "Runtime CI has only its normal and regression-mode triggers",
     )
-    require(
-        r"(?ms)^  official-artifact-hash-bootstrap:\n"
-        r"    name: Official artifact hash-only bootstrap\n"
-        r"    if: >-\n"
-        r"      github\.event_name == 'workflow_dispatch' &&\n"
-        r"      github\.ref == 'refs/heads/compat/native-runtime-audit' &&\n"
-        r"      inputs\.hash_only_bootstrap == true &&\n"
-        r"      inputs\.oracle_archive_inventory != true &&\n"
-        r"      github\.repository == 'SMlc666/entis-gls-godot'\n"
-        r"    uses: \.\/\.github\/workflows\/official-artifact-hash-bootstrap\.yml\n"
-        r"    with:\n      confirm_download: \$\{\{ inputs\.hash_only_bootstrap \}\}\n"
-        r"    permissions:\n      contents: read$",
-        source,
-        "same-repository manually gated local reusable workflow caller",
-    )
-    for job in ("synthetic-fixtures", "native-codec-fixtures"):
-        match = require(
-            rf"(?ms)^  {job}:\n.*?^    if: >-\n(?P<condition>.*?)(?=^    runs-on:)",
-            source,
-            f"{job} condition",
-        )
-        condition = match.group("condition")
-        if "inputs.hash_only_bootstrap != true" not in condition or "inputs.oracle_archive_inventory != true" not in condition:
-            fail(f"{job} does not skip artifact-only dispatches")
-    hash_job = source.split("  official-artifact-hash-bootstrap:", 1)[1].split("  official-artifact-inventory:", 1)[0]
-    inventory_job = source.split("  official-artifact-inventory:", 1)[1].split("  oracle-metadata-preflight:", 1)[0]
-    if "inputs.oracle_archive_inventory != true" not in hash_job or "inputs.hash_only_bootstrap != true" not in inventory_job:
-        fail("hash-only and inventory jobs are not mutually exclusive")
-    require(
-        r"(?ms)^  oracle-metadata-preflight:\n.*?^    if: >-\n"
-        r"      github\.event_name == 'pull_request' &&\n"
-        r"      github\.event\.action == 'labeled' &&\n"
-        r"      github\.event\.label\.name == 'oracle-preflight'",
-        source,
-        "metadata preflight remains label-only",
-    )
+    for forbidden in (
+        "hash_only_bootstrap",
+        "oracle_archive_inventory",
+        "official-artifact-hash-bootstrap.yml",
+        "official-artifact-inventory.yml",
+        "oracle_metadata_preflight",
+        "oracle-preflight",
+        "confirm_download",
+        "confirm_inventory",
+        "download_official_oracle_archive.sh",
+    ):
+        if forbidden in source:
+            fail(f"Oracle-only route leaked into Runtime CI: {forbidden}")
 
 
 def expect_rejected(label: str, checker, source: str) -> None:
@@ -225,13 +193,13 @@ def expect_rejected(label: str, checker, source: str) -> None:
 def main() -> None:
     workflow_source = WORKFLOW.read_text(encoding="utf-8")
     helper_source = HELPER.read_text(encoding="utf-8")
-    caller_source = CALLER_WORKFLOW.read_text(encoding="utf-8")
+    runtime_source = RUNTIME_WORKFLOW.read_text(encoding="utf-8")
     try:
         check_workflow_source(workflow_source)
         check_helper_source(helper_source)
-        check_caller_source(caller_source)
+        check_runtime_source(runtime_source)
         workflow_mutations = [
-            ("enable direct branch dispatch", workflow_source.replace("github.workflow_ref == 'SMlc666/entis-gls-godot/.github/workflows/asset-free-runtime.yml@refs/heads/compat/native-runtime-audit'", "true", 1)),
+            ("allow non-main workflow dispatch", workflow_source.replace("github.ref == 'refs/heads/main' &&\n      github.workflow_ref", "github.ref == 'refs/heads/compat/native-runtime-audit' &&\n      github.workflow_ref", 1)),
             ("remove explicit confirmation", workflow_source.replace("inputs.confirm_download == true", "true", 1)),
             ("default manual confirmation true", workflow_source.replace("        default: false", "        default: true", 1)),
             ("escalate token permissions", workflow_source.replace("      contents: read", "      contents: write", 1)),
@@ -260,14 +228,12 @@ def main() -> None:
             ("add external downloader", helper_source.replace("set -euo pipefail", "set -euo pipefail\nwget https://example.invalid/archive.zip", 1)),
             ("execute a runtime", helper_source.replace("set -euo pipefail", "set -euo pipefail\ngodot --headless", 1)),
         ]
-        caller_mutations = [
-            ("remove caller ref gate", caller_source.replace("      github.ref == 'refs/heads/compat/native-runtime-audit' &&\n", "", 1)),
-            ("remove caller confirmation", caller_source.replace("      inputs.hash_only_bootstrap == true &&\n", "      true &&\n", 1)),
-            ("use external reusable workflow", caller_source.replace("uses: ./.github/workflows/official-artifact-hash-bootstrap.yml", "uses: attacker/example/.github/workflows/hash.yml@main", 1)),
-            ("grant reusable workflow write access", caller_source.replace("      confirm_download: ${{ inputs.hash_only_bootstrap }}\n    permissions:\n      contents: read\n\n  official-artifact-inventory:", "      confirm_download: ${{ inputs.hash_only_bootstrap }}\n    permissions:\n      contents: write\n\n  official-artifact-inventory:", 1)),
-            ("run fixture suites on hash dispatch", caller_source.replace("inputs.hash_only_bootstrap != true", "inputs.hash_only_bootstrap == false", 1)),
-            ("allow both artifact-only jobs", caller_source.replace("inputs.oracle_archive_inventory != true", "true", 1)),
-            ("allow inventory alongside hash-only job", caller_source.replace("inputs.hash_only_bootstrap != true", "true", 1)),
+        runtime_mutations = [
+            ("re-add hash-only input", runtime_source.replace("      regression_mode:\n", "      hash_only_bootstrap:\n        type: boolean\n      regression_mode:\n", 1)),
+            ("re-add inventory input", runtime_source.replace("      regression_mode:\n", "      oracle_archive_inventory:\n        type: boolean\n      regression_mode:\n", 1)),
+            ("reconnect hash bootstrap workflow", runtime_source + "\n  official-artifact-hash-bootstrap:\n    uses: ./.github/workflows/official-artifact-hash-bootstrap.yml\n"),
+            ("reconnect inventory workflow", runtime_source + "\n  official-artifact-inventory:\n    uses: ./.github/workflows/official-artifact-inventory.yml\n"),
+            ("re-add label-triggered Oracle preflight", runtime_source + "\n  oracle-metadata-preflight:\n    if: github.event.label.name == 'oracle-preflight'\n"),
         ]
         for label, mutated in workflow_mutations:
             if mutated == workflow_source:
@@ -277,14 +243,14 @@ def main() -> None:
             if mutated == helper_source:
                 fail(f"helper mutation did not apply: {label}")
             expect_rejected(label, check_helper_source, mutated)
-        for label, mutated in caller_mutations:
-            if mutated == caller_source:
-                fail(f"caller mutation did not apply: {label}")
-            expect_rejected(label, check_caller_source, mutated)
+        for label, mutated in runtime_mutations:
+            if mutated == runtime_source:
+                fail(f"Runtime CI mutation did not apply: {label}")
+            expect_rejected(label, check_runtime_source, mutated)
     except GuardError as error:
         print(f"FAIL Oracle hash-bootstrap guard: {error}", file=sys.stderr)
         raise SystemExit(1) from error
-    count = len(workflow_mutations) + len(helper_mutations) + len(caller_mutations)
+    count = len(workflow_mutations) + len(helper_mutations) + len(runtime_mutations)
     print(f"PASS Oracle hash-bootstrap structure and {count} mutation guards")
 
 

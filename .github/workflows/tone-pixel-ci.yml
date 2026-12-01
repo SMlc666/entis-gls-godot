@@ -1,8 +1,6 @@
-name: Tone shader pixel regression
+name: Tone shader pixel regression (legacy manual)
 
 on:
-  push:
-  pull_request:
   workflow_dispatch:
 
 permissions:

@@ -8,12 +8,6 @@ on:
         type: boolean
         required: true
         default: false
-  workflow_call:
-    inputs:
-      confirm_download:
-        description: "Explicit caller confirmation for the hash-only download"
-        type: boolean
-        required: true
 
 permissions:
   contents: read
@@ -21,17 +15,10 @@ permissions:
 jobs:
   hash-only:
     if: >-
+      github.event_name == 'workflow_dispatch' &&
       inputs.confirm_download == true &&
-      (
-        (
-          github.ref == 'refs/heads/main' &&
-          github.workflow_ref == 'SMlc666/entis-gls-godot/.github/workflows/official-artifact-hash-bootstrap.yml@refs/heads/main'
-        ) ||
-        (
-          github.ref == 'refs/heads/compat/native-runtime-audit' &&
-          github.workflow_ref == 'SMlc666/entis-gls-godot/.github/workflows/asset-free-runtime.yml@refs/heads/compat/native-runtime-audit'
-        )
-      )
+      github.ref == 'refs/heads/main' &&
+      github.workflow_ref == 'SMlc666/entis-gls-godot/.github/workflows/official-artifact-hash-bootstrap.yml@refs/heads/main'
     runs-on: ubuntu-24.04
     permissions:
       contents: read
