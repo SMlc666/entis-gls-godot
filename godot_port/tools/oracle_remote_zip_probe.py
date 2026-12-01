@@ -34,6 +34,9 @@ MAX_SELECTED = 4096
 MAX_COMPRESSED = 64 * 1024 * 1024
 MAX_MEMBER_OUT = 128 * 1024 * 1024
 MAX_TOTAL_OUT = 512 * 1024 * 1024
+MAX_CANDIDATE_PATHS = 32
+MAX_CANDIDATE_OUTPUT = 8 * 1024
+PROJECT_SUFFIXES = {".sln", ".slnx", ".vcxproj"}
 PREFIXES = ("EntisGLS4.07.03/EntisGLS3/GLS3/", "EntisGLS4.07.03/EntisGLS3/ESL/", "EntisGLS4.07.03/Cotopha/Include/")
 SUFFIXES = {".sln", ".slnx", ".vcxproj", ".props", ".targets", ".filters", ".rc", ".c", ".cc", ".cpp", ".cxx", ".h", ".hh", ".hpp", ".hxx", ".asm", ".idl"}
 ETAG = re.compile(r'^"[!#-~]*"$')
@@ -378,6 +381,7 @@ class RemoteZip:
                 entries = zf.infolist()
                 if len(entries) > MAX_ENTRIES:
                     raise ProbeError("entry cap exceeded")
+                project_candidates = _project_candidates(entries)
                 for info in entries:
                     self._check()
                     normalized, parts = _safe_member(info)
@@ -420,13 +424,69 @@ class RemoteZip:
                             out.write(chunk); written += len(chunk); total_out += len(chunk)
                     if written != info.file_size:
                         raise ProbeError("decompressed size differs from ZIP metadata")
-            return temp, {"members": selected, "bytes": total_out, "requests": self.requests, "received_bytes": self.received}
+            return temp, {"members": selected, "bytes": total_out, "requests": self.requests, "received_bytes": self.received,
+                          "project_candidates": project_candidates}
         except BaseException:
             if temp is not None:
                 shutil.rmtree(temp, ignore_errors=True)
             raise
         finally:
             self.close()
+
+
+def _project_candidates(entries):
+    """Return a bounded, path-only summary of project candidates in the ZIP index."""
+    counts = {suffix: 0 for suffix in sorted(PROJECT_SUFFIXES)}
+    candidates = []
+    total = 0
+    for info in entries:
+        if info.is_dir():
+            continue
+        suffix = PurePosixPath(info.filename.replace("\\", "/")).suffix.lower()
+        if suffix not in counts:
+            continue
+        total += 1
+        counts[suffix] += 1
+        if len(candidates) < MAX_CANDIDATE_PATHS:
+            normalized, _ = _safe_member(info)
+            candidates.append(normalized)
+
+    truncated = total > len(candidates)
+    header = (f"project_candidates total={total} sln={counts['.sln']} "
+              f"slnx={counts['.slnx']} vcxproj={counts['.vcxproj']} "
+              f"shown={len(candidates)} truncated={str(truncated).lower()}")
+    lines = [header]
+    used = len((header + "\n").encode("utf-8"))
+    bounded = []
+    for path in candidates:
+        line = f"project_candidate_path={path}"
+        size = len((line + "\n").encode("utf-8"))
+        # Reserve room for an explicit truncation marker if not all candidates fit.
+        marker_size = len("project_candidates_truncated=true\n".encode("utf-8"))
+        if used + size + (marker_size if truncated or len(bounded) + 1 < len(candidates) else 0) > MAX_CANDIDATE_OUTPUT:
+            truncated = True
+            break
+        bounded.append(line)
+        used += size
+    if len(bounded) < total:
+        truncated = True
+    if truncated:
+        marker = "project_candidates_truncated=true"
+        marker_size = len((marker + "\n").encode("utf-8"))
+        while bounded and used + marker_size > MAX_CANDIDATE_OUTPUT:
+            removed = bounded.pop()
+            used -= len((removed + "\n").encode("utf-8"))
+        lines[0] = header.replace(f"shown={len(candidates)}", f"shown={len(bounded)}").replace(
+            f"truncated={str(total > len(candidates)).lower()}", "truncated=true")
+        lines.extend(bounded)
+        lines.append(marker)
+    else:
+        lines.extend(bounded)
+    output = "\n".join(lines)
+    if len((output + "\n").encode("utf-8")) > MAX_CANDIDATE_OUTPUT:
+        raise ProbeError("project candidate output bound exceeded")
+    return {"count": total, "sln": counts[".sln"], "slnx": counts[".slnx"],
+            "vcxproj": counts[".vcxproj"], "lines": lines}
 
 
 def _safe_member(info):
@@ -502,6 +562,8 @@ def main(argv=None):
     try:
         root, summary = remote.extract(args.destination)
         print(f"members={summary['members']} bytes={summary['bytes']} requests={summary['requests']} received_bytes={summary['received_bytes']}")
+        for line in summary["project_candidates"]["lines"]:
+            print(line)
         print(f"extraction_root={root}")
     except (ProbeError, OSError, zipfile.BadZipFile, zipfile.LargeZipFile) as exc:
         print(f"probe failed: {type(exc).__name__}: {exc}")

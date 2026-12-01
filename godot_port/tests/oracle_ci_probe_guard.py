@@ -72,6 +72,7 @@ def main():
     workflow = WORKFLOW.read_text(encoding='utf-8')
     scope = SCOPE.read_text(encoding='utf-8')
     probe = PROBE.read_text(encoding='utf-8')
+    source_probe = (ROOT / 'godot_port/tools/oracle_remote_zip_probe.py').read_text(encoding='utf-8')
 
     require('options: [quick-guards, full-regression, oracle-probe]' in workflow,
             'manual choice must expose oracle-probe')
@@ -107,6 +108,13 @@ def main():
             'build must be bounded and source probe must not launch SDK executables')
     require('oracle_remote_zip_probe.py' in probe and '--destination $sourceRoot' in probe,
             'probe must use the reviewed fixed-URL range reader')
+    require('MAX_CANDIDATE_PATHS = 32' in source_probe and 'MAX_CANDIDATE_OUTPUT = 8 * 1024' in source_probe,
+            'archive-index project inventory must retain strict path-count/output-byte bounds')
+    require('def _project_candidates(entries):' in source_probe and 'project_candidates_truncated=true' in source_probe
+            and 'project_candidate_path=' in source_probe,
+            'archive-index inventory must emit bounded path-only candidates and a truncation marker')
+    require('project_candidate_path=' in probe and 'project_candidates' in probe,
+            'CI log/summary must receive the bounded archive-index candidate paths and counts')
     violations = probe_violations(probe) + diagnostic_violations(probe)
     require(not violations, '; '.join(violations))
 

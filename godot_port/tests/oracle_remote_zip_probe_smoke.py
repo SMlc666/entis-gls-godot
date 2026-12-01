@@ -165,6 +165,34 @@ class RangeZipTests(unittest.TestCase):
             if root is not None:
                 import shutil; shutil.rmtree(root, ignore_errors=True)
 
+    def test_project_candidates_cover_archive_index_with_bounded_path_only_output(self):
+        outside = "EntisGLS4.07.03/Build/Hidden.sln"
+        entries = [(outside, b"SOURCE_SECRET_DO_NOT_PRINT", 0o100644)]
+        entries.extend((f"elsewhere/project-{index:02d}.vcxproj", b"project source secret", 0o100644)
+                       for index in range(40))
+        entries.append(("elsewhere/solution.slnx", b"solution source secret", 0o100644))
+        archive = make_zip(entries, junk=False)
+        self.server.close(); self.server = Server(archive)
+        client = self.client()
+        root = None
+        try:
+            root, summary = client.extract()
+            report = summary["project_candidates"]
+            rendered = "\n".join(report["lines"])
+            self.assertEqual((report["count"], report["sln"], report["slnx"], report["vcxproj"]), (42, 1, 1, 40))
+            self.assertIn("project_candidate_path=" + outside, rendered)
+            self.assertIn("project_candidates_truncated=true", rendered)
+            self.assertLessEqual(len(report["lines"]) - 2, probe.MAX_CANDIDATE_PATHS)
+            self.assertLessEqual(len((rendered + "\n").encode("utf-8")), probe.MAX_CANDIDATE_OUTPUT)
+            self.assertNotIn("SOURCE_SECRET", rendered)
+            self.assertNotIn("project source secret", rendered)
+            self.assertFalse((root / outside).exists(), "inventory must not extract candidates outside source allowlist")
+            self.assertEqual(report["count"], sum(report[key] for key in ("sln", "slnx", "vcxproj")))
+        finally:
+            client.close()
+            if root is not None:
+                import shutil; shutil.rmtree(root, ignore_errors=True)
+
     def test_selective_ranges_and_extraction(self):
         client = self.client()
         try:
