@@ -48,6 +48,9 @@ jobs:
       - name: Verify real-resource runner isolation with synthetic fixtures
         run: ./godot_port/tests/native_real_resource_runner_guard_smoke.sh
 
+      - name: Verify cross-process save runner failure guards with synthetic fixtures
+        run: ./godot_port/tests/asset_readonly_guard_failure_smoke.sh
+
       - name: Run explicit extension-free fixture allowlist
         run: ./godot_port/tests/run_asset_free_ci_smoke.sh --extension-free
 

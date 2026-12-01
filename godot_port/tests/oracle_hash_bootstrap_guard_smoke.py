@@ -8,7 +8,6 @@ fetches the archive, or accesses original game assets.
 
 from pathlib import Path
 import re
-import shlex
 import sys
 
 WORKFLOW_DIR = Path(__file__).resolve().parents[2] / ".github" / "workflows"
@@ -175,50 +174,78 @@ def check_source(source: str) -> None:
         "fixed official HTTPS source URL",
     )
     require(r"(?m)^readonly max_bytes=4000000000$", script, "fixed accepted byte limit")
+    require(r"(?m)^readonly total_timeout_seconds=3600$", script, "fixed overall transfer deadline")
+    require(r"(?m)^readonly attempt_timeout_seconds=1200$", script, "fixed per-attempt timeout")
+    require(r"(?m)^readonly max_attempts=4$", script, "fixed bounded retry count")
+    require(r"(?m)^readonly retry_delay_seconds=10$", script, "fixed retry delay")
     require(
-        r'(?m)^readonly archive="\$\{RUNNER_TEMP\}/EntisGLS4\.07\.03\.zip"$',
+        r'(?m)^if ! download_dir="\$\(mktemp -d -- "\$\{RUNNER_TEMP%/\}/entis-gls-hash\.XXXXXX"\)"; then$',
         script,
-        "archive confined to runner temporary storage",
+        "unique download directory under runner temporary storage",
     )
+    require(
+        r'(?m)^readonly archive="\$download_dir/EntisGLS4\.07\.03\.zip\.part"$',
+        script,
+        "partial archive confined to the unique temporary directory",
+    )
+    require(
+        r'(?m)^readonly response_headers="\$download_dir/response\.headers"$',
+        script,
+        "response headers confined to the unique temporary directory",
+    )
+    require(r"(?m)^trap 'rm -rf -- \"\$download_dir\"' EXIT$", script, "temporary directory cleanup trap")
     require(r'(?m)^ulimit -S -f "\$\(\(max_bytes / 1024\)\)"$', script, "soft per-file size limit")
     require(r'(?m)^ulimit -H -f "\$\(\(max_bytes / 1024\)\)"$', script, "hard per-file size limit")
-    require(r"(?m)^trap 'rm -f -- \"\$archive\"' EXIT$", script, "temporary-file cleanup trap")
-
+    require(
+        r"(?ms)^\s*curl_args=\(curl --fail --silent --show-error --location\n"
+        r"\s+--proto '=https' --proto-redir '=https' --max-redirs 0\n"
+        r'\s+--connect-timeout 20 --max-time "\$request_timeout"\n'
+        r'\s+--max-filesize "\$max_bytes" --header \'Accept-Encoding: identity\'\n'
+        r'\s+--dump-header "\$response_headers" --output "\$archive"\n'
+        r"\s+--write-out '%\{http_code\}'\)$",
+        script,
+        "fixed HTTPS transfer command with redirects denied and file output",
+    )
+    require(
+        r'(?m)^\s*curl_args\+=\(--continue-at - --header "If-Range: \$resume_etag"\)$',
+        script,
+        "resumption only with a saved If-Range validator",
+    )
+    require(r"(?m)^\s*while \(\( attempt < max_attempts \)\); do$", script, "bounded manual retry loop")
+    validation_init_index = script.find("response_validation_error=0")
+    retry_loop_index = script.find("while (( attempt < max_attempts )); do")
+    if validation_init_index < 0 or retry_loop_index < 0 or validation_init_index > retry_loop_index:
+        fail("response validation status must be initialized before retry control flow")
+    require(r"(?m)^\s*if \(\( remaining_seconds <= 0 \)\); then$", script, "overall transfer deadline enforcement")
+    if '[[ "$1" =~ ^\\"[!#-~]*\\"$ ]]' not in script:
+        fail("strong ETag validation missing")
+    for marker, description in (
+        ("--continue-at -", "range resumption"),
+        ('"$http_status" != 206', "206 response requirement for resumed bytes"),
+        ("^bytes[[:space:]]([0-9]+)-([0-9]+)/([0-9]+)$", "full Content-Range syntax validation"),
+        ('"$response_etag" != "$resume_etag"', "strong ETag consistency check"),
+        ('"$range_start" != "$bytes_before"', "exact Content-Range start validation"),
+        ('elif [[ "$http_status" == 200 ]]', "only HTTP 200 may supply fresh archive bytes/validators"),
+        ('elif (( curl_status == 22 )) && is_retryable_failure "$curl_status" "$http_status"', "only known transient HTTP errors may retry fresh attempts"),
+        ('&& (( bytes_after == 0 )); then', "fresh HTTP errors may retry only without body bytes"),
+        ("range_end_value + 1 != range_total_value", "complete Content-Range end validation"),
+        ("bytes_after != range_total_value", "final archive size matches the advertised total"),
+        ("bytes_after != bytes_before", "retryable HTTP error cannot append bytes to a partial archive"),
+        ("is_retryable_failure", "retryable transport/status allowlist"),
+        ("response_validation_error=1", "fail-closed response-validation handling"),
+    ):
+        if marker not in script:
+            fail(f"required transfer safety condition missing: {description}")
+    if "head -c" in script or "PIPESTATUS" in script or "| curl" in script:
+        fail("obsolete/unbounded stream-pipeline download path remains")
+    if 'http_status="$("${curl_args[@]}" 2>/dev/null)"' not in script:
+        fail("raw curl diagnostics must remain suppressed")
+    if script.count("curl_args=(curl") != 1 or re.search(r"(?m)^\s*curl(?:\s|$)", script):
+        fail("expected exactly one guarded curl argument array and no direct curl invocation")
+    for forbidden in ("wget ", "godot ", "wine ", "powershell", "yosuga.csx", ".noa", ".mei", ".eri", ".mio"):
+        if forbidden in script:
+            fail(f"forbidden external/runtime/game-resource surface in hash-only script: {forbidden}")
     normalized = script.replace("\\\n", " ")
-    pipeline_suffix = ' 2>/dev/null | head -c "$((max_bytes + 1))" > "$archive"'
-    curl_lines = [
-        line.strip() for line in normalized.splitlines() if line.strip().startswith("curl ")
-    ]
-    if len(curl_lines) != 1 or not curl_lines[0].endswith(pipeline_suffix):
-        fail("expected one curl command piped through the max-plus-one stream limiter")
-    curl_line = curl_lines[0]
-    curl_command = curl_line[: -len(pipeline_suffix)]
-    expected_curl_args = [
-        "curl",
-        "--fail",
-        "--silent",
-        "--show-error",
-        "--location",
-        "--proto",
-        "=https",
-        "--proto-redir",
-        "=https",
-        "--max-redirs",
-        "0",
-        "--connect-timeout",
-        "20",
-        "--max-time",
-        "3600",
-        "--max-filesize",
-        "$max_bytes",
-        "$source_url",
-    ]
-    try:
-        curl_args = shlex.split(curl_command)
-    except ValueError as error:
-        fail(f"could not parse active curl arguments: {error}")
-    if curl_args != expected_curl_args:
-        fail("active curl options differ from the fixed HTTPS/no-redirect contract")
 
     summary_match = require(
         r'(?ms)^\{\n(?P<body>.*?)^\} >> "\$GITHUB_STEP_SUMMARY"$',
@@ -233,62 +260,31 @@ def check_source(source: str) -> None:
         r"printf -- '- Effective URL: `%s`\n' \"$effective_url\"",
         r"printf -- '- SHA-256: `%s`\n' \"$digest\"",
         r"printf -- '- Size: `%s` bytes\n' \"$bytes\"",
+        r"printf -- '- Attempts: `%s`\n' \"$attempt\"",
+        r"printf -- '- HTTP status: `%s`\n' \"$http_status\"",
         r"printf -- '- Transfer duration: `%s` seconds\n' \"$elapsed_seconds\"",
         r"printf -- '- Timestamp (UTC): `%s`\n' \"$timestamp\"",
         r"printf -- '- Commit: `%s`\n' \"$COMMIT_SHA\"",
         r"printf -- '- Run: `%s` (attempt `%s`, ref `%s`)\n' \"$RUN_ID\" \"$RUN_ATTEMPT\" \"$REF_NAME\"",
-        r"printf '\n%s\n' 'The archive was only downloaded to runner temporary storage and hashed; it was not extracted, inspected, installed, built, launched, or executed. It is deleted on exit. This is not Oracle readiness or compatibility evidence.'",
+        r"printf '\n%s\n' 'The archive was only downloaded to runner temporary storage and hashed; it was not extracted, inspected, installed, built, launched, or executed. It is deleted on exit. This is not Oracle readiness or compatibility evidence.'"
     ]
     expected_summary_lines = [line.replace(r'\"', '"') for line in expected_summary_lines]
     if summary_lines != expected_summary_lines:
         fail("summary block differs from the reviewed metadata-only output allowlist")
 
-    active_lines = [
-        line.strip()
-        for line in normalized.splitlines()
-        if line.strip() and not line.lstrip().startswith("#")
-    ]
-    curl_invocations = re.findall(r"(?m)^\s*curl(?:\s|$)", "\n".join(active_lines))
-    if active_lines.count(curl_line) != 1 or len(curl_invocations) != 1:
-        fail("expected exactly one fixed curl invocation")
-    summary_start = active_lines.index("{")
-    summary_end = active_lines.index('} >> "$GITHUB_STEP_SUMMARY"')
-    if summary_end <= summary_start:
-        fail("summary redirection is malformed")
-    active_lines[summary_start : summary_end + 1] = ["<summary-block>"]
-    active_lines[active_lines.index(curl_line)] = "<curl-command>"
-    expected_lines = [
-        "set -euo pipefail",
-        "readonly source_url='https://www.entis.jp/gls/bin/EntisGLS4.07.03.zip'",
-        "readonly max_bytes=4000000000",
-        'readonly archive="${RUNNER_TEMP}/EntisGLS4.07.03.zip"',
-        "trap 'rm -f -- \"$archive\"' EXIT",
-        'ulimit -S -f "$((max_bytes / 1024))"',
-        'ulimit -H -f "$((max_bytes / 1024))"',
-        "download_started=$SECONDS",
-        "set +e",
-        "<curl-command>",
-        'pipeline_status=("${PIPESTATUS[@]}")',
-        "set -e",
-        'elapsed_seconds="$((SECONDS - download_started))"',
-        'curl_status="${pipeline_status[0]}"',
-        'limiter_status="${pipeline_status[1]}"',
-        'bytes="$(stat --format=\'%s\' -- "$archive" 2>/dev/null || printf \'0\')"',
-        "if (( curl_status != 0 || limiter_status != 0 )); then",
-        "printf 'Hash-only download failed: curl_exit=%s limiter_exit=%s bytes_written=%s elapsed_seconds=%s; raw curl diagnostics suppressed.\\n' \"$curl_status\" \"$limiter_status\" \"$bytes\" \"$elapsed_seconds\" >&2",
-        "exit 1",
-        "fi",
-        "if (( bytes <= 0 || bytes > max_bytes )); then",
-        "echo 'Downloaded file size is outside the configured limit.' >&2",
-        "exit 1",
-        "fi",
-        'effective_url="$source_url"',
-        'digest="$(sha256sum -- "$archive" | cut -d \' \' -f 1)"',
-        'timestamp="$(date -u \'+%Y-%m-%dT%H:%M:%SZ\')"',
-        "<summary-block>",
-    ]
-    if active_lines != expected_lines:
-        fail("active shell statements differ from the reviewed hash-only command allowlist")
+    if normalized.count('} >> "$GITHUB_STEP_SUMMARY"') != 1:
+        fail("expected one summary-only metadata output block")
+    if re.search(r"(?m)^\s*curl(?:\s|$)", script):
+        fail("unexpected direct curl command outside the reviewed argument array")
+    failure_index = script.find("if (( curl_status != 0 || response_validation_error != 0 )); then")
+    size_check_index = script.find("if (( bytes <= 0 || bytes > max_bytes )); then")
+    digest_index = script.find('digest="$(sha256sum -- "$archive"')
+    if min(failure_index, size_check_index, digest_index) < 0 or not (
+        failure_index < size_check_index < digest_index
+    ):
+        fail("hashing must occur only after successful transfer and final size validation")
+    if "GITHUB_STEP_SUMMARY" not in script[digest_index:]:
+        fail("hash summary must only follow successful transfer validation")
 
 
 def check_caller_source(source: str) -> None:
@@ -371,11 +367,54 @@ def main() -> None:
                 ),
             ),
             (
-                "remove the stream sentinel byte",
-                source.replace('head -c "$((max_bytes + 1))"', 'head -c "$max_bytes"', 1),
+                "remove byte-range resumption",
+                source.replace(
+                    'curl_args+=(--continue-at - --header "If-Range: $resume_etag")',
+                    'curl_args+=(--header "If-Range: $resume_etag")',
+                    1,
+                ),
             ),
-            ("remove bounded transfer timeout", source.replace("--max-time 3600", "--max-time 0", 1)),
-            ("expose raw curl diagnostics", source.replace("2>/dev/null | head -c", "2>&1 | head -c", 1)),
+            (
+                "remove strong ETag consistency validation",
+                source.replace('|| "$response_etag" != "$resume_etag"', "|| true", 1),
+            ),
+            (
+                "remove Content-Range offset validation",
+                source.replace('[[ "$range_start" != "$bytes_before"', '[[ "$range_start" == "$bytes_before"', 1),
+            ),
+            (
+                "accept unexpected initial HTTP success status",
+                source.replace('elif [[ "$http_status" == 200 ]]', 'elif [[ "$http_status" != 200 ]]', 1),
+            ),
+            (
+                "accept a truncated successful range response",
+                source.replace("range_end_value + 1 != range_total_value", "range_end_value + 1 == range_total_value", 1),
+            ),
+            (
+                "ignore the final archive size against Content-Range total",
+                source.replace("bytes_after != range_total_value", "bytes_after == range_total_value", 1),
+            ),
+            (
+                "remove total transfer deadline",
+                source.replace("readonly total_timeout_seconds=3600", "readonly total_timeout_seconds=0", 1),
+            ),
+            (
+                "remove per-attempt timeout",
+                source.replace("readonly attempt_timeout_seconds=1200", "readonly attempt_timeout_seconds=0", 1),
+            ),
+            ("remove bounded retry count", source.replace("readonly max_attempts=4", "readonly max_attempts=0", 1)),
+            (
+                "leave response validation status uninitialized",
+                source.replace("response_validation_error=0", "response_validation_error=missing", 1),
+            ),
+            (
+                "retry a fresh HTTP error with body bytes",
+                source.replace("&& (( bytes_after == 0 )); then", "&& (( bytes_after >= 0 )); then", 1),
+            ),
+            (
+                "expose raw curl diagnostics",
+                source.replace('http_status="$("${curl_args[@]}" 2>/dev/null)"', 'http_status="$("${curl_args[@]}" 2>&1)"', 1),
+            ),
             (
                 "disable the soft kernel file-size limit",
                 source.replace('ulimit -S -f "$((max_bytes / 1024))"', "ulimit -S -f unlimited", 1),

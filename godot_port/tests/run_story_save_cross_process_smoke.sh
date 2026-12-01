@@ -99,6 +99,7 @@ path_is_within() {
   local parent="${2%/}/"
   [[ "$path" == "$parent"* ]]
 }
+source "$SCRIPT_DIR/resource_run_root_policy.sh"
 
 ASSETS_BEFORE=""
 METADATA_BEFORE=""
@@ -208,44 +209,7 @@ fi
 
 REPO_ROOT="$(git -C "$PROJECT_DIR" rev-parse --show-toplevel)"
 REPO_ROOT="$(cd "$REPO_ROOT" && pwd -P)"
-if [[ ${Y2K_RUN_PARENT+x} ]]; then
-  RUN_PARENT_CANDIDATES=("$Y2K_RUN_PARENT")
-else
-  RUN_PARENT_CANDIDATES=("/home" "${TMPDIR:-/tmp}" "/tmp" "/var/tmp")
-fi
-for candidate in "${RUN_PARENT_CANDIDATES[@]}"; do
-  if [[ ! -d "$candidate" || ! -w "$candidate" || ! -x "$candidate" ]]; then
-    if [[ ${Y2K_RUN_PARENT+x} ]]; then
-      echo "FAIL Y2K_RUN_PARENT must be an existing writable/searchable directory: $candidate" >&2
-      exit 2
-    fi
-    continue
-  fi
-  if ! candidate_real="$(realpath -e -- "$candidate")"; then
-    if [[ ${Y2K_RUN_PARENT+x} ]]; then
-      echo "FAIL Could not canonicalize Y2K_RUN_PARENT: $candidate" >&2
-      exit 2
-    fi
-    continue
-  fi
-  if path_is_within "$candidate_real" "$REPO_ROOT" || path_is_within "$candidate_real" "$PROJECT_DIR" \
-      || path_is_within "$candidate_real" "$GAME_DIR"; then
-    if [[ ${Y2K_RUN_PARENT+x} ]]; then
-      echo "FAIL Y2K_RUN_PARENT overlaps a protected repository/project/game tree: $candidate_real" >&2
-      exit 2
-    fi
-    continue
-  fi
-  if RUN_ROOT="$(mktemp -d "$candidate_real/yzk-story-save-cross-process.XXXXXX" 2>/dev/null)"; then
-    break
-  fi
-  if [[ ${Y2K_RUN_PARENT+x} ]]; then
-    echo "FAIL Could not create run root under Y2K_RUN_PARENT: $candidate_real" >&2
-    exit 2
-  fi
-done
-if [[ -z "$RUN_ROOT" ]]; then
-  echo "FAIL Could not create a sandbox run root; source manifests will still be checked on exit" >&2
+if ! RUN_ROOT="$(y2k_create_resource_run_root "yzk-story-save-cross-process" "$REPO_ROOT" "$GAME_DIR" "$PROJECT_DIR")"; then
   exit 2
 fi
 if ! chmod 700 "$RUN_ROOT"; then

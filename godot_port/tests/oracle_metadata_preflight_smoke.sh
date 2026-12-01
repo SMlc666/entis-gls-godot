@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Synthetic guard tests only: fake metadata, no network or Oracle/runtime access.
+# Synthetic guard tests only: fake metadata and loopback HTTP only; no external network or Oracle/runtime access.
 set -euo pipefail
 
 readonly CHECKER="$(cd "$(dirname "${BASH_SOURCE[0]}")/../tools" && pwd)/oracle_metadata_preflight.sh"
@@ -116,6 +116,8 @@ if [[ "$checker_source" =~ \$\( ]] || [[ "$checker_source" == *'`'* ]] || \
 fi
 
 # Static policy guard only: it never dispatches the workflow or accesses assets.
-python3 "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/oracle_hash_bootstrap_guard_smoke.py"
+TEST_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+python3 "$TEST_DIR/oracle_hash_bootstrap_guard_smoke.py"
+python3 "$TEST_DIR/oracle_hash_bootstrap_transfer_smoke.py"
 
-printf '%s\n' 'Oracle metadata preflight and hash-bootstrap static guards passed.'
+printf '%s\n' 'Oracle metadata preflight, hash-bootstrap static guards, and loopback transfer smoke passed.'

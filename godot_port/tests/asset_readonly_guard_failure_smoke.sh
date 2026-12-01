@@ -5,7 +5,11 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 RUNNER="$SCRIPT_DIR/run_story_save_cross_process_smoke.sh"
 PROJECT_DIR="$(cd "$SCRIPT_DIR/.." && pwd -P)"
 REPO_ROOT="$(git -C "$PROJECT_DIR" rev-parse --show-toplevel)"
-FIXTURE_ROOT="$(mktemp -d "${TMPDIR:-/tmp}/yzk-asset-readonly-guard.XXXXXX")"
+source "$SCRIPT_DIR/resource_run_root_policy.sh"
+FIXTURE_ROOT="$(
+  unset Y2K_RUN_PARENT
+  y2k_create_resource_run_root "yzk-asset-readonly-guard" "$REPO_ROOT" "$PROJECT_DIR"
+)"
 chmod 755 "$FIXTURE_ROOT"
 PRESERVED_ROOTS=()
 
@@ -128,6 +132,7 @@ run_failure_case "missing-Godot preflight" "/definitely/missing/godot" "Godot ex
 CLEAN_ROOT="$FIXTURE_ROOT/clean-checkout"
 mkdir -p "$CLEAN_ROOT/project/tests" "$FIXTURE_ROOT/clean-runs"
 cp "$RUNNER" "$CLEAN_ROOT/project/tests/run_story_save_cross_process_smoke.sh"
+cp "$SCRIPT_DIR/resource_run_root_policy.sh" "$CLEAN_ROOT/project/tests/resource_run_root_policy.sh"
 git -C "$CLEAN_ROOT" init -q
 set +e
 clean_output="$(GODOT_BIN="/bin/true" Y2K_RUN_PARENT="$FIXTURE_ROOT/clean-runs" \
@@ -145,12 +150,12 @@ fi
 printf 'PASS clean-checkout story staging creates absent copied .godot cache before permissions.\n'
 
 # An explicit parent is authoritative: protected, nonexistent, and uncreatable choices fail closed.
-for candidate in "$REPO_ROOT" "$PROJECT_DIR" "$GAME_DIR" "$FIXTURE_ROOT/missing-parent"; do
+for candidate in "$REPO_ROOT" "$PROJECT_DIR" "$GAME_DIR" "/tmp" "$FIXTURE_ROOT/missing-parent"; do
   set +e
   output="$(Y2K_RUN_PARENT="$candidate" Y2K_KEEP_TEST_ARTIFACTS=1 "$RUNNER" "$GAME_DIR" 2>&1)"
   status=$?
   set -e
-  if [[ "$status" -eq 0 ]] || ! grep -Eq 'FAIL Y2K_RUN_PARENT|FAIL Could not create run root under Y2K_RUN_PARENT' <<< "$output"; then
+  if [[ "$status" -eq 0 ]] || ! grep -Eq 'FAIL (Y2K_RUN_PARENT|Resource smoke run parent)' <<< "$output"; then
     echo "FAIL Explicit unsafe Y2K_RUN_PARENT was not rejected: $candidate" >&2
     printf '%s\n' "$output" >&2
     exit 1

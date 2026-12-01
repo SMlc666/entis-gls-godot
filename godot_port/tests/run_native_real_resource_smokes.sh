@@ -9,9 +9,9 @@ Runs the fixed real-resource native runtime smoke allowlist against an isolated,
 read-only staged copy of the game and Godot project. The original game directory
 is used only to validate/copy resources and compare before/after manifests.
 
-Set GODOT_BIN to select Godot 4.7, Y2K_RUN_PARENT to select an external temp
-parent, Y2K_TEST_USER to select the unprivileged child user when run as root,
-and Y2K_KEEP_TEST_ARTIFACTS=1 to retain logs/manifests/staging for inspection.
+Set GODOT_BIN to select Godot 4.7, Y2K_RUN_PARENT to select a writable,
+disk-backed run-root parent under /home, Y2K_TEST_USER to select the unprivileged
+child user when run as root, and Y2K_KEEP_TEST_ARTIFACTS=1 to retain artifacts.
 EOF
 }
 
@@ -114,6 +114,7 @@ path_is_within() {
   local parent="${2%/}/"
   [[ "$path" == "$parent"* ]]
 }
+source "$SCRIPT_DIR/resource_run_root_policy.sh"
 
 ASSETS_BEFORE=""
 METADATA_BEFORE=""
@@ -269,28 +270,7 @@ if [[ "$EUID" -eq 0 ]]; then
   RUN_AS_UNPRIVILEGED=1
 fi
 
-RUN_PARENT_CANDIDATES=()
-if [[ ${Y2K_RUN_PARENT+x} ]]; then
-  RUN_PARENT_CANDIDATES=("$Y2K_RUN_PARENT")
-else
-  RUN_PARENT_CANDIDATES=("/home" "${TMPDIR:-/tmp}" "/tmp" "/var/tmp")
-fi
-for candidate in "${RUN_PARENT_CANDIDATES[@]}"; do
-  [[ -n "$candidate" && -d "$candidate" && -w "$candidate" && -x "$candidate" ]] || continue
-  if ! candidate_real="$(realpath -e -- "$candidate")"; then
-    continue
-  fi
-  if path_is_within "$candidate_real" "$REPO_ROOT" || path_is_within "$candidate_real" "$GAME_DIR" \
-      || path_is_within "$candidate_real" "$PROJECT_DIR"; then
-    continue
-  fi
-  if RUN_ROOT="$(mktemp -d "$candidate_real/yzk-native-real-resource.XXXXXX" 2>/dev/null)"; then
-    break
-  fi
-  RUN_ROOT=""
-done
-if [[ -z "$RUN_ROOT" ]]; then
-  echo "FAIL Could not create a run root outside the checkout and game directory" >&2
+if ! RUN_ROOT="$(y2k_create_resource_run_root "yzk-native-real-resource" "$REPO_ROOT" "$GAME_DIR" "$PROJECT_DIR")"; then
   exit 2
 fi
 chmod 700 "$RUN_ROOT"

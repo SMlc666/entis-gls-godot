@@ -4,7 +4,21 @@ set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
 REPO_ROOT="$(git -C "$SCRIPT_DIR/.." rev-parse --show-toplevel)"
 RUNNER="$SCRIPT_DIR/run_native_real_resource_smokes.sh"
-FIXTURE_ROOT="$(mktemp -d "${TMPDIR:-/tmp}/yzk-real-resource-runner-guard.XXXXXX")"
+STORY_RUNNER="$SCRIPT_DIR/run_story_save_cross_process_smoke.sh"
+source "$SCRIPT_DIR/resource_run_root_policy.sh"
+FIXTURE_ROOT="$(
+  unset Y2K_RUN_PARENT
+  y2k_create_resource_run_root "yzk-real-resource-runner-guard" "$REPO_ROOT"
+)"
+FIXTURE_FSTYPE="$(stat -f -c '%T' -- "$FIXTURE_ROOT")"
+if ! y2k_is_disk_backed_filesystem "$FIXTURE_FSTYPE"; then
+  echo "FAIL Guard fixture root filesystem is not on the disk-backed allowlist: $FIXTURE_ROOT ($FIXTURE_FSTYPE)" >&2
+  exit 2
+fi
+case "$FIXTURE_ROOT/" in
+  /home/*) ;;
+  *) echo "FAIL Guard fixture root escaped /home: $FIXTURE_ROOT" >&2; exit 2 ;;
+esac
 chmod 755 "$FIXTURE_ROOT"
 GAME_DIR="$FIXTURE_ROOT/game"
 RUN_PARENT="$FIXTURE_ROOT/runs"
@@ -182,11 +196,18 @@ remember_runner_root() {
   esac
 }
 
+if ! grep -Fq 'source "$SCRIPT_DIR/resource_run_root_policy.sh"' "$STORY_RUNNER" \
+    || ! grep -Fq 'y2k_create_resource_run_root "yzk-story-save-cross-process"' "$STORY_RUNNER"; then
+  echo "FAIL Story save runner does not use the shared disk-backed /home run-root policy" >&2
+  exit 1
+fi
+printf 'PASS story-save runner shares the disk-backed /home run-root policy\n'
+
 # Bad CLI and symlinked source paths must reject before staging or invoking Godot.
 require_failure "missing argument" "Usage:" "$RUNNER"
 
 # Explicit parent values never fall back to a default external location.
-for candidate in "$REPO_ROOT" "$SCRIPT_DIR/.." "$GAME_DIR" "$FIXTURE_ROOT/missing-parent"; do
+for candidate in "$REPO_ROOT" "$SCRIPT_DIR/.." "$GAME_DIR" "/tmp" "$FIXTURE_ROOT/missing-parent"; do
   require_failure "explicit unsafe run parent ($candidate)" "FAIL" \
     env GODOT_BIN="$FAKE_SUCCESS" Y2K_RUN_PARENT="$candidate" "$RUNNER" "$GAME_DIR"
 done
@@ -206,6 +227,34 @@ EOF
 chmod 755 "$STAT_BIN/stat"
 require_failure "native runner injected stat failure" "Could not create original game asset metadata baseline" \
   env PATH="$STAT_BIN:$PATH" REAL_STAT="$REAL_STAT" GODOT_BIN="$FAKE_SUCCESS" \
+    Y2K_RUN_PARENT="$RUN_PARENT" "$RUNNER" "$GAME_DIR"
+TMPFS_STAT_BIN="$FIXTURE_ROOT/tmpfs-stat-bin"
+mkdir -p "$TMPFS_STAT_BIN"
+cat > "$TMPFS_STAT_BIN/stat" <<'EOF'
+#!/usr/bin/env bash
+if [[ "${1:-}" == "-f" ]]; then
+  printf '%s\n' tmpfs
+  exit 0
+fi
+exec "$REAL_STAT" "$@"
+EOF
+chmod 755 "$TMPFS_STAT_BIN/stat"
+require_failure "tmpfs resource run-parent rejection" "not on the disk-backed allowlist" \
+  env PATH="$TMPFS_STAT_BIN:$PATH" REAL_STAT="$REAL_STAT" GODOT_BIN="$FAKE_SUCCESS" \
+    Y2K_RUN_PARENT="$RUN_PARENT" "$RUNNER" "$GAME_DIR"
+OVERLAY_STAT_BIN="$FIXTURE_ROOT/overlay-stat-bin"
+mkdir -p "$OVERLAY_STAT_BIN"
+cat > "$OVERLAY_STAT_BIN/stat" <<'EOF'
+#!/usr/bin/env bash
+if [[ "${1:-}" == "-f" ]]; then
+  printf '%s\n' overlay
+  exit 0
+fi
+exec "$REAL_STAT" "$@"
+EOF
+chmod 755 "$OVERLAY_STAT_BIN/stat"
+require_failure "unknown overlay resource run-parent rejection" "not on the disk-backed allowlist" \
+  env PATH="$OVERLAY_STAT_BIN:$PATH" REAL_STAT="$REAL_STAT" GODOT_BIN="$FAKE_SUCCESS" \
     Y2K_RUN_PARENT="$RUN_PARENT" "$RUNNER" "$GAME_DIR"
 ln -s "$GAME_DIR" "$FIXTURE_ROOT/game-link"
 require_failure "symlinked source component" "Refusing symlinked game-directory path component" \

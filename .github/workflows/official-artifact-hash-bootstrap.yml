@@ -47,29 +47,181 @@ jobs:
           set -euo pipefail
           readonly source_url='https://www.entis.jp/gls/bin/EntisGLS4.07.03.zip'
           readonly max_bytes=4000000000
-          readonly archive="${RUNNER_TEMP}/EntisGLS4.07.03.zip"
-          trap 'rm -f -- "$archive"' EXIT
+          readonly total_timeout_seconds=3600
+          readonly attempt_timeout_seconds=1200
+          readonly max_attempts=4
+          readonly retry_delay_seconds=10
+          if ! download_dir="$(mktemp -d -- "${RUNNER_TEMP%/}/entis-gls-hash.XXXXXX")"; then
+            echo 'Could not create isolated hash-download directory.' >&2
+            exit 1
+          fi
+          readonly download_dir
+          readonly archive="$download_dir/EntisGLS4.07.03.zip.part"
+          readonly response_headers="$download_dir/response.headers"
+          trap 'rm -rf -- "$download_dir"' EXIT
 
-          # Bash ulimit -f uses 1024-byte blocks; set both limits to this byte-exact cap.
-          # The kernel refuses an over-cap write; head consumes a sentinel byte to detect it.
+          # Bash ulimit -f uses 1024-byte blocks; both limits are the exact byte cap.
+          # Keep a hard on-disk bound even if the server omits Content-Length.
           ulimit -S -f "$((max_bytes / 1024))"
           ulimit -H -f "$((max_bytes / 1024))"
-          # Fixed public URL; never follow redirects to a different endpoint.
-          # Cap transfer size and duration. Keep raw curl diagnostics out of logs/summary.
+
+          header_value() {
+            local wanted="${1,,}"
+            awk -v wanted="$wanted" '
+              {
+                line = $0
+                sub(/\r$/, "", line)
+                colon = index(line, ":")
+                if (colon > 0 && tolower(substr(line, 1, colon - 1)) == wanted) {
+                  value = substr(line, colon + 1)
+                  sub(/^[[:space:]]+/, "", value)
+                  last = value
+                }
+              }
+              END { if (last != "") print last }
+            ' "$response_headers"
+          }
+          is_strong_etag() {
+            [[ "$1" =~ ^\"[!#-~]*\"$ ]]
+          }
+          is_retryable_failure() {
+            local curl_exit="$1" status="$2"
+            case "$curl_exit" in
+              5|6|7|16|18|28|35|52|55|56|92) return 0 ;;
+              22)
+                case "$status" in
+                  408|429|500|502|503|504) return 0 ;;
+                esac
+                ;;
+            esac
+            return 1
+          }
+
+          # Each attempt is a separate curl process so --continue-at recalculates
+          # the current file offset. Resume only with a strong ETag and If-Range;
+          # without one, discard partial bytes and retry from byte zero.
+          : > "$archive"
           download_started=$SECONDS
-          set +e
-          curl --fail --silent --show-error --location \
-            --proto '=https' --proto-redir '=https' --max-redirs 0 \
-            --connect-timeout 20 --max-time 3600 --max-filesize "$max_bytes" \
-            "$source_url" 2>/dev/null | head -c "$((max_bytes + 1))" > "$archive"
-          pipeline_status=("${PIPESTATUS[@]}")
-          set -e
+          attempt=0
+          curl_status=0
+          http_status=000
+          resume_etag=''
+          response_validation_error=0
+          while (( attempt < max_attempts )); do
+            attempt=$((attempt + 1))
+            bytes_before="$(stat --format='%s' -- "$archive" 2>/dev/null || printf '0')"
+            if (( bytes_before > 0 )) && [[ -z "$resume_etag" ]]; then
+              : > "$archive"
+              bytes_before=0
+            fi
+            elapsed_seconds="$((SECONDS - download_started))"
+            remaining_seconds="$((total_timeout_seconds - elapsed_seconds))"
+            if (( remaining_seconds <= 0 )); then
+              curl_status=28
+              http_status=000
+              break
+            fi
+            request_timeout="$attempt_timeout_seconds"
+            if (( remaining_seconds < request_timeout )); then
+              request_timeout="$remaining_seconds"
+            fi
+            : > "$response_headers"
+            curl_args=(curl --fail --silent --show-error --location
+              --proto '=https' --proto-redir '=https' --max-redirs 0
+              --connect-timeout 20 --max-time "$request_timeout"
+              --max-filesize "$max_bytes" --header 'Accept-Encoding: identity'
+              --dump-header "$response_headers" --output "$archive"
+              --write-out '%{http_code}')
+            if (( bytes_before > 0 )); then
+              curl_args+=(--continue-at - --header "If-Range: $resume_etag")
+            fi
+            curl_args+=("$source_url")
+            set +e
+            http_status="$("${curl_args[@]}" 2>/dev/null)"
+            curl_status=$?
+            set -e
+            if [[ ! "$http_status" =~ ^[0-9]{3}$ ]]; then
+              http_status=000
+            fi
+            bytes_after="$(stat --format='%s' -- "$archive" 2>/dev/null || printf '0')"
+            response_validation_error=0
+            if (( bytes_before > 0 )); then
+              response_etag="$(header_value etag)"
+              content_range="$(header_value content-range)"
+              if (( curl_status == 22 )); then
+                # --fail suppresses HTTP error bodies; retain the partial archive
+                # only if this transient status did not append any bytes.
+                if (( bytes_after != bytes_before )); then
+                  response_validation_error=1
+                  break
+                fi
+              elif [[ "$http_status" != 206 || "$response_etag" != "$resume_etag" \
+                  || ! "$content_range" =~ ^bytes[[:space:]]([0-9]+)-([0-9]+)/([0-9]+)$ ]]; then
+                response_validation_error=1
+                break
+              else
+                range_start="${BASH_REMATCH[1]}"
+                range_end="${BASH_REMATCH[2]}"
+                range_total="${BASH_REMATCH[3]}"
+                if [[ "$range_start" != "$bytes_before" || ${#range_end} -gt 10 \
+                    || ${#range_total} -gt 10 ]]; then
+                  response_validation_error=1
+                  break
+                fi
+                range_end_value="$((10#$range_end))"
+                range_total_value="$((10#$range_total))"
+                if (( range_total_value <= 0 || range_total_value > max_bytes \
+                    || range_end_value < bytes_before || range_end_value >= range_total_value \
+                    || bytes_after < bytes_before || bytes_after > range_end_value + 1 )); then
+                  response_validation_error=1
+                  break
+                fi
+                if (( curl_status == 0 )) && (( range_end_value + 1 != range_total_value \
+                    || bytes_after != range_total_value )); then
+                  response_validation_error=1
+                  break
+                fi
+              fi
+            elif [[ "$http_status" == 200 ]]; then
+              candidate_etag="$(header_value etag)"
+              if is_strong_etag "$candidate_etag"; then
+                resume_etag="$candidate_etag"
+              else
+                resume_etag=''
+              fi
+            elif [[ "$http_status" == 000 ]] && (( curl_status != 0 )); then
+              # No HTTP response means no validator is trusted; a retry starts at byte zero.
+              resume_etag=''
+            elif (( curl_status == 22 )) && is_retryable_failure "$curl_status" "$http_status" \
+                && (( bytes_after == 0 )); then
+              # A transient HTTP error may retry, but its response cannot contribute bytes or ETag.
+              : > "$archive"
+              bytes_after=0
+              resume_etag=''
+            else
+              # Never preserve bytes from a fresh response that was not HTTP 200.
+              response_validation_error=1
+              break
+            fi
+            if (( response_validation_error != 0 )); then
+              break
+            fi
+            if (( curl_status == 0 )); then
+              break
+            fi
+            if ! is_retryable_failure "$curl_status" "$http_status" \
+                || (( attempt >= max_attempts || bytes_after >= max_bytes )); then
+              break
+            fi
+            if (( SECONDS - download_started + retry_delay_seconds >= total_timeout_seconds )); then
+              break
+            fi
+            sleep "$retry_delay_seconds"
+          done
           elapsed_seconds="$((SECONDS - download_started))"
-          curl_status="${pipeline_status[0]}"
-          limiter_status="${pipeline_status[1]}"
           bytes="$(stat --format='%s' -- "$archive" 2>/dev/null || printf '0')"
-          if (( curl_status != 0 || limiter_status != 0 )); then
-            printf 'Hash-only download failed: curl_exit=%s limiter_exit=%s bytes_written=%s elapsed_seconds=%s; raw curl diagnostics suppressed.\n' "$curl_status" "$limiter_status" "$bytes" "$elapsed_seconds" >&2
+          if (( curl_status != 0 || response_validation_error != 0 )); then
+            printf 'Hash-only download failed: curl_exit=%s http_status=%s validation_error=%s attempts=%s bytes_written=%s elapsed_seconds=%s; raw curl diagnostics suppressed.\n' "$curl_status" "$http_status" "$response_validation_error" "$attempt" "$bytes" "$elapsed_seconds" >&2
             exit 1
           fi
           if (( bytes <= 0 || bytes > max_bytes )); then
@@ -87,6 +239,8 @@ jobs:
             printf -- '- Effective URL: `%s`\n' "$effective_url"
             printf -- '- SHA-256: `%s`\n' "$digest"
             printf -- '- Size: `%s` bytes\n' "$bytes"
+            printf -- '- Attempts: `%s`\n' "$attempt"
+            printf -- '- HTTP status: `%s`\n' "$http_status"
             printf -- '- Transfer duration: `%s` seconds\n' "$elapsed_seconds"
             printf -- '- Timestamp (UTC): `%s`\n' "$timestamp"
             printf -- '- Commit: `%s`\n' "$COMMIT_SHA"
