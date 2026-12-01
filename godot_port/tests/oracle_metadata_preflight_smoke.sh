@@ -119,5 +119,7 @@ fi
 TEST_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 python3 "$TEST_DIR/oracle_hash_bootstrap_guard_smoke.py"
 python3 "$TEST_DIR/oracle_hash_bootstrap_transfer_smoke.py"
+python3 "$TEST_DIR/oracle_artifact_inventory_guard_smoke.py"
+python3 "$TEST_DIR/oracle_archive_inventory_smoke.py"
 
-printf '%s\n' 'Oracle metadata preflight, hash-bootstrap static guards, and loopback transfer smoke passed.'
+printf '%s\n' 'Oracle metadata preflight, hash-bootstrap, and archive-inventory synthetic guards passed.'

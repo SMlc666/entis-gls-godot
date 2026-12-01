@@ -11,6 +11,11 @@ on:
         type: boolean
         required: true
         default: false
+      oracle_archive_inventory:
+        description: "Run only the owner-confirmed CI metadata inventory of the pinned Oracle ZIP"
+        type: boolean
+        required: true
+        default: false
 
 permissions:
   contents: read
@@ -19,7 +24,7 @@ jobs:
   synthetic-fixtures:
     name: Synthetic fixtures (Godot 4.7, no game resources)
     if: >-
-      (github.event_name != 'workflow_dispatch' || inputs.hash_only_bootstrap != true) &&
+      (github.event_name != 'workflow_dispatch' || (inputs.hash_only_bootstrap != true && inputs.oracle_archive_inventory != true)) &&
       (github.event_name != 'pull_request' ||
       github.event.action != 'labeled' ||
       github.event.label.name != 'oracle-preflight')
@@ -57,7 +62,7 @@ jobs:
   native-codec-fixtures:
     name: Native codec fixtures (Linux x86_64, no game resources)
     if: >-
-      (github.event_name != 'workflow_dispatch' || inputs.hash_only_bootstrap != true) &&
+      (github.event_name != 'workflow_dispatch' || (inputs.hash_only_bootstrap != true && inputs.oracle_archive_inventory != true)) &&
       (github.event_name != 'pull_request' ||
       github.event.action != 'labeled' ||
       github.event.label.name != 'oracle-preflight')
@@ -107,11 +112,27 @@ jobs:
       github.event_name == 'workflow_dispatch' &&
       github.ref == 'refs/heads/compat/native-runtime-audit' &&
       inputs.hash_only_bootstrap == true &&
+      inputs.oracle_archive_inventory != true &&
       github.repository == 'SMlc666/entis-gls-godot'
     uses: ./.github/workflows/official-artifact-hash-bootstrap.yml
     with:
       confirm_download: ${{ inputs.hash_only_bootstrap }}
     permissions: {}
+
+  official-artifact-inventory:
+    name: Official artifact metadata inventory (CI only)
+    if: >-
+      github.event_name == 'workflow_dispatch' &&
+      github.ref == 'refs/heads/compat/native-runtime-audit' &&
+      inputs.oracle_archive_inventory == true &&
+      inputs.hash_only_bootstrap != true &&
+      github.repository == 'SMlc666/entis-gls-godot' &&
+      github.actor == 'SMlc666'
+    uses: ./.github/workflows/official-artifact-inventory.yml
+    with:
+      confirm_inventory: ${{ inputs.oracle_archive_inventory }}
+    permissions:
+      contents: read
 
   oracle-metadata-preflight:
     name: Oracle metadata preflight (metadata only)

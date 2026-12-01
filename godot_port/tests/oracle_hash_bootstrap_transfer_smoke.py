@@ -18,7 +18,7 @@ from tempfile import TemporaryDirectory
 from threading import Thread
 from typing import Any
 
-from oracle_hash_bootstrap_guard_smoke import WORKFLOW, extract_script
+from oracle_hash_bootstrap_guard_smoke import HELPER
 
 SOURCE_URL = "https://www.entis.jp/gls/bin/EntisGLS4.07.03.zip"
 MAX_BYTES = 2 * 1024 * 1024
@@ -35,11 +35,13 @@ def build_server(mode: str, payload: bytes = PAYLOAD) -> tuple[ThreadingHTTPServ
         def log_message(self, *_args: object) -> None:
             pass
 
-        def send_partial_then_close(self, body: bytes, etag: str | None, status: int = 200) -> None:
+        def send_partial_then_close(self, body: bytes, etag: str | None, status: int = 200, last_modified: str | None = None) -> None:
             self.send_response(status)
             self.send_header("Content-Length", str(len(body)))
             if etag is not None:
                 self.send_header("ETag", etag)
+            if last_modified is not None:
+                self.send_header("Last-Modified", last_modified)
             self.end_headers()
             try:
                 self.wfile.write(body[:CUT])
@@ -109,16 +111,34 @@ def build_server(mode: str, payload: bytes = PAYLOAD) -> tuple[ThreadingHTTPServ
                 return
 
             if number == 1:
-                etag = None if mode == "no-validator" else '"fixture-v1"'
-                self.send_partial_then_close(payload, etag)
+                etag = None if mode in ("no-validator", "last-modified", "changed-last-modified", "invalid-last-modified") else '"fixture-v1"'
+                modified = "Wed, 21 Oct 2015 07:28:00 GMT" if mode in ("last-modified", "changed-last-modified", "strong-etag-precedence") else None
+                if mode == "invalid-last-modified":
+                    modified = "Wed, 21 Oct 2015 07:28:00 UTC"
+                self.send_partial_then_close(payload, etag, last_modified=modified)
                 return
 
-            if mode == "no-validator":
+            if mode == "no-response-resumed" and number == 2:
+                # Close the resumed connection before sending any HTTP response.
+                self.connection.shutdown(socket.SHUT_RDWR)
+                self.close_connection = True
+                return
+
+            if mode in ("no-validator", "invalid-last-modified"):
                 self.send_full(payload, None)
                 return
 
             if mode == "changed-etag":
                 self.send_full(payload, '"fixture-v2"')
+                return
+
+            if mode == "changed-last-modified":
+                self.send_response(206)
+                self.send_header("Content-Length", str(len(payload) - CUT))
+                self.send_header("Content-Range", f"bytes {CUT}-{len(payload) - 1}/{len(payload)}")
+                self.send_header("Last-Modified", "Thu, 22 Oct 2015 07:28:00 GMT")
+                self.end_headers()
+                self.wfile.write(payload[CUT:])
                 return
 
             if mode == "ignore-range":
@@ -130,7 +150,8 @@ def build_server(mode: str, payload: bytes = PAYLOAD) -> tuple[ThreadingHTTPServ
             content_end = len(payload) - 1
             if mode == "truncated-success-range":
                 content_end = min(start + 999, len(payload) - 1)
-            if request["if_range"] != '"fixture-v1"':
+            expected_validator = "Wed, 21 Oct 2015 07:28:00 GMT" if mode == "last-modified" else '"fixture-v1"'
+            if request["if_range"] != expected_validator:
                 self.send_full(payload, '"fixture-v2"')
                 return
             self.send_response(206)
@@ -140,7 +161,10 @@ def build_server(mode: str, payload: bytes = PAYLOAD) -> tuple[ThreadingHTTPServ
                 "Content-Range",
                 f"bytes {content_start}-{content_end}/{len(payload)}",
             )
-            self.send_header("ETag", '"fixture-v1"')
+            if mode == "last-modified":
+                self.send_header("Last-Modified", expected_validator)
+            else:
+                self.send_header("ETag", '"fixture-v1"')
             self.end_headers()
             try:
                 self.wfile.write(body)
@@ -157,9 +181,8 @@ def build_server(mode: str, payload: bytes = PAYLOAD) -> tuple[ThreadingHTTPServ
     return server, requests
 
 
-def render_workflow_script(url: str) -> str:
-    source = WORKFLOW.read_text(encoding="utf-8")
-    script = extract_script(source)
+def render_download_script(url: str) -> str:
+    script = HELPER.read_text(encoding="utf-8")
     replacements = {
         f"readonly source_url='{SOURCE_URL}'": f"readonly source_url='{url}'",
         "--proto '=https' --proto-redir '=https'": "--proto '=http' --proto-redir '=http'",
@@ -171,14 +194,14 @@ def render_workflow_script(url: str) -> str:
     }
     for old, new in replacements.items():
         if old not in script:
-            raise RuntimeError(f"workflow test substitution did not match: {old}")
+            raise RuntimeError(f"transfer test substitution did not match: {old}")
         script = script.replace(old, new, 1)
     if SOURCE_URL in script or "https://www.entis.jp" in script:
         raise RuntimeError("synthetic transfer script still contains the official source URL")
     return script
 
 
-def run_case(mode: str, success: bool, payload: bytes = PAYLOAD) -> tuple[subprocess.CompletedProcess[str], str, list[dict[str, Any]]]:
+def run_case(mode: str, success: bool, payload: bytes = PAYLOAD, expected_attempts: int = 2) -> tuple[subprocess.CompletedProcess[str], str, list[dict[str, Any]]]:
     server, requests = build_server(mode, payload)
     thread = Thread(target=server.serve_forever, daemon=True)
     thread.start()
@@ -188,14 +211,13 @@ def run_case(mode: str, success: bool, payload: bytes = PAYLOAD) -> tuple[subpro
             root = Path(temp_root)
             runner_temp = root / "runner-temp"
             runner_temp.mkdir()
-            summary = root / "step-summary.md"
+            archive = runner_temp / "synthetic.zip"
             url = f"http://127.0.0.1:{server.server_port}/synthetic.zip"
-            script = render_workflow_script(url)
+            script = render_download_script(url)
             env = os.environ.copy()
             env.update(
                 {
                     "RUNNER_TEMP": str(runner_temp),
-                    "GITHUB_STEP_SUMMARY": str(summary),
                     "COMMIT_SHA": "synthetic-commit",
                     "RUN_ID": "synthetic-run",
                     "RUN_ATTEMPT": "1",
@@ -203,7 +225,7 @@ def run_case(mode: str, success: bool, payload: bytes = PAYLOAD) -> tuple[subpro
                 }
             )
             result = subprocess.run(
-                ["bash", "--noprofile", "--norc", "-e", "-u", "-o", "pipefail", "-c", script],
+                ["bash", "--noprofile", "--norc", "-e", "-u", "-o", "pipefail", "-c", script, "transfer-smoke", str(archive)],
                 env=env,
                 stdout=subprocess.PIPE,
                 stderr=subprocess.PIPE,
@@ -211,29 +233,37 @@ def run_case(mode: str, success: bool, payload: bytes = PAYLOAD) -> tuple[subpro
                 timeout=45,
                 check=False,
             )
-            summary_text = summary.read_text(encoding="utf-8") if summary.exists() else ""
-            leftovers = list(runner_temp.iterdir())
-            if leftovers:
-                raise AssertionError(f"workflow EXIT trap left temporary files: {leftovers}")
+            metadata = result.stdout.strip()
             if success:
                 if result.returncode != 0:
                     raise AssertionError(
                         f"{mode}: expected successful transfer, exit={result.returncode}; "
                         f"stdout={result.stdout!r}, stderr={result.stderr!r}"
                     )
-                digest = sha256(payload).hexdigest()
-                if f"- SHA-256: `{digest}`" not in summary_text:
-                    raise AssertionError(f"{mode}: summary digest did not match the synthetic payload")
-                if f"- Size: `{len(payload)}` bytes" not in summary_text:
-                    raise AssertionError(f"{mode}: summary size did not match the synthetic payload")
-                if "- Attempts: `2`" not in summary_text:
-                    raise AssertionError(f"{mode}: expected a second transfer attempt")
+                fields = metadata.split("\t")
+                if len(fields) != 7:
+                    raise AssertionError(f"{mode}: expected seven metadata fields, got {metadata!r}")
+                _source_url, _effective_url, digest, byte_count, attempts, _status, _elapsed = fields
+                if digest != sha256(payload).hexdigest():
+                    raise AssertionError(f"{mode}: digest did not match the synthetic payload")
+                if int(byte_count) != len(payload):
+                    raise AssertionError(f"{mode}: size did not match the synthetic payload")
+                if attempts != str(expected_attempts):
+                    raise AssertionError(f"{mode}: expected {expected_attempts} transfer attempts, got {attempts}")
+                if not archive.is_file() or archive.read_bytes() != payload:
+                    raise AssertionError(f"{mode}: successful transfer did not preserve exact payload bytes")
+                archive.unlink()
             else:
                 if result.returncode == 0:
                     raise AssertionError(f"{mode}: unsafe/mismatched response was accepted")
-                if "SHA-256" in summary_text:
-                    raise AssertionError(f"{mode}: failed transfer produced a hash summary")
-            return result, summary_text, requests
+                if metadata:
+                    raise AssertionError(f"{mode}: failed transfer unexpectedly emitted metadata")
+                if archive.exists():
+                    raise AssertionError(f"{mode}: failed transfer left a partial archive")
+            leftovers = list(runner_temp.iterdir())
+            if leftovers:
+                raise AssertionError(f"transfer helper left temporary files: {leftovers}")
+            return result, metadata, requests
     finally:
         server.shutdown()
         server.server_close()
@@ -256,12 +286,38 @@ def main() -> None:
         raise AssertionError(f"resume did not use a validated byte range: {requests}")
     print("PASS loopback retry resumes at the exact offset with matching strong ETag")
 
+    _result, _summary, requests = run_case("no-response-resumed", success=True, expected_attempts=3)
+    expected_resume = {"range": f"bytes={CUT}-", "if_range": '"fixture-v1"'}
+    if len(requests) != 3 or any(
+        request["range"] != expected_resume["range"] or request["if_range"] != expected_resume["if_range"]
+        for request in requests[1:]
+    ):
+        raise AssertionError(f"no-response retry did not retain the exact validated resume request: {requests}")
+    print("PASS loopback no-response resumed failure retries at the unchanged offset and verifies exact payload/digest")
+
+    result, _summary, requests = run_case("last-modified", success=True)
+    if len(requests) != 2 or requests[1]["range"] != f"bytes={CUT}-" \
+            or requests[1]["if_range"] != "Wed, 21 Oct 2015 07:28:00 GMT":
+        raise AssertionError(f"Last-Modified resume did not use validated If-Range: {requests}")
+    print("PASS loopback retry resumes with strictly validated Last-Modified")
+
+    _result, _summary, requests = run_case("strong-etag-precedence", success=True)
+    if len(requests) != 2 or requests[1]["range"] != f"bytes={CUT}-" \
+            or requests[1]["if_range"] != '"fixture-v1"':
+        raise AssertionError(f"strong ETag did not take precedence over Last-Modified: {requests}")
+    print("PASS loopback strong ETag takes precedence over simultaneously present Last-Modified")
+
+    _result, _summary, requests = run_case("invalid-last-modified", success=True)
+    if len(requests) != 2 or requests[1]["range"] is not None or requests[1]["if_range"] is not None:
+        raise AssertionError(f"invalid Last-Modified incorrectly authorized resume: {requests}")
+    print("PASS loopback noncanonical Last-Modified restarts from byte zero")
+
     result, _summary, requests = run_case("no-validator", success=True)
     if len(requests) != 2 or requests[1]["range"] is not None or requests[1]["if_range"] is not None:
         raise AssertionError(f"missing validator did not restart from byte zero: {requests}")
     print("PASS loopback retry restarts safely when no strong ETag is available")
 
-    for mode in ("changed-etag", "ignore-range", "bad-content-range"):
+    for mode in ("changed-etag", "changed-last-modified", "ignore-range", "bad-content-range"):
         _result, _summary, requests = run_case(mode, success=False)
         if len(requests) != 2 or requests[1]["range"] != f"bytes={CUT}-":
             raise AssertionError(f"{mode}: expected exactly one validated resume attempt: {requests}")
