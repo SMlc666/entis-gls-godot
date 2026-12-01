@@ -71,7 +71,6 @@ class Server:
             def do_HEAD(self):
                 self.send_head()
             def do_GET(self):
-                if owner.mode == "slow-headers": time.sleep(0.5)
                 if owner.drop_gets:
                     owner.drop_gets -= 1
                     self.close_connection = True
@@ -85,6 +84,11 @@ class Server:
                     self.send_response(400); self.send_header("Content-Length", "0"); self.end_headers(); return
                 owner.ranges.append((a, b))
                 body = owner.archive[a:b+1]
+                if owner.mode == "slow-headers":
+                    headers = (f"HTTP/1.1 206 Partial Content\r\nContent-Length: {len(body)}\r\nContent-Range: bytes {a}-{b}/{len(owner.archive)}\r\nETag: {owner.validator}\r\nConnection: close\r\n\r\n").encode()
+                    for byte in headers:
+                        self.connection.sendall(bytes((byte,))); time.sleep(0.01)
+                    return
                 self.send_response(200 if owner.mode == "ignore-range" else 206)
                 declared_length = len(body) + (1 if owner.mode == "oversize" else -1 if owner.mode == "bad-content-length" else 0)
                 self.send_header("Content-Length", str(declared_length))
@@ -98,8 +102,9 @@ class Server:
                 if owner.mode == "encoded": self.send_header("Content-Encoding", "gzip")
                 self.end_headers()
                 if owner.mode == "slow-body":
-                    self.wfile.write(body[:1]); self.wfile.flush(); time.sleep(0.5)
-                    self.wfile.write(body[1:]); return
+                    for offset in range(0, len(body), 4096):
+                        self.wfile.write(body[offset:offset + 4096]); self.wfile.flush(); time.sleep(0.01)
+                    return
                 if owner.mode == "short": self.wfile.write(body[:-1])
                 elif owner.mode == "oversize": self.wfile.write(body + b"x")
                 else: self.wfile.write(body)
@@ -327,13 +332,25 @@ class RangeZipTests(unittest.TestCase):
             with self.subTest(sentinel_offset=offset):
                 mutant = bytearray(base); struct.pack_into(fmt, mutant, cd_off + offset, sentinel); inspect(mutant)
 
-        # ZIP64 locator and record signatures in the legal EOCD comment area,
-        # while all classic EOCD fields remain ordinary.
-        for signature in (bytes.fromhex("504b0607"), bytes.fromhex("504b0606")):
-            mutant = bytearray(base); e = mutant.rfind(bytes.fromhex("504b0506"))
-            mutant[e + 20:e + 22] = (4).to_bytes(2, "little")
-            mutant.extend(signature)
-            inspect(mutant)
+        # A real ZIP64 record and locator immediately precede a classic EOCD
+        # whose fields remain ordinary. The ZIP64 record points to the original CD.
+        mutant = bytearray(base); e = mutant.rfind(bytes.fromhex("504b0506"))
+        disk_n, count, cd_size, cd_start = struct.unpack_from("<HHII", mutant, e + 8)
+        zip64_off = e
+        record = struct.pack("<4sQHHIIQQQQ", b"PK\x06\x06", 44, 45, 45, 0, 0, disk_n, count, cd_size, cd_start)
+        locator = struct.pack("<4sIQI", b"PK\x06\x07", 0, zip64_off, 1)
+        mutant[e:e] = record + locator
+        inspect(mutant)
+
+        # The byte patterns by themselves are legal EOCD comment content.
+        comment = bytearray(base); e = comment.rfind(bytes.fromhex("504b0506"))
+        comment[e + 20:e + 22] = (8).to_bytes(2, "little")
+        comment.extend(bytes.fromhex("504b0607504b0606"))
+        self.server.close(); self.server = Server(bytes(comment))
+        c = self.client()
+        try:
+            c.head(); c.directory()
+        finally: c.close()
 
     def test_safe_windows_component_names(self):
         bad = ["foo:bar.cpp", "NUL.cpp", "nul.txt", "COM1.h", "lpt9.asm", "CON .txt", "AUX...", "trailing.", "trailing ", "bad<name.cpp", 'bad"name.cpp', "bad|name.cpp", "bad?name.cpp", "bad*name.cpp", "bad" + chr(1) + ".cpp"]

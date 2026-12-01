@@ -15,6 +15,7 @@ import shutil
 import socket
 import struct
 import tempfile
+import threading
 import time
 from urllib.parse import urlsplit
 import zipfile
@@ -110,6 +111,17 @@ class RemoteZip:
             raise ProbeError("request budget exceeded")
         self.requests += 1
         conn, path = self._conn()
+        # Socket timeouts limit inactivity; this watchdog enforces the absolute
+        # operation deadline when a peer slow-drips headers or body bytes.
+        def interrupt():
+            sock = conn.sock
+            if sock is not None:
+                try: sock.shutdown(socket.SHUT_RDWR)
+                except OSError: pass
+            conn.close()
+        watchdog = threading.Timer(max(0.001, self._remaining()), interrupt)
+        watchdog.daemon = True
+        watchdog.start()
         try:
             conn.request(method, path, headers={"Accept-Encoding": "identity", "Connection": "close", **headers})
             if conn.sock is not None:
@@ -122,16 +134,26 @@ class RemoteZip:
                 raise ProbeError("redirect rejected")
             if response.getheader("Content-Encoding", "identity").lower() != "identity":
                 raise ProbeError("encoded response rejected")
-            return conn, response
+            return conn, response, watchdog
         except BaseException:
+            watchdog.cancel(); watchdog.join(timeout=0.1)
             conn.close()
             raise
+
+    @staticmethod
+    def _close_request(conn, response, watchdog):
+        watchdog.cancel()
+        try:
+            response.close()
+        finally:
+            conn.close()
+            watchdog.join(timeout=0.1)
 
     def head(self):
         last = None
         for attempt in range(3):
             try:
-                conn, r = self._request("HEAD", {})
+                conn, r, watchdog = self._request("HEAD", {})
                 try:
                     if r.status != 200:
                         raise ProbeError("HEAD must return 200")
@@ -144,7 +166,7 @@ class RemoteZip:
                     self.validator = _validator(r.headers)
                     return
                 finally:
-                    r.close(); conn.close()
+                    self._close_request(conn, r, watchdog)
             except ProbeError:
                 raise
             except (OSError, http.client.HTTPException) as e:
@@ -167,7 +189,7 @@ class RemoteZip:
         for attempt in range(3):
             try:
                 vname, vvalue = self.validator
-                conn, r = self._request("GET", {"Range": f"bytes={block_start}-{block_end}", "If-Range": vvalue})
+                conn, r, watchdog = self._request("GET", {"Range": f"bytes={block_start}-{block_end}", "If-Range": vvalue})
                 try:
                     if r.status != 206:
                         raise ProbeError("range response must be 206")
@@ -209,7 +231,7 @@ class RemoteZip:
                         self.cache.popitem(last=False)
                     return bytes(data[start - block_start:end - block_start + 1])
                 finally:
-                    r.close(); conn.close()
+                    self._close_request(conn, r, watchdog)
             except ProbeError:
                 raise
             except (OSError, http.client.HTTPException, socket.timeout) as e:
@@ -241,9 +263,23 @@ class RemoteZip:
             raise ProbeError("unsupported/malformed EOCD")
         if count == 0xffff or cd_size == 0xffffffff or cd_off == 0xffffffff:
             raise ProbeError("ZIP64 sentinel values are not accepted")
-        # ZIP64 locator/record signatures are forbidden even when a malformed
-        # archive leaves the classic EOCD fields populated with ordinary values.
-        if b"PK\x06\x07" in tail or b"PK\x06\x06" in tail:
+        # ZIP64 locator, if present, occupies exactly the 20 bytes immediately
+        # before classic EOCD. Validate its pointed-to record structurally; an
+        # EOCD comment may contain these same bytes without being a ZIP64 archive.
+        eocd_abs = self.size - tail_len + pos
+        if pos >= 20 and tail[pos - 20:pos - 16] == b"PK\x06\x07":
+            locator = tail[pos - 20:pos]
+            _, zip64_disk, zip64_off, disks = struct.unpack("<4sIQI", locator)
+            if zip64_disk != 0 or disks != 1 or zip64_off + 56 > eocd_abs - 20:
+                raise ProbeError("malformed ZIP64 locator")
+            record = self.read(zip64_off, 56)
+            sig, record_size, made, needed, disk, cd_disk, disk_n64, count64, cd_size64, cd_off64 = struct.unpack("<4sQHHIIQQQQ", record)
+            if sig != b"PK\x06\x06" or record_size < 44 or zip64_off + 12 + record_size != eocd_abs - 20:
+                raise ProbeError("malformed ZIP64 EOCD record")
+            if disk != 0 or cd_disk != 0 or disk_n64 != count64:
+                raise ProbeError("malformed ZIP64 EOCD counts/disks")
+            if count64 > MAX_ENTRIES or cd_size64 > MAX_CDIR or cd_off64 + cd_size64 > zip64_off:
+                raise ProbeError("ZIP64 central directory exceeds bounds")
             raise ProbeError("ZIP64 EOCD structures are not accepted")
         if count > MAX_ENTRIES or cd_size > MAX_CDIR or cd_off + cd_size > self.size:
             raise ProbeError("central directory exceeds bounds")
