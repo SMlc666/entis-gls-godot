@@ -8,6 +8,8 @@ ROOT = Path(__file__).resolve().parents[2]
 WORKFLOW = ROOT / '.github/workflows/asset-free-runtime.yml'
 SCOPE = ROOT / 'godot_port/tools/runtime_ci_scope.sh'
 PROBE = ROOT / 'godot_port/tools/oracle_sdk_source_build_probe.ps1'
+EXPECTED_INCLUDE_XPATH = "//*[local-name()='IncludePath' or local-name()='AdditionalIncludeDirectories' or local-name()='IncludePaths']"
+EXPECTED_GLS3_PROJECT = 'EntisGLS4.07.03/Makes/GLS4_VS2022/GLS3_VS2005/GLS3_VS2005.vcxproj'
 
 
 def require(condition, message):
@@ -104,7 +106,150 @@ def diagnostic_violations(probe):
     return errors
 
 
+def include_diagnostic_violations(probe):
+    errors = []
+    staging = re.search(r'function Write-StagingIncludeDiagnostics\b(?P<body>.*?)(?=\nfunction )', probe, re.S)
+    body = staging.group('body') if staging else ''
+    metadata = re.search(r'function Write-ProjectIncludeMetadata\b(?P<body>.*?)(?=\nfunction )', probe, re.S)
+    xml = metadata.group('body') if metadata else ''
+    if not staging:
+        errors.append('staging/include diagnostics must use a dedicated bounded function')
+    if not re.search(r"Get-ChildItem -LiteralPath \$SourceDirectory -Directory -Filter 'oracle-probe-\*'", body):
+        errors.append('extraction root must be resolved from oracle-probe-* child directories')
+    if '$children.Count -ne 1' not in body:
+        errors.append('extraction root must be unique and directly beneath source root')
+    exact_parent_check = (
+        'if ([System.IO.Path]::GetDirectoryName($extractionRoot) -ne '
+        '(Resolve-Path -LiteralPath $SourceDirectory).Path) {'
+    )
+    if exact_parent_check not in body:
+        errors.append('resolved extraction root must be checked as a direct child of the resolved source directory')
+    expected_paths = ('EntisGLS4.07.03/EntisGLS3/erisalib/Include/eritypes.h',
+                      'EntisGLS4.07.03/EntisGLS3/erisalib/Include/experi.inc')
+    dependency_loop = re.search(
+        r'foreach\s*\(\s*\$relativePath\s+in\s+@\((?P<items>.*?)\)\s*\)', body, re.S)
+    if not dependency_loop:
+        errors.append('dependency paths must be contained in a literal foreach array')
+    else:
+        items = dependency_loop.group('items')
+        literals = re.findall(r"'([^']*)'", items)
+        residue = re.sub(r"'[^']*'", '', items)
+        if tuple(literals) != expected_paths or residue.strip(' \t\r\n,'):
+            errors.append('staging diagnostic must check exactly the two approved dependency paths')
+    if 'Test-Path -LiteralPath (Join-Path $extractionRoot $nativeRelativePath) -PathType Leaf' not in body:
+        errors.append('dependency checks must use the resolved extraction child root')
+    expected_projects = (
+        'EntisGLS4.07.03/Makes/GLS4_VS2022/ESL_NEW/ESL_NEW.vcxproj',
+        EXPECTED_GLS3_PROJECT,
+    )
+    project_loop = re.search(r'foreach\s*\(\s*\$project\s+in\s+@\((?P<items>.*?)\)\s*\)', body, re.S)
+    if not project_loop:
+        errors.append('project metadata inventory must use a literal exact-path list')
+    else:
+        items = project_loop.group('items')
+        paths = tuple(re.findall(r"RelativePath\s*=\s*'([^']*)'", items))
+        residue = re.sub(r"RelativePath\s*=\s*'[^']*'", '', items)
+        names = tuple(re.findall(r"Name\s*=\s*'([^']*)'", items))
+        residue = re.sub(r"Name\s*=\s*'[^']*'", '', residue)
+        if paths != expected_projects or names != ('ESL_NEW.vcxproj', 'GLS3_VS2005.vcxproj') or re.sub(r"@\{|\}|,|;|\s", '', residue):
+            errors.append('project metadata inventory must contain only the two exact approved paths and names')
+    if 'Join-Path $extractionRoot $project.RelativePath.Replace' not in body:
+        errors.append('approved project paths must resolve beneath the extraction root')
+    if '$matches.Count -ne 1' not in body or '$matches[0].PSIsContainer' not in body:
+        errors.append('missing, ambiguous, or non-file exact project paths must fail safely')
+    if re.search(r'Select-Object\s+-First\s+1|Where-Object\s*\{\s*\$_.Name\s+-eq', body, re.I):
+        errors.append('project selection must not choose an arbitrary filename match')
+    if not metadata:
+        errors.append('project metadata inventory must use a dedicated bounded parser')
+    for token in ('$maxFileBytes = 1024 * 1024', '$maxRecords = 24', '$maxValueLength = 240',
+                  '$maxOutputBytes = 4 * 1024', '$recordOutputLimit = $maxOutputBytes - 256',
+                  '[System.Xml.DtdProcessing]::Prohibit',
+                  '$settings.XmlResolver = $null', '$document.XmlResolver = $null',
+                  '$document.Load($reader)', '$document.SelectNodes(', '$node.InnerText',
+                  'Write-Status $record', 'GetByteCount($record)'):
+        if token not in xml:
+            errors.append(f'project XML diagnostics must retain {token!r}')
+    reader_methods = re.findall(r'\$reader\s*\.\s*([A-Za-z_][A-Za-z0-9_]*)\s*\(', xml, re.I)
+    if [method.casefold() for method in reader_methods] != ['dispose']:
+        errors.append('project XML diagnostics must not invoke XmlReader traversal/read methods; only Dispose() is allowed')
+    xpath_call = f'$document.SelectNodes("{EXPECTED_INCLUDE_XPATH}")'
+    if xpath_call not in xml:
+        errors.append('project metadata DOM query must use the exact three-name local-name XPath')
+    sanitizer = r"'[\x00-\x08\x0B\x0C\x0E-\x1F\x7F-\x9F\u2028\u2029]'"
+    if sanitizer not in xml:
+        errors.append('project metadata values must strip C0, DEL/C1, and Unicode line/paragraph separators')
+    ordered_steps = (
+        r'^\s*\$value\s*=\s*\$node\.InnerText\s*$',
+        r'^\s*\$value\s*=\s*\[regex\]::Replace\(\$value,\s*' + re.escape(sanitizer) + r",\s*''\)\s*$",
+        r'^\s*\$value\s*=\s*\$value\s+-replace\s+' + re.escape(r"'[\r\n\t]+'") + r",\s*' '\s*$",
+        r'^\s*if\s*\(\$value\.Length\s*-gt\s*\$maxValueLength\)\s*\{\s*\$value\s*=\s*\$value\.Substring\(0,\s*\$maxValueLength\)\s*\}\s*$',
+        r'^\s*\$record\s*=\s*"Include metadata \(unevaluated\): project=\$ProjectName field=\$name value=\$value"\s*$',
+        r'^\s*Write-Status \$record\s*$',
+    )
+    cursor = 0
+    for step in ordered_steps:
+        match = re.search(step, xml[cursor:], re.M)
+        if not match:
+            errors.append('metadata output must flow in order from InnerText through full sanitizer, replacements, 240-char cap, sanitized record, and Write-Status')
+            break
+        cursor += match.end()
+    if '$relativePath = ' in body:
+        errors.append('unexpected extraction-root path reassignment')
+    if EXPECTED_GLS3_PROJECT not in body:
+        errors.append('GLS3 metadata project path must match the exact VS2022 inventory path')
+    if '$maxOutputBytes = 4 * 1024' not in xml or '24 records / 4 KiB' not in xml:
+        errors.append('per-project metadata output cap must remain 4 KiB (8 KiB total)')
+    if 'exists=$([bool]$exists)' not in body:
+        errors.append('dependency diagnostics must report a Boolean existence result')
+    if 'ReadOuterXml' in xml:
+        errors.append('project XML diagnostics must not print source/XML contents')
+    # Only fixed status strings and the bounded/sanitized record may flow to output.
+    # Reject raw XML variables and property expressions, including direct InnerText/OuterXml.
+    output_calls = re.findall(
+        r'\b(Write-(?:Host|Status|Output|Information|Warning|Error|Verbose|Debug))\s+([^\r\n;]+)',
+        xml, re.I)
+    for helper, argument in output_calls:
+        if re.search(r'\$(?:value|node|document|reader)\b|\.(?:InnerText|OuterXml)\b', argument, re.I):
+            errors.append(f'raw XML-derived expression must not reach {helper}')
+        if re.search(r'\$(?:file|xml|source)\b', argument, re.I):
+            errors.append(f'project XML source must not reach {helper}')
+    if not re.search(r'^\s*Write-Status \$record\s*$', xml, re.M):
+        errors.append('bounded sanitized metadata records must use the Write-Status $record output path')
+    if re.search(r'Write-(?:Host|Status|Output|Information|Warning|Error|Verbose|Debug)\s+\$(?!record\b)', xml, re.I):
+        errors.append('metadata output variables must use only the bounded sanitized $record path or fixed messages')
+    if 'Write-StagingIncludeDiagnostics -SourceDirectory $sourceRoot' not in probe:
+        errors.append('bounded staging diagnostics must run before build/cleanup')
+    for token in ("'/nologo'", "'/m:1'", "'/t:Build'", "'/p:Configuration=Release'", "'/p:Platform=Win32'"):
+        if token not in probe:
+            errors.append(f'actual MSBuild invocation must retain {token}')
+    if re.search(r"\$arguments\s*=.*(?:/I|AdditionalIncludeDirectories)", probe, re.S):
+        errors.append('diagnostics must not inject include/search paths into MSBuild arguments')
+    return errors
+
+
+def synthetic_adjacent_xml_regression():
+    # Synthetic-only fixture: namespaced adjacent elements exercise the same
+    # local-name allowlist contract as the PowerShell XPath.
+    import xml.etree.ElementTree as ET
+
+    document = ET.fromstring(
+        '<msb:Project xmlns:msb="urn:example:msbuild"><msb:PropertyGroup>'
+        '<msb:IncludePath>one</msb:IncludePath>'
+        '<msb:AdditionalIncludeDirectories>two</msb:AdditionalIncludeDirectories>'
+        '<msb:Unrelated>ignore</msb:Unrelated>'
+        '</msb:PropertyGroup></msb:Project>'
+    )
+    allowed_local_names = set(re.findall(r"local-name\(\)='([^']+)'", EXPECTED_INCLUDE_XPATH))
+    require(allowed_local_names == {'IncludePath', 'AdditionalIncludeDirectories', 'IncludePaths'},
+            'synthetic fixture allowlist must stay aligned with the exact PowerShell XPath')
+    selected = [node.tag.rsplit('}', 1)[-1] for node in document.iter()
+                if node.tag.rsplit('}', 1)[-1] in allowed_local_names]
+    require(selected == ['IncludePath', 'AdditionalIncludeDirectories'],
+            'synthetic namespaced adjacent include metadata elements must both be selected by local name')
+
+
 def main():
+    synthetic_adjacent_xml_regression()
     workflow = WORKFLOW.read_text(encoding='utf-8')
     scope = SCOPE.read_text(encoding='utf-8')
     probe = PROBE.read_text(encoding='utf-8')
@@ -192,7 +337,7 @@ def main():
     require('dependency_candidates total=24' in
             (ROOT / 'godot_port/tests/oracle_remote_zip_probe_smoke.py').read_text(encoding='utf-8'),
             'loopback suite must verify exact dependency basename discovery and bounds')
-    violations = probe_violations(probe) + diagnostic_violations(probe)
+    violations = probe_violations(probe) + diagnostic_violations(probe) + include_diagnostic_violations(probe)
     require(not violations, '; '.join(violations))
 
     allowlist_mutation = source_probe.replace(
@@ -234,7 +379,33 @@ def main():
         mutated_probe = probe.replace(original, mutated) if mutate_all else probe.replace(original, mutated, 1)
         require(diagnostic_violations(mutated_probe),
                 f'diagnostic mutation was not rejected: {original}')
-    print('PASS Oracle CI probe structural guard (timeout/cleanup/diagnostic mutations)')
+    include_mutations = (
+        ("'EntisGLS4.07.03/EntisGLS3/erisalib/Include/experi.inc'", "'EntisGLS4.07.03/EntisGLS3/erisalib/Include/extra.inc'"),
+        ("'EntisGLS4.07.03/EntisGLS3/erisalib/Include/experi.inc'\n    ))", "'EntisGLS4.07.03/EntisGLS3/erisalib/Include/experi.inc',\n        'other/path.h'\n    ))"),
+        ('Write-Status $record\n            $usedBytes += $recordBytes\n            $records++', 'Write-Status $value\n            $usedBytes += $recordBytes\n            $records++'),
+        ('Write-Status $record\n            $usedBytes += $recordBytes\n            $records++', 'Write-Status $node.InnerText\n            $usedBytes += $recordBytes\n            $records++'),
+        ("(Join-Path $extractionRoot $nativeRelativePath)", '(Join-Path $SourceDirectory $nativeRelativePath)'),
+        ('$matches = @(Get-Item -LiteralPath $projectPath -ErrorAction SilentlyContinue)', '$matches = @($ProjectFiles | Select-Object -First 1)'),
+        ('$settings.XmlResolver = $null', '$settings.XmlResolver = [System.Xml.XmlUrlResolver]::new()'),
+        ('$maxOutputBytes = 4 * 1024', '$maxOutputBytes = 400 * 1024'),
+        ('$node.InnerText', '$reader.ReadElementContentAsString()'),
+        ('$document.SelectNodes(', '$document.SelectSingleNode('),
+        (EXPECTED_INCLUDE_XPATH, "//*[local-name()='IncludePath' or local-name()='AdditionalIncludeDirectories' or local-name()='IncludePaths' or local-name()='Other']"),
+        ('$record = "Include metadata (unevaluated): project=$ProjectName field=$name value=$value"', '$record = $node.InnerText'),
+        ('GetDirectoryName($extractionRoot)', 'GetDirectoryName($SourceDirectory)'),
+        (EXPECTED_GLS3_PROJECT, 'EntisGLS4.07.03/Makes/GLS3_VS2005/GLS3_VS2005.vcxproj'),
+        ('$document.Load($reader)', "$document.Load($reader)\n        $reader.ReadToFollowing('IncludePath')"),
+    )
+    for original, mutated in include_mutations:
+        require(original in probe, f'include diagnostic mutation fixture not found: {original}')
+        require(include_diagnostic_violations(probe.replace(original, mutated, 1)),
+                f'include diagnostic mutation was not rejected: {original}')
+    sanitizer_pattern = r"[\x00-\x08\x0B\x0C\x0E-\x1F\x7F-\x9F\u2028\u2029]"
+    require(sanitizer_pattern in probe, 'Unicode sanitizer mutation fixture not found')
+    reduced_sanitizer = probe.replace(sanitizer_pattern, r"[\x00-\x08\x0B\x0C\x0E-\x1F\x7F]", 1)
+    require(include_diagnostic_violations(reduced_sanitizer),
+            'sanitizer mutation removing C1/Unicode separator coverage was not rejected')
+    print('PASS Oracle CI probe structural guard (timeout/cleanup/diagnostic/include mutations)')
 
 
 if __name__ == '__main__':

@@ -77,6 +77,88 @@ function Write-BuildDiagnostics([string]$StdoutPath, [string]$StderrPath) {
     }
 }
 
+function Write-ProjectIncludeMetadata([string]$ProjectPath, [string]$ProjectName) {
+    # This is deliberately unevaluated XML metadata, not MSBuild's effective search path.
+    $maxFileBytes = 1024 * 1024
+    $maxRecords = 24
+    $maxValueLength = 240
+    $maxOutputBytes = 4 * 1024
+    # Leave room within the per-project budget for the bounded cap/no-record status line.
+    $recordOutputLimit = $maxOutputBytes - 256
+    $usedBytes = 0
+    if (-not (Test-Path -LiteralPath $ProjectPath -PathType Leaf)) {
+        Write-Status "Include metadata: project=$ProjectName present=false (unevaluated project-file metadata)."
+        return
+    }
+    $file = Get-Item -LiteralPath $ProjectPath -ErrorAction Stop
+    if ($file.Length -gt $maxFileBytes) {
+        Write-Status "Include metadata: project=$ProjectName skipped=file-size-cap; unevaluated project-file metadata."
+        return
+    }
+    $settings = [System.Xml.XmlReaderSettings]::new()
+    $settings.DtdProcessing = [System.Xml.DtdProcessing]::Prohibit
+    $settings.XmlResolver = $null
+    $reader = $null
+    $records = 0
+    $capped = $false
+    try {
+        $reader = [System.Xml.XmlReader]::Create($ProjectPath, $settings)
+        $document = [System.Xml.XmlDocument]::new()
+        $document.XmlResolver = $null
+        $document.Load($reader)
+        $selected = $document.SelectNodes("//*[local-name()='IncludePath' or local-name()='AdditionalIncludeDirectories' or local-name()='IncludePaths']")
+        foreach ($node in $selected) {
+            if ($records -ge $maxRecords) { $capped = $true; break }
+            $name = $node.LocalName
+            $value = $node.InnerText
+            $value = [regex]::Replace($value, '[\x00-\x08\x0B\x0C\x0E-\x1F\x7F-\x9F\u2028\u2029]', '')
+            $value = $value -replace '[\r\n\t]+', ' '
+            if ($value.Length -gt $maxValueLength) { $value = $value.Substring(0, $maxValueLength) }
+            $record = "Include metadata (unevaluated): project=$ProjectName field=$name value=$value"
+            $recordBytes = [System.Text.Encoding]::UTF8.GetByteCount($record) + 1
+            if (($usedBytes + $recordBytes) -gt $recordOutputLimit) { $capped = $true; break }
+            Write-Status $record
+            $usedBytes += $recordBytes
+            $records++
+        }
+    } finally {
+        if ($reader) { $reader.Dispose() }
+    }
+    if ($records -eq 0) { Write-Status "Include metadata: project=$ProjectName no selected records (unevaluated project-file metadata)." }
+    if ($capped -or $records -ge $maxRecords -or $usedBytes -ge $maxOutputBytes) {
+        Write-Status "Include metadata: project=$ProjectName inventory capped at 24 records / 4 KiB."
+    }
+}
+
+function Write-StagingIncludeDiagnostics([string]$SourceDirectory) {
+    $children = @(Get-ChildItem -LiteralPath $SourceDirectory -Directory -Filter 'oracle-probe-*' -ErrorAction Stop)
+    if ($children.Count -ne 1) { throw 'Staging diagnostics require exactly one oracle-probe-* extraction child.' }
+    $extractionRoot = (Resolve-Path -LiteralPath $children[0].FullName -ErrorAction Stop).Path
+    if ([System.IO.Path]::GetDirectoryName($extractionRoot) -ne (Resolve-Path -LiteralPath $SourceDirectory).Path) {
+        throw 'Staging diagnostics extraction child is not directly beneath source root.'
+    }
+    Write-Status 'Staging diagnostics: extraction root resolved as unique oracle-probe-* child beneath source root.'
+    foreach ($relativePath in @(
+        'EntisGLS4.07.03/EntisGLS3/erisalib/Include/eritypes.h',
+        'EntisGLS4.07.03/EntisGLS3/erisalib/Include/experi.inc'
+    )) {
+        $nativeRelativePath = $relativePath.Replace('/', [System.IO.Path]::DirectorySeparatorChar)
+        $exists = Test-Path -LiteralPath (Join-Path $extractionRoot $nativeRelativePath) -PathType Leaf
+        Write-Status "Staging dependency: path=$relativePath exists=$([bool]$exists)"
+    }
+    foreach ($project in @(
+        @{ RelativePath = 'EntisGLS4.07.03/Makes/GLS4_VS2022/ESL_NEW/ESL_NEW.vcxproj'; Name = 'ESL_NEW.vcxproj' },
+        @{ RelativePath = 'EntisGLS4.07.03/Makes/GLS4_VS2022/GLS3_VS2005/GLS3_VS2005.vcxproj'; Name = 'GLS3_VS2005.vcxproj' }
+    )) {
+        $projectPath = Join-Path $extractionRoot $project.RelativePath.Replace('/', [System.IO.Path]::DirectorySeparatorChar)
+        $matches = @(Get-Item -LiteralPath $projectPath -ErrorAction SilentlyContinue)
+        if ($matches.Count -ne 1 -or $matches[0].PSIsContainer) {
+            throw "Staging diagnostics require exactly one approved project path: $($project.RelativePath)."
+        }
+        Write-ProjectIncludeMetadata -ProjectPath $matches[0].FullName -ProjectName $project.Name
+    }
+}
+
 function Get-DescendantProcessIds([int]$ParentId) {
     # Snapshot descendants before timeout termination so cleanup can verify they exited.
     $all = @(Get-CimInstance -ClassName Win32_Process -ErrorAction Stop | Select-Object ProcessId, ParentProcessId)
@@ -140,6 +222,8 @@ try {
     $projectCount = $projects.Count
     Write-Status "Discovery: candidate files inspected <=200; solutions=$solutionCount projects=$projectCount."
     if ($files.Count -eq 200) { Write-Status 'Discovery: enumeration capped at 200 candidate files.' }
+
+    Write-StagingIncludeDiagnostics -SourceDirectory $sourceRoot
 
     $msbuild = Get-Command msbuild.exe -ErrorAction SilentlyContinue
     if (-not $msbuild) {
