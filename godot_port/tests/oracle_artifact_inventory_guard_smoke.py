@@ -42,7 +42,7 @@ def check_workflow(source: str) -> None:
     if "permissions:\n  contents: read" not in source:
         fail("workflow token permissions must be read-only")
     require(r"(?m)^    runs-on: ubuntu-24\.04$", source, "GitHub-hosted Ubuntu runner")
-    require(r"(?m)^    timeout-minutes: 70$", source, "bounded download job timeout")
+    require(r"(?m)^    timeout-minutes: 260$", source, "bounded download job timeout with transfer margin")
     require(r"(?m)^    permissions:\n      contents: read$", source, "job token permissions are read-only")
     for required in (
         "inputs.confirm_inventory == true",
