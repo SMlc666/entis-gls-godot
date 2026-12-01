@@ -193,6 +193,31 @@ class RangeZipTests(unittest.TestCase):
             if root is not None:
                 import shutil; shutil.rmtree(root, ignore_errors=True)
 
+    def test_vs2022_build_metadata_prefix_is_narrowly_extracted(self):
+        build = probe.BUILD_METADATA_PREFIX
+        solution = build + "GLS4_VS2022.sln"
+        project = build + "ESL_NEW/ESL_NEW.vcxproj"
+        cpp = build + "ESL_NEW/not-allowlisted.cpp"
+        outside = "EntisGLS4.07.03/Makes/Other/Unapproved.vcxproj"
+        archive = make_zip([(solution, b"synthetic solution", 0o100644),
+                            (project, b"synthetic project", 0o100644),
+                            (cpp, b"source must stay unselected", 0o100644),
+                            (outside, b"outside project must stay unselected", 0o100644)], junk=False)
+        self.server.close(); self.server = Server(archive)
+        client = self.client()
+        root = None
+        try:
+            root, summary = client.extract()
+            self.assertEqual((root / solution).read_bytes(), b"synthetic solution")
+            self.assertEqual((root / project).read_bytes(), b"synthetic project")
+            self.assertFalse((root / cpp).exists())
+            self.assertFalse((root / outside).exists())
+            self.assertEqual(summary["members"], 2)
+        finally:
+            client.close()
+            if root is not None:
+                import shutil; shutil.rmtree(root, ignore_errors=True)
+
     def test_selective_ranges_and_extraction(self):
         client = self.client()
         try:

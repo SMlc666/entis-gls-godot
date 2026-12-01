@@ -110,6 +110,15 @@ def main():
             'probe must use the reviewed fixed-URL range reader')
     require('MAX_CANDIDATE_PATHS = 32' in source_probe and 'MAX_CANDIDATE_OUTPUT = 8 * 1024' in source_probe,
             'archive-index project inventory must retain strict path-count/output-byte bounds')
+    require('BUILD_METADATA_PREFIX = "EntisGLS4.07.03/Makes/GLS4_VS2022/"' in source_probe
+            and 'BUILD_METADATA_SUFFIXES = {".sln", ".slnx", ".vcxproj", ".props", ".targets", ".filters", ".rc", ".idl"}' in source_probe,
+            'Makes extraction must remain limited to the approved VS2022 metadata prefix/suffix set')
+    require('source_candidate = normalized.startswith(PREFIXES) and suffix in SUFFIXES' in source_probe
+            and 'build_metadata_candidate = normalized.startswith(BUILD_METADATA_PREFIX) and suffix in BUILD_METADATA_SUFFIXES' in source_probe,
+            'existing source allowlist and additional build-metadata allowlist must remain independent')
+    require('def test_vs2022_build_metadata_prefix_is_narrowly_extracted(self):' in
+            (ROOT / 'godot_port/tests/oracle_remote_zip_probe_smoke.py').read_text(encoding='utf-8'),
+            'loopback suite must prove VS2022 metadata inclusion and non-metadata exclusion')
     require('def _project_candidates(entries):' in source_probe and 'project_candidates_truncated=true' in source_probe
             and 'project_candidate_path=' in source_probe,
             'archive-index inventory must emit bounded path-only candidates and a truncation marker')
