@@ -36,8 +36,30 @@ function Write-BuildDiagnostics([string]$StdoutPath, [string]$StderrPath) {
             $clean = $clean.Replace($root, '<temporary-root>')
             $record = "Build diagnostic: $clean"
             $recordBytes = [System.Text.Encoding]::UTF8.GetByteCount($record) + 1
-            while (($usedBytes + $recordBytes) -gt $maxBytes -and $clean.Length -gt 0) {
-                $clean = $clean.Substring(0, $clean.Length - 1)
+            if (($usedBytes + $recordBytes) -gt $maxBytes) {
+                # Find the largest UTF-8-safe prefix that fits the remaining cumulative budget.
+                $low = 0
+                $high = $clean.Length
+                while ($low -lt $high) {
+                    $mid = [int][Math]::Ceiling(($low + $high) / 2.0)
+                    $prefixLength = $mid
+                    if ($prefixLength -gt 0 -and $prefixLength -lt $clean.Length -and
+                        [char]::IsHighSurrogate($clean[$prefixLength - 1]) -and
+                        [char]::IsLowSurrogate($clean[$prefixLength])) {
+                        $prefixLength--
+                    }
+                    $candidate = "Build diagnostic: $($clean.Substring(0, $prefixLength))"
+                    $candidateBytes = [System.Text.Encoding]::UTF8.GetByteCount($candidate) + 1
+                    if (($usedBytes + $candidateBytes) -le $maxBytes) { $low = $mid }
+                    else { $high = $mid - 1 }
+                }
+                $prefixLength = $low
+                if ($prefixLength -gt 0 -and $prefixLength -lt $clean.Length -and
+                    [char]::IsHighSurrogate($clean[$prefixLength - 1]) -and
+                    [char]::IsLowSurrogate($clean[$prefixLength])) {
+                    $prefixLength--
+                }
+                $clean = $clean.Substring(0, $prefixLength)
                 $record = "Build diagnostic: $clean"
                 $recordBytes = [System.Text.Encoding]::UTF8.GetByteCount($record) + 1
             }

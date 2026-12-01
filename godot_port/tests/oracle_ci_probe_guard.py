@@ -53,6 +53,14 @@ def diagnostic_violations(probe):
                   'no matching error, warning, or build-failed summary lines.'):
         if token not in body:
             errors.append(f'bounded diagnostics must retain {token!r}')
+    if not re.search(r'\(\$usedBytes\s*\+\s*\$recordBytes\)\s*-gt\s*\$maxBytes', body):
+        errors.append('diagnostic records must be checked against the cumulative byte cap')
+    if not re.search(r'\$usedBytes\s*\+=\s*\$recordBytes', body):
+        errors.append('diagnostic byte usage must accumulate every emitted record')
+    if not re.search(r'while\s*\(\$low\s*-lt\s*\$high\).*?\$mid\s*=.*?\$clean\.Substring\(0,\s*\$prefixLength\).*?GetByteCount\(\$candidate\).*?\(\$usedBytes\s*\+\s*\$candidateBytes\)\s*-le\s*\$maxBytes.*?\[char\]::IsHighSurrogate.*?\[char\]::IsLowSurrogate', body, re.S):
+        errors.append('oversized diagnostics must use bounded UTF-8-safe byte-prefix search')
+    if re.search(r'while\s*\(.*?\$clean\.Length\s*-gt\s*0.*?Substring\(0,\s*\$clean\.Length\s*-\s*1', body, re.S):
+        errors.append('diagnostic truncation must not remove characters one at a time')
     if 'Write-BuildDiagnostics -StdoutPath $stdoutLog -StderrPath $stderrLog' not in probe:
         errors.append('each MSBuild attempt must surface its bounded diagnostics')
     if re.search(r'(?:Get-Content|Write-(?:Host|Status)).{0,100}(?:stdoutLog|stderrLog)', probe, re.S | re.I):
@@ -116,12 +124,20 @@ def main():
     diagnostic_mutations = (
         ('$maxLines = 40', '$maxLines = 400'),
         ('$maxBytes = 12 * 1024', '$maxBytes = 120 * 1024'),
+        ('$usedBytes += $recordBytes', '$usedBytes = 0'),
+        ('($usedBytes + $recordBytes) -gt $maxBytes', '$recordBytes -gt $maxBytes'),
+        ('while ($low -lt $high) {', 'while ($false) {'),
+        ('GetByteCount($candidate)', '$candidate.Length'),
+        ('[char]::IsHighSurrogate($clean[$prefixLength - 1])', '$false'),
         ("if ($line -notmatch $pattern) { continue }", 'if ($false) { continue }'),
         ('Write-BuildDiagnostics -StdoutPath $stdoutLog -StderrPath $stderrLog', 'Get-Content $stdoutLog | Write-Host'),
     )
     for original, mutated in diagnostic_mutations:
         require(original in probe, f'diagnostic mutation fixture not found: {original}')
-        require(diagnostic_violations(probe.replace(original, mutated, 1)),
+        mutate_all = original in ('($usedBytes + $recordBytes) -gt $maxBytes',
+                                  '[char]::IsHighSurrogate($clean[$prefixLength - 1])')
+        mutated_probe = probe.replace(original, mutated) if mutate_all else probe.replace(original, mutated, 1)
+        require(diagnostic_violations(mutated_probe),
                 f'diagnostic mutation was not rejected: {original}')
     print('PASS Oracle CI probe structural guard (timeout/cleanup/diagnostic mutations)')
 
