@@ -187,9 +187,9 @@ def render_download_script(url: str) -> str:
         f"readonly source_url='{SOURCE_URL}'": f"readonly source_url='{url}'",
         "--proto '=https' --proto-redir '=https'": "--proto '=http' --proto-redir '=http'",
         "readonly max_bytes=4000000000": f"readonly max_bytes={MAX_BYTES}",
-        "readonly total_timeout_seconds=3600": "readonly total_timeout_seconds=30",
+        "readonly total_timeout_seconds=14400": "readonly total_timeout_seconds=30",
         "readonly attempt_timeout_seconds=1200": "readonly attempt_timeout_seconds=5",
-        "readonly max_attempts=4": "readonly max_attempts=3",
+        "readonly max_attempts=12": "readonly max_attempts=3",
         "readonly retry_delay_seconds=10": "readonly retry_delay_seconds=0",
     }
     for old, new in replacements.items():

@@ -14,9 +14,9 @@ fi
 
 readonly source_url='https://www.entis.jp/gls/bin/EntisGLS4.07.03.zip'
 readonly max_bytes=4000000000
-readonly total_timeout_seconds=3600
+readonly total_timeout_seconds=14400
 readonly attempt_timeout_seconds=1200
-readonly max_attempts=4
+readonly max_attempts=12
 readonly retry_delay_seconds=10
 runner_temp="$(realpath -e -- "$RUNNER_TEMP")"
 archive_parent="$(realpath -e -- "$(dirname -- "$1")")"

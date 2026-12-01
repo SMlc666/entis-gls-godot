@@ -35,7 +35,7 @@ jobs:
     runs-on: ubuntu-24.04
     permissions:
       contents: read
-    timeout-minutes: 70
+    timeout-minutes: 260
     steps:
       - name: Check out the reviewed transfer helper without persisted credentials
         uses: actions/checkout@v4

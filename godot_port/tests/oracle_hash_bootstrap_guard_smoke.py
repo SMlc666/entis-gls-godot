@@ -37,9 +37,9 @@ def check_helper_source(source: str) -> None:
     for pattern, description in (
         (r"(?m)^readonly source_url='https://www\.entis\.jp/gls/bin/EntisGLS4\.07\.03\.zip'$", "fixed official HTTPS source"),
         (r"(?m)^readonly max_bytes=4000000000$", "4 GB hard transfer bound"),
-        (r"(?m)^readonly total_timeout_seconds=3600$", "one-hour total deadline"),
+        (r"(?m)^readonly total_timeout_seconds=14400$", "four-hour total deadline"),
         (r"(?m)^readonly attempt_timeout_seconds=1200$", "20-minute per-attempt deadline"),
-        (r"(?m)^readonly max_attempts=4$", "bounded retry count"),
+        (r"(?m)^readonly max_attempts=12$", "bounded retry count"),
         (r"(?m)^readonly retry_delay_seconds=10$", "bounded retry delay"),
         (r"(?m)^if \[\[ \"\$archive_parent\" != \"\$runner_temp\" && \"\$archive_parent\" != \"\$runner_temp\"/\* \]\]; then$", "archive path confinement to runner temp"),
         (r"(?m)^if \[\[ -e \"\$archive\" \|\| -L \"\$archive\" \|\| -e \"\$response_headers\" \|\| -L \"\$response_headers\" \]\]; then$", "reject pre-existing and symlink output files"),
@@ -115,7 +115,7 @@ def check_workflow_source(source: str) -> None:
     if "permissions:\n  contents: read" not in source:
         fail("top-level token permissions must be read-only")
     require(r"(?m)^    permissions:\n      contents: read$", source, "job token permissions are read-only")
-    require(r"(?m)^    timeout-minutes: 70$", source, "bounded hash job timeout")
+    require(r"(?m)^    timeout-minutes: 260$", source, "bounded hash job timeout")
     require(
         r"(?ms)^    if: >-\n"
         r"      inputs\.confirm_download == true &&\n"
@@ -244,8 +244,8 @@ def main() -> None:
             ("remove range offset validation", helper_source.replace('[[ "$range_start" != "$bytes_before"', '[[ "$range_start" == "$bytes_before"', 1)),
             ("accept truncated range", helper_source.replace("range_end_value + 1 != range_total_value", "range_end_value + 1 == range_total_value", 1)),
             ("remove final size check", helper_source.replace("bytes_after != range_total_value", "bytes_after == range_total_value", 1)),
-            ("remove retry bound", helper_source.replace("readonly max_attempts=4", "readonly max_attempts=0", 1)),
-            ("remove total deadline", helper_source.replace("readonly total_timeout_seconds=3600", "readonly total_timeout_seconds=0", 1)),
+            ("remove retry bound", helper_source.replace("readonly max_attempts=12", "readonly max_attempts=0", 1)),
+            ("remove total deadline", helper_source.replace("readonly total_timeout_seconds=14400", "readonly total_timeout_seconds=0", 1)),
             ("remove per-attempt deadline", helper_source.replace("readonly attempt_timeout_seconds=1200", "readonly attempt_timeout_seconds=0", 1)),
             ("remove curl byte cap", helper_source.replace('--max-filesize "$max_bytes"', "--max-filesize unlimited", 1)),
             ("expose curl diagnostics", helper_source.replace('http_status="$("${curl_args[@]}" 2>/dev/null)"', 'http_status="$("${curl_args[@]}" 2>&1)"', 1)),
