@@ -65,8 +65,8 @@ jobs:
       - name: Test asset-free CI input guards
         run: ./godot_port/tests/asset_free_ci_guard_smoke.sh
 
-      - name: Test real-resource runner isolation guards
-        run: ./godot_port/tests/native_real_resource_runner_guard_smoke.sh
+      - name: Test real-resource runner policy isolation guards
+        run: ./godot_port/tests/native_real_resource_runner_guard_smoke.sh --policy-only
 
       - name: Test save runner failure guards
         run: ./godot_port/tests/asset_readonly_guard_failure_smoke.sh
@@ -111,6 +111,9 @@ jobs:
 
       - name: Verify checkout asset isolation before any Godot import
         run: ./godot_port/tests/asset_free_checkout_guard.sh "$GITHUB_WORKSPACE" "$RUNNER_TEMP"
+
+      - name: Test Godot-backed runner failure-safety probes
+        run: ./godot_port/tests/native_real_resource_runner_guard_smoke.sh --godot-probes-only
 
       - name: Run explicit extension-free fixture allowlist
         run: ./godot_port/tests/run_asset_free_ci_smoke.sh --extension-free

@@ -6,6 +6,24 @@ REPO_ROOT="$(git -C "$SCRIPT_DIR/.." rev-parse --show-toplevel)"
 RUNNER="$SCRIPT_DIR/run_native_real_resource_smokes.sh"
 STORY_RUNNER="$SCRIPT_DIR/run_story_save_cross_process_smoke.sh"
 source "$SCRIPT_DIR/resource_run_root_policy.sh"
+
+MODE="${1:-all}"
+if [[ $# -gt 1 ]]; then
+  echo "Usage: $0 [--policy-only|--godot-probes-only]" >&2
+  exit 2
+fi
+RUN_GODOT_PROBES=true
+RUN_POLICY_GUARDS=true
+case "$MODE" in
+  all) ;;
+  --policy-only) RUN_GODOT_PROBES=false ;;
+  --godot-probes-only) RUN_POLICY_GUARDS=false ;;
+  *)
+    echo "Usage: $0 [--policy-only|--godot-probes-only]" >&2
+    exit 2
+    ;;
+esac
+
 FIXTURE_ROOT="$(
   unset Y2K_RUN_PARENT
   y2k_create_resource_run_root "yzk-real-resource-runner-guard" "$REPO_ROOT"
@@ -50,14 +68,15 @@ cleanup() {
 }
 trap cleanup EXIT
 
-# Exercise the shared smoke assertion latch: finish_success must not mask a
-# prior shutdown assertion, nor emit a PASS marker.
-GODOT_BIN="${GODOT_BIN:-godot}"
-if ! command -v -- "$GODOT_BIN" >/dev/null 2>&1; then
-  echo "FAIL Godot executable not found for shutdown failure injection: $GODOT_BIN" >&2
-  exit 2
-fi
-set +e
+if [[ "$RUN_GODOT_PROBES" == true ]]; then
+  # Exercise the shared smoke assertion latch: finish_success must not mask a
+  # prior shutdown assertion, nor emit a PASS marker.
+  GODOT_BIN="${GODOT_BIN:-godot}"
+  if ! command -v -- "$GODOT_BIN" >/dev/null 2>&1; then
+    echo "FAIL Godot executable not found for shutdown failure injection: $GODOT_BIN" >&2
+    exit 2
+  fi
+  set +e
 shutdown_output="$(cd -- "$SCRIPT_DIR/.." && "$GODOT_BIN" --headless --path . --script res://tests/smoke_shutdown_failure_smoke.gd 2>&1)"
 shutdown_status=$?
 set -e
@@ -131,7 +150,13 @@ if find "$INVALID_HOME" "$FIXTURE_ROOT/invalid-xdg-data" "$INVALID_PROJECT" \
   echo 'FAIL synthetic invalid-game Bustup probe left an isolated save directory' >&2
   exit 1
 fi
-printf 'PASS synthetic invalid-game Bustup probe exits nonzero without PASS and removes created save dir: %s\\n' "$save_dir_ready"
+  printf 'PASS synthetic invalid-game Bustup probe exits nonzero without PASS and removes created save dir: %s\\n' "$save_dir_ready"
+  printf 'PASS Godot-backed runner failure-safety probes\\n'
+fi
+
+if [[ "$RUN_POLICY_GUARDS" != true ]]; then
+  exit 0
+fi
 
 FAKE_SUCCESS="$FIXTURE_ROOT/godot-success"
 FAKE_FAILURE="$FIXTURE_ROOT/godot-failure"
@@ -378,3 +403,6 @@ fi
 [[ "$(fixture_manifest)" == "$source_content_before" ]]
 [[ "$(fixture_metadata)" == "$source_metadata_before" ]]
 printf 'PASS failure path retained logs/manifests and source fixture remained unchanged\n'
+if [[ "$MODE" == --policy-only ]]; then
+  printf 'PASS runner policy isolation guard suite\n'
+fi
