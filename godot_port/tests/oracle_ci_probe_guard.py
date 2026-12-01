@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Static guards for Oracle-only dispatch isolation and cleanup boundaries."""
+import ast
 from pathlib import Path
 import re
 
@@ -35,6 +36,41 @@ def probe_violations(probe):
     if re.search(r'Remove-Item -LiteralPath \$(?:root|summary).*?SilentlyContinue', probe, re.S):
         errors.append('required cleanup must not suppress deletion errors')
     return errors
+
+
+def exact_dependency_allowlist_violations(source):
+    expected = (
+        'EntisGLS4.07.03/EntisGLS3/erisalib/Include/eritypes.h',
+        'EntisGLS4.07.03/EntisGLS3/erisalib/Include/experi.inc',
+    )
+    try:
+        tree = ast.parse(source)
+    except SyntaxError as error:
+        return [f'exact dependency allowlist source is not valid Python: {error}']
+
+    assignments = [
+        node for node in tree.body
+        if isinstance(node, ast.Assign)
+        and any(isinstance(target, ast.Name) and target.id == 'EXACT_DEPENDENCY_MEMBERS'
+                for target in node.targets)
+    ]
+    if len(assignments) != 1:
+        return ['exact dependency allowlist must have one literal assignment']
+
+    value = assignments[0].value
+    if not (isinstance(value, ast.Call) and isinstance(value.func, ast.Name)
+            and value.func.id == 'frozenset' and len(value.args) == 1
+            and isinstance(value.args[0], ast.Tuple)
+            and not value.keywords):
+        return ['exact dependency allowlist must be a frozenset of a literal tuple']
+
+    members = tuple(item.value for item in value.args[0].elts
+                    if isinstance(item, ast.Constant) and isinstance(item.value, str))
+    if len(members) != len(value.args[0].elts):
+        return ['exact dependency allowlist tuple must contain only literal strings']
+    if members != expected:
+        return [f'exact dependency allowlist must contain exactly 2 approved paths; found {members!r}']
+    return []
 
 
 def diagnostic_violations(probe):
@@ -120,6 +156,14 @@ def main():
     require('source_candidate = normalized.startswith(PREFIXES) and suffix in SUFFIXES' in source_probe
             and 'build_metadata_candidate = normalized.startswith(BUILD_METADATA_PREFIX) and suffix in BUILD_METADATA_SUFFIXES' in source_probe,
             'existing source allowlist and additional build-metadata allowlist must remain independent')
+    require(not exact_dependency_allowlist_violations(source_probe),
+            '; '.join(exact_dependency_allowlist_violations(source_probe)))
+    require('exact_dependency_candidate = normalized in EXACT_DEPENDENCY_MEMBERS' in source_probe
+            and 'source_candidate or build_metadata_candidate or exact_dependency_candidate' in source_probe,
+            'extraction must add only the two CI-confirmed exact include paths')
+    require('def test_only_exact_ci_confirmed_dependency_members_are_extracted(self):' in
+            (ROOT / 'godot_port/tests/oracle_remote_zip_probe_smoke.py').read_text(encoding='utf-8'),
+            'loopback suite must prove exact include extraction and duplicate/unrelated exclusion')
     require('def test_vs2022_build_metadata_prefix_is_narrowly_extracted(self):' in
             (ROOT / 'godot_port/tests/oracle_remote_zip_probe_smoke.py').read_text(encoding='utf-8'),
             'loopback suite must prove VS2022 metadata inclusion and non-metadata exclusion')
@@ -150,6 +194,16 @@ def main():
             'loopback suite must verify exact dependency basename discovery and bounds')
     violations = probe_violations(probe) + diagnostic_violations(probe)
     require(not violations, '; '.join(violations))
+
+    allowlist_mutation = source_probe.replace(
+        '    "EntisGLS4.07.03/EntisGLS3/erisalib/Include/experi.inc",',
+        '    "EntisGLS4.07.03/EntisGLS3/erisalib/Include/experi.inc",\n'
+        '    "EntisGLS4.07.03/EntisGLS3/erisalib/Include/unapproved.h",',
+        1,
+    )
+    require(allowlist_mutation != source_probe
+            and exact_dependency_allowlist_violations(allowlist_mutation),
+            'third exact dependency member mutation was not rejected')
 
     # Mutation checks ensure each safety contract is actually enforced by this guard.
     mutations = (

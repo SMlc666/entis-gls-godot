@@ -37,6 +37,10 @@ MAX_TOTAL_OUT = 512 * 1024 * 1024
 MAX_CANDIDATE_PATHS = 32
 MAX_CANDIDATE_OUTPUT = 8 * 1024
 DEPENDENCY_BASENAMES = frozenset(("eritypes.h", "experi.inc"))
+EXACT_DEPENDENCY_MEMBERS = frozenset((
+    "EntisGLS4.07.03/EntisGLS3/erisalib/Include/eritypes.h",
+    "EntisGLS4.07.03/EntisGLS3/erisalib/Include/experi.inc",
+))
 MAX_DEPENDENCY_CANDIDATE_PATHS = 16
 MAX_DEPENDENCY_CANDIDATE_OUTPUT = 4 * 1024
 PROJECT_SUFFIXES = {".sln", ".slnx", ".vcxproj"}
@@ -394,7 +398,8 @@ class RemoteZip:
                     suffix = PurePosixPath(normalized).suffix.lower()
                     source_candidate = normalized.startswith(PREFIXES) and suffix in SUFFIXES
                     build_metadata_candidate = normalized.startswith(BUILD_METADATA_PREFIX) and suffix in BUILD_METADATA_SUFFIXES
-                    if info.is_dir() or not (source_candidate or build_metadata_candidate):
+                    exact_dependency_candidate = normalized in EXACT_DEPENDENCY_MEMBERS
+                    if info.is_dir() or not (source_candidate or build_metadata_candidate or exact_dependency_candidate):
                         continue
                     if info.flag_bits & 1 or info.file_size > MAX_MEMBER_OUT or info.compress_size > MAX_COMPRESSED:
                         raise ProbeError("selected member size/encryption bound exceeded")

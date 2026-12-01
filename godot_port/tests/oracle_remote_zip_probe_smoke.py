@@ -213,6 +213,34 @@ class RangeZipTests(unittest.TestCase):
             if root is not None:
                 import shutil; shutil.rmtree(root, ignore_errors=True)
 
+    def test_only_exact_ci_confirmed_dependency_members_are_extracted(self):
+        include = "EntisGLS4.07.03/EntisGLS3/erisalib/Include/"
+        eritypes = include + "eritypes.h"
+        experi = include + "experi.inc"
+        duplicate = "EntisGLS4.07.03/EntisGLS3/other/eritypes.h"
+        unrelated_h = include + "unrelated.h"
+        unrelated_inc = include + "unrelated.inc"
+        archive = make_zip([(eritypes, b"confirmed header", 0o100644),
+                            (experi, b"confirmed assembler include", 0o100644),
+                            (duplicate, b"duplicate basename must stay out", 0o100644),
+                            (unrelated_h, b"unrelated header must stay out", 0o100644),
+                            (unrelated_inc, b"unrelated include must stay out", 0o100644)], junk=False)
+        self.server.close(); self.server = Server(archive)
+        client = self.client()
+        root = None
+        try:
+            root, summary = client.extract()
+            self.assertEqual((root / eritypes).read_bytes(), b"confirmed header")
+            self.assertEqual((root / experi).read_bytes(), b"confirmed assembler include")
+            self.assertFalse((root / duplicate).exists())
+            self.assertFalse((root / unrelated_h).exists())
+            self.assertFalse((root / unrelated_inc).exists())
+            self.assertEqual(summary["members"], 2)
+        finally:
+            client.close()
+            if root is not None:
+                import shutil; shutil.rmtree(root, ignore_errors=True)
+
     def test_vs2022_build_metadata_prefix_is_narrowly_extracted(self):
         build = probe.BUILD_METADATA_PREFIX
         solution = build + "GLS4_VS2022.sln"
