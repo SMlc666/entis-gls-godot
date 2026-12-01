@@ -10,16 +10,48 @@ $projectCount = 0
 $solutionCount = 0
 $buildAttempts = 0
 $buildOutcomes = [System.Collections.Generic.List[string]]::new()
+$processSafeToCleanup = $true
 
 function Write-Status([string]$Text) {
     Write-Host $Text
     Add-Content -LiteralPath $summary -Value $Text
 }
 
+function Get-DescendantProcessIds([int]$ParentId) {
+    # Snapshot descendants before timeout termination so cleanup can verify they exited.
+    $all = @(Get-CimInstance -ClassName Win32_Process -ErrorAction Stop | Select-Object ProcessId, ParentProcessId)
+    $ids = [System.Collections.Generic.HashSet[int]]::new()
+    $frontier = [System.Collections.Generic.Queue[int]]::new()
+    $frontier.Enqueue($ParentId)
+    while ($frontier.Count -gt 0) {
+        $parent = $frontier.Dequeue()
+        foreach ($child in $all | Where-Object { [int]$_.ParentProcessId -eq $parent }) {
+            $childId = [int]$child.ProcessId
+            if ($ids.Add($childId)) { $frontier.Enqueue($childId) }
+        }
+    }
+    return @($ids)
+}
+
+function Wait-ProcessTreeExit([System.Diagnostics.Process]$RootProcess, [int[]]$ChildIds, [int]$TimeoutSeconds) {
+    $deadline = [DateTime]::UtcNow.AddSeconds($TimeoutSeconds)
+    while ([DateTime]::UtcNow -lt $deadline) {
+        $RootProcess.Refresh()
+        $rootExited = $RootProcess.HasExited
+        $liveChildren = @($ChildIds | Where-Object { Get-Process -Id $_ -ErrorAction SilentlyContinue })
+        if ($rootExited -and $liveChildren.Count -eq 0) { return $true }
+        Start-Sleep -Milliseconds 250
+    }
+    $RootProcess.Refresh()
+    $liveChildren = @($ChildIds | Where-Object { Get-Process -Id $_ -ErrorAction SilentlyContinue })
+    return ($RootProcess.HasExited -and $liveChildren.Count -eq 0)
+}
+
 try {
     New-Item -ItemType Directory -Path $root -ErrorAction Stop | Out-Null
     Set-Content -LiteralPath $summary -Value '# Oracle source/build feasibility probe'
-    Write-Status 'Scope: feasibility-only; no SDK executable is launched and no parity is established.'
+    Write-Status 'Scope: feasibility-only; no prebuilt SDK/runtime executable is launched and no parity is established.'
+    Write-Status 'Execution boundary: MSBuild may execute project-defined build tasks only on this disposable hosted runner; the job has no secrets and uploads no outputs.'
     $stage = 'acquisition'
     Write-Status 'Acquisition: starting bounded fixed-URL HTTP-range ZIP extraction.'
     New-Item -ItemType Directory -Path $sourceRoot -ErrorAction Stop | Out-Null
@@ -69,8 +101,14 @@ try {
             $arguments = @(("`"{0}`"" -f $target.FullName), '/nologo', '/m:1', '/t:Build', '/p:Configuration=Release', '/p:Platform=Win32', ("/p:OutDir=`"{0}\`"" -f $outDir))
             $process = Start-Process -FilePath $msbuildPath -ArgumentList $arguments -PassThru -Wait:$false -NoNewWindow -RedirectStandardOutput $stdoutLog -RedirectStandardError $stderrLog
             if (-not $process.WaitForExit(480000)) {
-                $process.Kill($true)
-                $buildOutcomes.Add("timeout:$($target.Extension)")
+                $processSafeToCleanup = $false
+                $childIds = @(Get-DescendantProcessIds -ParentId $process.Id)
+                try { $process.Kill($true) } catch { }
+                if (-not (Wait-ProcessTreeExit -RootProcess $process -ChildIds $childIds -TimeoutSeconds 30)) {
+                    throw "MSBuild timed out and process tree did not exit within bounded 30-second cleanup wait; refusing to remove temporary root $root."
+                }
+                $processSafeToCleanup = $true
+                $buildOutcomes.Add("timeout:$($target.Extension):terminated")
             } elseif ($process.ExitCode -eq 0) {
                 $buildOutcomes.Add("success:$($target.Extension)")
             } else {
@@ -84,12 +122,28 @@ try {
     Write-Status ("Failure at stage={0}: {1}" -f $stage, $_.Exception.Message)
     if ($stage -eq 'acquisition') { exit 1 }
 } finally {
-    if (Test-Path -LiteralPath $root) {
-        Remove-Item -LiteralPath $root -Recurse -Force -ErrorAction SilentlyContinue
+    $cleanupFailure = $null
+    if (-not $processSafeToCleanup) {
+        $cleanupFailure = "Cleanup refused: a timed-out build process may still use temporary root $root."
+    } elseif (Test-Path -LiteralPath $root) {
+        try {
+            Remove-Item -LiteralPath $root -Recurse -Force -ErrorAction Stop
+            if (Test-Path -LiteralPath $root) { throw "temporary root remains at $root" }
+            Write-Host 'Cleanup: extracted source and all build outputs removed.'
+        } catch {
+            $cleanupFailure = "Cleanup failed for temporary root ${root}: $($_.Exception.Message)"
+        }
     }
     if (Test-Path -LiteralPath $summary) {
-        Get-Content -LiteralPath $summary | Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY
-        Remove-Item -LiteralPath $summary -Force -ErrorAction SilentlyContinue
+        try {
+            Get-Content -LiteralPath $summary | Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY
+            Remove-Item -LiteralPath $summary -Force -ErrorAction Stop
+            if (Test-Path -LiteralPath $summary) { throw "summary remains at $summary" }
+            Write-Host 'Cleanup: temporary summary removed.'
+        } catch {
+            if ($cleanupFailure) { $cleanupFailure += '; ' }
+            $cleanupFailure += "Cleanup failed for summary ${summary}: $($_.Exception.Message)"
+        }
     }
-    Write-Host 'Cleanup: extracted source and all build outputs removed.'
+    if ($cleanupFailure) { throw $cleanupFailure }
 }

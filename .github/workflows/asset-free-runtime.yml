@@ -183,6 +183,13 @@ jobs:
         shell: pwsh
         run: python -B godot_port/tests/oracle_remote_zip_probe_smoke.py
 
+      - name: Document Oracle probe execution boundary
+        shell: pwsh
+        run: |
+          @'
+          This feasibility probe launches no prebuilt SDK/runtime executable. MSBuild may execute project-defined build tasks only on this disposable hosted runner; the job has no secrets and uploads no outputs.
+          '@ >> $env:GITHUB_STEP_SUMMARY
+
       - name: Probe source acquisition and bounded MSBuild feasibility
         shell: pwsh
         run: ./godot_port/tools/oracle_sdk_source_build_probe.ps1

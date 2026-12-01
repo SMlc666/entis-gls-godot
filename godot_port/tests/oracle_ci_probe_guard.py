@@ -14,6 +14,29 @@ def require(condition, message):
         raise SystemExit(f'FAIL Oracle CI probe structure: {message}')
 
 
+def probe_violations(probe):
+    errors = []
+    timeout = re.search(r"if \(-not \$process\.WaitForExit\(480000\)\) \{(?P<body>.*?)(?=\n\s*\$buildOutcomes\.Add)", probe, re.S)
+    if not timeout or '$process.Kill($true)' not in timeout.group('body'):
+        errors.append('timeout must terminate the complete MSBuild process tree')
+    elif not re.search(r'Kill\(\$true\).*?Wait-ProcessTreeExit.*?TimeoutSeconds 30', timeout.group('body'), re.S):
+        errors.append('timeout must wait a bounded period for process-tree exit after termination')
+    if 'function Wait-ProcessTreeExit' not in probe or 'AddSeconds($TimeoutSeconds)' not in probe:
+        errors.append('process-tree wait must enforce a bounded deadline')
+    timeout_body = timeout.group('body') if timeout else ''
+    if not re.search(r'\$processSafeToCleanup = \$false.*?Wait-ProcessTreeExit.*?\)\) \{\s*throw .*?refusing to remove temporary root', timeout_body, re.S):
+        errors.append('uncleared timed-out process tree must block root cleanup')
+    root_cleanup = re.search(r'Remove-Item -LiteralPath \$root -Recurse -Force(?P<tail>.*?)(?=Write-Host \'Cleanup: extracted)', probe, re.S)
+    if not root_cleanup or '-ErrorAction Stop' not in root_cleanup.group(0) or 'Test-Path -LiteralPath $root' not in root_cleanup.group(0):
+        errors.append('root deletion must be non-silent and verify path absence')
+    summary_cleanup = re.search(r'Remove-Item -LiteralPath \$summary -Force(?P<tail>.*?)(?=\n\s*\})', probe, re.S)
+    if not summary_cleanup or '-ErrorAction Stop' not in summary_cleanup.group(0) or 'Test-Path -LiteralPath $summary' not in summary_cleanup.group(0):
+        errors.append('summary deletion must be non-silent and verify path absence')
+    if re.search(r'Remove-Item -LiteralPath \$(?:root|summary).*?SilentlyContinue', probe, re.S):
+        errors.append('required cleanup must not suppress deletion errors')
+    return errors
+
+
 def main():
     workflow = WORKFLOW.read_text(encoding='utf-8')
     scope = SCOPE.read_text(encoding='utf-8')
@@ -53,7 +76,21 @@ def main():
             'build must be bounded and source probe must not launch SDK executables')
     require('oracle_remote_zip_probe.py' in probe and '--destination $sourceRoot' in probe,
             'probe must use the reviewed fixed-URL range reader')
-    print('PASS Oracle CI probe structural guard')
+    violations = probe_violations(probe)
+    require(not violations, '; '.join(violations))
+
+    # Mutation checks ensure each safety contract is actually enforced by this guard.
+    mutations = (
+        ('$process.Kill($true)', '$process.Kill()'),
+        ('Wait-ProcessTreeExit -RootProcess $process -ChildIds $childIds -TimeoutSeconds 30', 'Wait-ProcessTreeExit'),
+        ('Remove-Item -LiteralPath $root -Recurse -Force -ErrorAction Stop', 'Remove-Item -LiteralPath $root -Recurse -Force -ErrorAction SilentlyContinue'),
+        ('if (Test-Path -LiteralPath $root) { throw', 'if ($false) { throw'),
+    )
+    for original, mutated in mutations:
+        require(original in probe, f'mutation fixture not found: {original}')
+        require(probe_violations(probe.replace(original, mutated, 1)),
+                f'safety mutation was not rejected: {original}')
+    print('PASS Oracle CI probe structural guard (timeout/cleanup mutations)')
 
 
 if __name__ == '__main__':
