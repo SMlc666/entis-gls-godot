@@ -17,3 +17,18 @@ bash godot_port/tests/runtime_ci_scope_smoke.sh
 ```
 
 Do not dispatch the official-source route from a developer machine. Parent maintainers drive and inspect CI runs. Original NOA/CSX/MEI/ERI/MIO assets remain read-only and are not part of this probe.
+
+## 2026-12-01 — Hosted probe run 46733598571
+
+Hosted workflow run `46733598571` used HEAD `af2147b7a068fc419e81263aa15c83f1cbe94615`. Acquisition extracted 638 archive members totaling 10,848,300 bytes; the range reader made 6 requests and received 4,364,628 bytes. Project discovery examined no more than 200 candidate files and found exactly one solution and three project files. The four paths reported in the raw job log were all under `EntisGLS4.07.03/Makes/GLS4_VS2022/`:
+
+- `GLS4_VS2022.sln`
+- `ESL_NEW/ESL_NEW.vcxproj`
+- `GLS3_VS2005/GLS3_VS2005.vcxproj`
+- `GLS4_OpenGL/GLS4_OpenGL.vcxproj`
+
+All three bounded MSBuild attempts failed with `MSB4184` in `NormalizePath`. The diagnostic's second argument contained an embedded literal quote immediately after the `OutDir` value and before the following backslash, for example `...\build\out-1"\ESL_NEW.lib`; the same malformed form occurred with `out-2` and `out-3` (the latter with `GLS3.lib`). This argument-formatting failure happened before dependency resolution. It therefore provides no evidence of missing sibling projects or dependencies, and does not establish an SDK source-build blocker.
+
+The workflow completed successfully in the sense that the bounded probe ran to completion; this does **not** mean any of the three MSBuild attempts succeeded. The job log reports cleanup of the temporary extracted source and build outputs. The independent Luna read-only inspection was performed under Crew task-210. Separately, the safe `OutDir` quoting correction is present in commit `cf36ee1`; Luna's inspection did not author that fix. The parent will dispatch one bounded manual Oracle probe as the next step. Keep the project allowlist unchanged unless that follow-up produces new diagnostics that justify a change.
+
+This was feasibility-only: no official runtime executable was executed, and no API compatibility or runtime parity was established. The record contains no proprietary source content or game-asset content. Official runtime acquisition/execution remains CI-only, and original game assets remain read-only.
