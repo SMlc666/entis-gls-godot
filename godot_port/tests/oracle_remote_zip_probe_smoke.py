@@ -8,6 +8,7 @@ import os
 from pathlib import Path
 import random
 import socket
+import struct
 import sys
 import tempfile
 import threading
@@ -56,6 +57,7 @@ class Server:
             protocol_version = "HTTP/1.1"
             def log_message(self, *_): pass
             def send_head(self):
+                if owner.mode == "slow-head": time.sleep(0.5)
                 self.send_response(302 if owner.mode == "redirect" else 200)
                 if owner.mode == "redirect":
                     self.send_header("Location", "/elsewhere")
@@ -69,6 +71,7 @@ class Server:
             def do_HEAD(self):
                 self.send_head()
             def do_GET(self):
+                if owner.mode == "slow-headers": time.sleep(0.5)
                 if owner.drop_gets:
                     owner.drop_gets -= 1
                     self.close_connection = True
@@ -94,6 +97,9 @@ class Server:
                     self.send_header("ETag" if val.startswith('"') else "Last-Modified", val)
                 if owner.mode == "encoded": self.send_header("Content-Encoding", "gzip")
                 self.end_headers()
+                if owner.mode == "slow-body":
+                    self.wfile.write(body[:1]); self.wfile.flush(); time.sleep(0.5)
+                    self.wfile.write(body[1:]); return
                 if owner.mode == "short": self.wfile.write(body[:-1])
                 elif owner.mode == "oversize": self.wfile.write(body + b"x")
                 else: self.wfile.write(body)
@@ -274,16 +280,88 @@ class RangeZipTests(unittest.TestCase):
         with self.assertRaises(probe.ProbeError): c._request("HEAD", {})
         c.close()
 
-    def test_retry_count_and_cache_bound(self):
+    def test_retry_count_and_real_http_lru_eviction(self):
         c = self.client()
         try:
             c.head()
-            c.size = 20 * probe.BLOCK
-            for i in range(9):
-                start = i * probe.BLOCK
-                c.cache[i] = b"x" * probe.BLOCK
-                while len(c.cache) > probe.CACHE_BLOCKS: c.cache.popitem(last=False)
+            # Visit nine distinct blocks in the synthetic archive. The first is
+            # evicted; revisiting it must issue a real range request and return data.
+            starts = [i * probe.BLOCK for i in range(9)]
+            for start in starts:
+                self.assertEqual(c.read(start, 1), self.server.archive[start:start + 1])
             self.assertEqual(len(c.cache), 8)
+            self.assertEqual(c.requests, 10)  # HEAD + nine GETs
+            self.assertEqual(c.read(0, 1), self.server.archive[:1])
+            self.assertEqual(c.requests, 11)
+            self.assertEqual(self.server.ranges[0], self.server.ranges[-1])
+        finally: c.close()
+
+    def test_directory_rejects_zip64_and_bad_extra_tlvs(self):
+        base = bytearray(make_zip(junk=False))
+        eocd = base.rfind(bytes.fromhex("504b0506"))
+        cd_off = struct.unpack_from("<I", base, eocd + 16)[0]
+
+        def inspect(mutated):
+            self.server.close(); self.server = Server(bytes(mutated))
+            c = self.client()
+            try:
+                c.head()
+                with self.assertRaises(probe.ProbeError): c.directory()
+            finally: c.close()
+
+        # ZIP64 extra TLV, truncated TLV header, and payload overrun.
+        for extra in (struct.pack("<HH", 1, 0), bytes.fromhex("0100"), struct.pack("<HH", 0x1234, 5) + b"x"):
+            mutant = bytearray(base)
+            # set extra length and insert the extra bytes after the filename
+            fn_len = struct.unpack_from("<H", mutant, cd_off + 28)[0]
+            struct.pack_into("<H", mutant, cd_off + 30, len(extra))
+            mutant[cd_off + 46 + fn_len:cd_off + 46 + fn_len] = extra
+            # Correct central directory size and EOCD offset shift.
+            e = mutant.rfind(bytes.fromhex("504b0506"))
+            struct.pack_into("<I", mutant, e + 12, struct.unpack_from("<I", mutant, e + 12)[0] + len(extra))
+            struct.pack_into("<I", mutant, e + 16, struct.unpack_from("<I", mutant, e + 16)[0])
+            inspect(mutant)
+
+        # Every per-entry ZIP64 sentinel is rejected before zipfile sees records.
+        for offset, fmt, sentinel in ((24, "<I", 0xffffffff), (20, "<I", 0xffffffff), (34, "<H", 0xffff), (42, "<I", 0xffffffff)):
+            with self.subTest(sentinel_offset=offset):
+                mutant = bytearray(base); struct.pack_into(fmt, mutant, cd_off + offset, sentinel); inspect(mutant)
+
+        # ZIP64 locator and record signatures in the legal EOCD comment area,
+        # while all classic EOCD fields remain ordinary.
+        for signature in (bytes.fromhex("504b0607"), bytes.fromhex("504b0606")):
+            mutant = bytearray(base); e = mutant.rfind(bytes.fromhex("504b0506"))
+            mutant[e + 20:e + 22] = (4).to_bytes(2, "little")
+            mutant.extend(signature)
+            inspect(mutant)
+
+    def test_safe_windows_component_names(self):
+        bad = ["foo:bar.cpp", "NUL.cpp", "nul.txt", "COM1.h", "lpt9.asm", "CON .txt", "AUX...", "trailing.", "trailing ", "bad<name.cpp", 'bad"name.cpp', "bad|name.cpp", "bad?name.cpp", "bad*name.cpp", "bad" + chr(1) + ".cpp"]
+        for name in bad:
+            info = zipfile.ZipInfo("safe/" + name)
+            with self.subTest(name=name), self.assertRaises(probe.ProbeError): probe._safe_member(info)
+
+    def test_operation_deadline_bounds_headers_body_and_backoff(self):
+        for mode in ("slow-headers", "slow-body"):
+            self.server.close(); self.server = Server(mode=mode)
+            c = self.client(deadline_seconds=2)
+            try:
+                c.head(); c.deadline = time.monotonic() + 0.12
+                started = time.monotonic()
+                with self.assertRaises((probe.ProbeError, socket.timeout, TimeoutError, OSError)):
+                    c.read(0, 1)
+                self.assertLess(time.monotonic() - started, 0.8)
+            finally: c.close()
+        self.server.close(); self.server = Server()
+        self.server.drop_gets = 1
+        now = [10.0]
+        def clock(): return now[0]
+        def advance(seconds): now[0] += seconds
+        c = self.client(deadline_seconds=0.25, clock=clock, sleep=advance)
+        try:
+            c.head()
+            with self.assertRaises(probe.ProbeError): c.read(0, 1)
+            self.assertEqual(c.requests, 2)
         finally: c.close()
 
 

@@ -86,16 +86,22 @@ class RemoteZip:
     def close(self):
         self.cache.clear()
 
-    def _check(self):
-        if self.clock() > self.deadline:
+    def _remaining(self):
+        remaining = self.deadline - self.clock()
+        if remaining <= 0:
             raise ProbeError("30-minute operation deadline exceeded")
+        return remaining
+
+    def _check(self):
+        self._remaining()
 
     def _conn(self):
         p = urlsplit(self.url)
+        timeout = min(15, self._remaining())
         if p.scheme == "https":
-            c = http.client.HTTPSConnection(p.hostname, p.port or 443, timeout=15)
+            c = http.client.HTTPSConnection(p.hostname, p.port or 443, timeout=timeout)
         else:
-            c = http.client.HTTPConnection(p.hostname, p.port or 80, timeout=15)
+            c = http.client.HTTPConnection(p.hostname, p.port or 80, timeout=timeout)
         return c, (p.path or "/")
 
     def _request(self, method, headers):
@@ -106,10 +112,12 @@ class RemoteZip:
         conn, path = self._conn()
         try:
             conn.request(method, path, headers={"Accept-Encoding": "identity", "Connection": "close", **headers})
+            if conn.sock is not None:
+                conn.sock.settimeout(min(60, self._remaining()))
             response = conn.getresponse()
             self._check()
             if conn.sock is not None:
-                conn.sock.settimeout(60)
+                conn.sock.settimeout(min(60, self._remaining()))
             if response.status in (301, 302, 303, 307, 308):
                 raise ProbeError("redirect rejected")
             if response.getheader("Content-Encoding", "identity").lower() != "identity":
@@ -142,7 +150,7 @@ class RemoteZip:
             except (OSError, http.client.HTTPException) as e:
                 last = e
                 if attempt < 2:
-                    self._check(); self.sleep((0.5, 1.0)[attempt])
+                    self._check(); self.sleep(min((0.5, 1.0)[attempt], self._remaining()))
         raise ProbeError("HEAD failed after retries") from last
 
     def _range(self, start, end):
@@ -176,6 +184,8 @@ class RemoteZip:
                     data = bytearray()
                     while len(data) < length:
                         self._check()
+                        if conn.sock is not None:
+                            conn.sock.settimeout(min(60, self._remaining()))
                         chunk = r.read(min(65536, length - len(data)))
                         self._check()
                         if not chunk:
@@ -184,6 +194,8 @@ class RemoteZip:
                             raise ProbeError("received-byte budget exceeded")
                         self.received += len(chunk)
                         data.extend(chunk)
+                    if conn.sock is not None:
+                        conn.sock.settimeout(min(60, self._remaining()))
                     extra = r.read(1)
                     if extra:
                         if self.received >= MAX_RECEIVED:
@@ -203,7 +215,7 @@ class RemoteZip:
             except (OSError, http.client.HTTPException, socket.timeout) as e:
                 last = e
                 if attempt < 2:
-                    self._check(); self.sleep((0.5, 1.0)[attempt])
+                    self._check(); self.sleep(min((0.5, 1.0)[attempt], self._remaining()))
         raise ProbeError("range failed after retries") from last
 
     def read(self, start, length):
@@ -229,6 +241,10 @@ class RemoteZip:
             raise ProbeError("unsupported/malformed EOCD")
         if count == 0xffff or cd_size == 0xffffffff or cd_off == 0xffffffff:
             raise ProbeError("ZIP64 sentinel values are not accepted")
+        # ZIP64 locator/record signatures are forbidden even when a malformed
+        # archive leaves the classic EOCD fields populated with ordinary values.
+        if b"PK\x06\x07" in tail or b"PK\x06\x06" in tail:
+            raise ProbeError("ZIP64 EOCD structures are not accepted")
         if count > MAX_ENTRIES or cd_size > MAX_CDIR or cd_off + cd_size > self.size:
             raise ProbeError("central directory exceeds bounds")
         directory = self.read(cd_off, cd_size)
@@ -238,11 +254,28 @@ class RemoteZip:
             if directory[i:i+4] != b"PK\x01\x02" or i + 46 > len(directory):
                 raise ProbeError("malformed central directory record")
             fn, ex, cm = struct.unpack_from("<HHH", directory, i + 28)
+            comp = struct.unpack_from("<I", directory, i + 20)[0]
+            uncomp = struct.unpack_from("<I", directory, i + 24)[0]
+            disk_start = struct.unpack_from("<H", directory, i + 34)[0]
+            local_off = struct.unpack_from("<I", directory, i + 42)[0]
+            if uncomp == 0xffffffff or comp == 0xffffffff or disk_start == 0xffff or local_off == 0xffffffff:
+                raise ProbeError("per-entry ZIP64 sentinel values are not accepted")
             size = 46 + fn + ex + cm
             if size > len(directory) - i:
                 raise ProbeError("central directory record overrun")
-            if b"PK\x06\x07" in directory[i+46+fn:i+size] or b"PK\x06\x06" in directory[i+46+fn:i+size]:
-                raise ProbeError("ZIP64 extra records are not accepted")
+            extra_start = i + 46 + fn
+            extra_end = extra_start + ex
+            cursor = extra_start
+            while cursor < extra_end:
+                if extra_end - cursor < 4:
+                    raise ProbeError("truncated central-directory extra-field header")
+                field_id, field_size = struct.unpack_from("<HH", directory, cursor)
+                cursor += 4
+                if field_size > extra_end - cursor:
+                    raise ProbeError("central-directory extra-field overrun")
+                if field_id == 0x0001:
+                    raise ProbeError("ZIP64 extra fields are not accepted")
+                cursor += field_size
             i += size; n += 1
             if n > MAX_ENTRIES:
                 raise ProbeError("central directory entry count exceeds bound")
@@ -326,6 +359,17 @@ def _safe_member(info):
     parts = name.rstrip("/").split("/")
     if not parts or any(p in ("", ".", "..") for p in parts):
         raise ProbeError("unsafe path component")
+    reserved = {"CON", "PRN", "AUX", "NUL"}
+    reserved.update(f"COM{i}" for i in range(1, 10))
+    reserved.update(f"LPT{i}" for i in range(1, 10))
+    for part in parts:
+        if part.endswith((".", " ")):
+            raise ProbeError("trailing dot/space in path component")
+        if any(ord(ch) < 32 or ch in '<>:"/\\\\|?*' for ch in part):
+            raise ProbeError("Windows-invalid character in path component")
+        device_base = part.split(".", 1)[0].rstrip(". ").upper()
+        if device_base in reserved:
+            raise ProbeError("Windows reserved device name")
     return "/".join(parts), parts
 
 
