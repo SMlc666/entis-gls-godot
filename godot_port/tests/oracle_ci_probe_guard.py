@@ -623,13 +623,17 @@ def strip_powershell_comments(source):
     output = []
     index = 0
     quote = None
-    in_block_comment = False
+    block_comment_depth = 0
     while index < len(source):
-        if in_block_comment:
-            if source.startswith('#>', index):
+        if block_comment_depth:
+            if source.startswith('<#', index):
                 output.extend('  ')
                 index += 2
-                in_block_comment = False
+                block_comment_depth += 1
+            elif source.startswith('#>', index):
+                output.extend('  ')
+                index += 2
+                block_comment_depth -= 1
             else:
                 output.append('\n' if source[index] == '\n' else ' ')
                 index += 1
@@ -658,7 +662,7 @@ def strip_powershell_comments(source):
         if source.startswith('<#', index):
             output.extend('  ')
             index += 2
-            in_block_comment = True
+            block_comment_depth = 1
             continue
         if char == '#':
             while index < len(source) and source[index] != '\n':
@@ -792,7 +796,16 @@ def synthetic_solution_and_evaluation_regression(probe):
     require(containment_block in probe, 'exact containment block mutation fixture missing')
     line_commented = '\n'.join('#' + line for line in containment_block.splitlines())
     block_commented = '<#\n' + containment_block + '\n#>'
-    for label, commented in (('line comment', line_commented), ('block comment', block_commented)):
+    nested_block_commented = (
+        '<#\n'
+        'outer comment starts\n'
+        '<# nested comment before containment #>\n'
+        + containment_block + '\n'
+        '#>'
+    )
+    for label, commented in (('line comment', line_commented),
+                              ('block comment', block_commented),
+                              ('nested block comment', nested_block_commented)):
         mutated = probe.replace(containment_block, commented, 1)
         require(mutated != probe and solution_evidence_violations(mutated),
                 f'{label} containment check was not rejected')
