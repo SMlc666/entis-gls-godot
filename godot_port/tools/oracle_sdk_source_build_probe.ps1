@@ -138,6 +138,18 @@ function Write-StagingIncludeDiagnostics([string]$SourceDirectory) {
         throw 'Staging diagnostics extraction child is not directly beneath source root.'
     }
     Write-Status 'Staging diagnostics: extraction root resolved as unique oracle-probe-* child beneath source root.'
+    $gls3HomeCandidate = Join-Path $extractionRoot 'EntisGLS4.07.03\EntisGLS3'
+    if (-not (Test-Path -LiteralPath $gls3HomeCandidate -PathType Container)) {
+        throw 'Staging diagnostics require the GLS3_HOME directory beneath the unique extraction child.'
+    }
+    $gls3Home = (Resolve-Path -LiteralPath $gls3HomeCandidate -ErrorAction Stop).Path
+    $relativeGls3Home = [System.IO.Path]::GetRelativePath($extractionRoot, $gls3Home)
+    if ([System.IO.Path]::IsPathRooted($relativeGls3Home) -or $relativeGls3Home -eq '' -or
+        $relativeGls3Home -eq '.' -or $relativeGls3Home -eq '..' -or
+        $relativeGls3Home.StartsWith("..$([System.IO.Path]::DirectorySeparatorChar)", [System.StringComparison]::OrdinalIgnoreCase)) {
+        throw 'Resolved GLS3_HOME must remain beneath the unique extraction child.'
+    }
+    Write-Status 'Staging diagnostics: GLS3_HOME resolved beneath the unique extraction child.'
     foreach ($relativePath in @(
         'EntisGLS4.07.03/EntisGLS3/erisalib/Include/eritypes.h',
         'EntisGLS4.07.03/EntisGLS3/erisalib/Include/experi.inc'
@@ -157,6 +169,7 @@ function Write-StagingIncludeDiagnostics([string]$SourceDirectory) {
         }
         Write-ProjectIncludeMetadata -ProjectPath $matches[0].FullName -ProjectName $project.Name
     }
+    return $gls3Home
 }
 
 function Get-DescendantProcessIds([int]$ParentId) {
@@ -223,7 +236,7 @@ try {
     Write-Status "Discovery: candidate files inspected <=200; solutions=$solutionCount projects=$projectCount."
     if ($files.Count -eq 200) { Write-Status 'Discovery: enumeration capped at 200 candidate files.' }
 
-    Write-StagingIncludeDiagnostics -SourceDirectory $sourceRoot
+    $gls3Home = Write-StagingIncludeDiagnostics -SourceDirectory $sourceRoot
 
     $msbuild = Get-Command msbuild.exe -ErrorAction SilentlyContinue
     if (-not $msbuild) {
@@ -240,14 +253,19 @@ try {
     } else {
         $stage = 'build'
         New-Item -ItemType Directory -Path $buildRoot -ErrorAction Stop | Out-Null
-        $targets = @($solutions) + @($projects | Select-Object -First 2)
-        foreach ($target in ($targets | Select-Object -First 3)) {
+        $extractionChildren = @(Get-ChildItem -LiteralPath $sourceRoot -Directory -Filter 'oracle-probe-*' -ErrorAction Stop)
+        if ($extractionChildren.Count -ne 1) { throw 'Build target resolution requires exactly one oracle-probe-* extraction child.' }
+        $extractionRoot = (Resolve-Path -LiteralPath $extractionChildren[0].FullName -ErrorAction Stop).Path
+        $eslNewProjectPath = Join-Path $extractionRoot 'EntisGLS4.07.03\Makes\GLS4_VS2022\ESL_NEW\ESL_NEW.vcxproj'
+        $targets = @($projects | Where-Object { $_.FullName -eq $eslNewProjectPath })
+        if ($targets.Count -ne 1) { throw 'Build target resolution requires exactly one exact ESL_NEW.vcxproj match.' }
+        foreach ($target in $targets) {
             $buildAttempts++
             $outDir = Join-Path $buildRoot ("out-{0}" -f $buildAttempts)
             New-Item -ItemType Directory -Path $outDir -ErrorAction Stop | Out-Null
             $stdoutLog = Join-Path $buildRoot ("msbuild-{0}.stdout.log" -f $buildAttempts)
             $stderrLog = Join-Path $buildRoot ("msbuild-{0}.stderr.log" -f $buildAttempts)
-            $arguments = @(("`"{0}`"" -f $target.FullName), '/nologo', '/m:1', '/t:Build', '/p:Configuration=Release', '/p:Platform=Win32', ("/p:OutDir=`"{0}`"" -f $outDir))
+            $arguments = @(("`"{0}`"" -f $target.FullName), '/nologo', '/m:1', '/t:Build', '/p:Configuration=Release', '/p:Platform=Win32', ("/p:OutDir=`"{0}`"" -f $outDir), ("/p:GLS3_HOME=`"{0}`"" -f $gls3Home))
             $process = Start-Process -FilePath $msbuildPath -ArgumentList $arguments -PassThru -Wait:$false -NoNewWindow -RedirectStandardOutput $stdoutLog -RedirectStandardError $stderrLog
             if (-not $process.WaitForExit(480000)) {
                 $processSafeToCleanup = $false

@@ -17,6 +17,41 @@ def require(condition, message):
         raise SystemExit(f'FAIL Oracle CI probe structure: {message}')
 
 
+def gls3_build_violations(probe):
+    errors = []
+    staging = re.search(r'function Write-StagingIncludeDiagnostics\b(?P<body>.*?)(?=\nfunction )', probe, re.S)
+    body = staging.group('body') if staging else ''
+    if r"$gls3HomeCandidate = Join-Path $extractionRoot 'EntisGLS4.07.03\EntisGLS3'" not in body:
+        errors.append('GLS3_HOME must derive from the unique resolved extraction child and exact SDK-relative path')
+    if not re.search(r'Test-Path -LiteralPath \$gls3HomeCandidate -PathType Container', body):
+        errors.append('GLS3_HOME directory must be required to exist')
+    if not re.search(r'\$gls3Home = \(Resolve-Path -LiteralPath \$gls3HomeCandidate -ErrorAction Stop\)\.Path', body):
+        errors.append('GLS3_HOME must use its resolved path')
+    if '[System.IO.Path]::GetRelativePath($extractionRoot, $gls3Home)' not in body or 'IsPathRooted($relativeGls3Home)' not in body:
+        errors.append('resolved GLS3_HOME must be verified beneath the extraction child')
+    if not re.search(r"\$relativeGls3Home\s*-eq\s*''", body):
+        errors.append('GLS3_HOME containment must reject an empty relative path')
+    if not re.search(r'\$relativeGls3Home\s*-eq\s*[\'\"]\.\s*[\'\"]', body):
+        errors.append("GLS3_HOME containment must reject '.' when candidate equals extraction root")
+    if not re.search(r'\$relativeGls3Home\s*-eq\s*[\'\"]\.\.[\'\"]', body):
+        errors.append("GLS3_HOME containment must reject an exact '..' parent traversal")
+    if not re.search(r'\$relativeGls3Home\.StartsWith\(\s*[\'\"]\.\.\$\(\[System\.IO\.Path\]::DirectorySeparatorChar\)[\'\"]\s*,\s*\[System\.StringComparison\]::OrdinalIgnoreCase\s*\)', body):
+        errors.append('GLS3_HOME containment must reject a parent-directory prefix')
+    if 'return $gls3Home' not in body or '$gls3Home = Write-StagingIncludeDiagnostics -SourceDirectory $sourceRoot' not in probe:
+        errors.append('resolved GLS3_HOME must flow from staging validation into the build')
+    if r"$eslNewProjectPath = Join-Path $extractionRoot 'EntisGLS4.07.03\Makes\GLS4_VS2022\ESL_NEW\ESL_NEW.vcxproj'" not in probe:
+        errors.append('the only build target must be the exact ESL_NEW.vcxproj beneath the extraction child')
+    if '$targets = @($projects | Where-Object { $_.FullName -eq $eslNewProjectPath })' not in probe:
+        errors.append('build target selection must be restricted to the exact ESL_NEW.vcxproj')
+    target_check = re.search(r'if \(\$targets\.Count -ne 1\) \{ throw [^\n]*exact ESL_NEW\.vcxproj match[^\n]*\}', probe)
+    target_loop = re.search(r'foreach \(\$target in \$targets\)', probe)
+    if not target_check or not target_loop or target_check.start() > target_loop.start():
+        errors.append('exactly one exact ESL_NEW.vcxproj match must be required before the build loop')
+    if '("/p:GLS3_HOME=`"{0}`"" -f $gls3Home)' not in probe:
+        errors.append('MSBuild arguments must pass the resolved /p:GLS3_HOME value')
+    return errors
+
+
 def probe_violations(probe):
     errors = []
     timeout = re.search(r"if \(-not \$process\.WaitForExit\(480000\)\) \{(?P<body>.*?)(?=\n\s*\$buildOutcomes\.Add)", probe, re.S)
@@ -337,7 +372,8 @@ def main():
     require('dependency_candidates total=24' in
             (ROOT / 'godot_port/tests/oracle_remote_zip_probe_smoke.py').read_text(encoding='utf-8'),
             'loopback suite must verify exact dependency basename discovery and bounds')
-    violations = probe_violations(probe) + diagnostic_violations(probe) + include_diagnostic_violations(probe)
+    violations = (probe_violations(probe) + diagnostic_violations(probe)
+                  + include_diagnostic_violations(probe) + gls3_build_violations(probe))
     require(not violations, '; '.join(violations))
 
     allowlist_mutation = source_probe.replace(
@@ -349,6 +385,24 @@ def main():
     require(allowlist_mutation != source_probe
             and exact_dependency_allowlist_violations(allowlist_mutation),
             'third exact dependency member mutation was not rejected')
+
+    gls3_mutations = (
+        (r"'EntisGLS4.07.03\EntisGLS3'", r"'EntisGLS4.07.03\OtherRoot'"),
+        ('GetRelativePath($extractionRoot, $gls3Home)', 'GetRelativePath($SourceDirectory, $gls3Home)'),
+        ("$relativeGls3Home -eq '..' -or\n        $relativeGls3Home.StartsWith(\"..$([System.IO.Path]::DirectorySeparatorChar)\", [System.StringComparison]::OrdinalIgnoreCase)", '$false'),
+        ("$relativeGls3Home -eq ''", '$false'),
+        ("$relativeGls3Home -eq '.'", '$false'),
+        ("$relativeGls3Home -eq '..'", '$false'),
+        ('$relativeGls3Home.StartsWith("..$([System.IO.Path]::DirectorySeparatorChar)", [System.StringComparison]::OrdinalIgnoreCase)', '$false'),
+        ('Test-Path -LiteralPath $gls3HomeCandidate -PathType Container', 'Test-Path -LiteralPath $gls3HomeCandidate -PathType Leaf'),
+        ('("/p:GLS3_HOME=`"{0}`"" -f $gls3Home)', '("/p:GLS3_ROOT=`"{0}`"" -f $gls3Home)'),
+        ('$targets = @($projects | Where-Object { $_.FullName -eq $eslNewProjectPath })', '$targets = @($solutions) + @($projects | Select-Object -First 2)'),
+        ('$targets.Count -ne 1', '$targets.Count -lt 0'),
+    )
+    for original, mutated in gls3_mutations:
+        require(original in probe, f'GLS3 build mutation fixture not found: {original}')
+        require(gls3_build_violations(probe.replace(original, mutated, 1)),
+                f'GLS3 build mutation was not rejected: {original}')
 
     # Mutation checks ensure each safety contract is actually enforced by this guard.
     mutations = (
