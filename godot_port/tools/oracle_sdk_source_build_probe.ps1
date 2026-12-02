@@ -528,7 +528,9 @@ print("OK|%d|%d|%d|%d" % (len(items), sum(v is not None for v in metadata), hit(
         }
         $base = $parsedRows[0].Groups
         $withSolution = $parsedRows[1].Groups
-        Write-Status "Evaluated MSBuild state only: query-status=ok; baseline-IncludePath-hit=$($base[3].Value); SolutionDir-IncludePath-hit=$($withSolution[3].Value); baseline-AdditionalIncludeDirectories-hit=$($base[4].Value); SolutionDir-AdditionalIncludeDirectories-hit=$($withSolution[4].Value); IncludePath-hit-changed=$([bool](([int]$base[3].Value) -ne ([int]$withSolution[3].Value))); AdditionalIncludeDirectories-hit-changed=$([bool](([int]$base[4].Value) -ne ([int]$withSolution[4].Value)); ClCompile-items-baseline=$($base[1].Value),SolutionDir=$($withSolution[1].Value); AdditionalIncludeDirectories-values-baseline=$($base[2].Value),SolutionDir=$($withSolution[2].Value)."
+        $includePathHitChanged = ([int]$base[3].Value) -ne ([int]$withSolution[3].Value)
+        $additionalIncludeDirectoriesHitChanged = ([int]$base[4].Value) -ne ([int]$withSolution[4].Value)
+        Write-Status "Evaluated MSBuild state only: query-status=ok; baseline-IncludePath-hit=$($base[3].Value); SolutionDir-IncludePath-hit=$($withSolution[3].Value); baseline-AdditionalIncludeDirectories-hit=$($base[4].Value); SolutionDir-AdditionalIncludeDirectories-hit=$($withSolution[4].Value); IncludePath-hit-changed=$includePathHitChanged; AdditionalIncludeDirectories-hit-changed=$additionalIncludeDirectoriesHitChanged; ClCompile-items-baseline=$($base[1].Value),SolutionDir=$($withSolution[1].Value); AdditionalIncludeDirectories-values-baseline=$($base[2].Value),SolutionDir=$($withSolution[2].Value)."
         Write-Status 'Evaluated MSBuild metadata only; not effective compiler search behavior, include resolution, or runtime parity.'
     } catch {
         if (-not $script:processSafeToCleanup -or $script:diagnosticStartupFailed) { throw }

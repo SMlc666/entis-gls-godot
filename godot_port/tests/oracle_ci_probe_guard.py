@@ -725,7 +725,11 @@ def solution_evidence_violations(probe):
                   'GetDirectoryName([System.IO.Path]::GetDirectoryName($ProjectPath))',
                   'DirectorySeparatorChar', '$solutionDirArgument', '/p:SolutionDir=', '65536 - $usedBytes',
                   '$usedBytes = $versionResult.Bytes', '$usedBytes += $result.Bytes', '$usedBytes += $parserResult.Bytes',
-                  'IncludePath-hit-changed=', 'AdditionalIncludeDirectories-hit-changed=', 'paired result discarded'):
+                  '$includePathHitChanged = ([int]$base[3].Value) -ne ([int]$withSolution[3].Value)',
+                  '$additionalIncludeDirectoriesHitChanged = ([int]$base[4].Value) -ne ([int]$withSolution[4].Value)',
+                  'IncludePath-hit-changed=$includePathHitChanged',
+                  'AdditionalIncludeDirectories-hit-changed=$additionalIncludeDirectoriesHitChanged',
+                  'paired result discarded'):
         if token not in query_body:
             errors.append(f'paired evaluation must retain {token!r}')
     if query_body.count('Invoke-BoundedMsBuildDiagnostic -FilePath $MsBuildPath -Arguments $variant.Args') != 1:
@@ -787,6 +791,19 @@ def synthetic_solution_and_evaluation_regression(probe):
         require(original in probe, f'solution/evaluation mutation fixture missing: {original}')
         require(solution_evidence_violations(probe.replace(original, replacement, 1)),
                 f'solution/evaluation mutation not rejected: {original}')
+    hit_change_mutations = (
+        ('$includePathHitChanged = ([int]$base[3].Value) -ne ([int]$withSolution[3].Value)',
+         '$includePathHitChanged = ([int]$base[3].Value) -eq ([int]$withSolution[3].Value)'),
+        ('$additionalIncludeDirectoriesHitChanged = ([int]$base[4].Value) -ne ([int]$withSolution[4].Value)',
+         '$additionalIncludeDirectoriesHitChanged = ([int]$base[4].Value) -eq ([int]$withSolution[4].Value)'),
+        ('IncludePath-hit-changed=$includePathHitChanged', 'IncludePath-hit-changed=$false'),
+        ('AdditionalIncludeDirectories-hit-changed=$additionalIncludeDirectoriesHitChanged',
+         'AdditionalIncludeDirectories-hit-changed=$false'),
+    )
+    for original, replacement in hit_change_mutations:
+        require(original in probe, f'hit-change mutation fixture missing: {original}')
+        require(solution_evidence_violations(probe.replace(original, replacement, 1)),
+                f'hit-change calculation/output mutation not rejected: {original}')
     containment_block = (
         '    if (-not $resolved.StartsWith($extractionRoot + [System.IO.Path]::DirectorySeparatorChar, '
         '[System.StringComparison]::OrdinalIgnoreCase)) {\n'
