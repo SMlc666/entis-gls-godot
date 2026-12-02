@@ -11,6 +11,10 @@ $solutionCount = 0
 $buildAttempts = 0
 $buildOutcomes = [System.Collections.Generic.List[string]]::new()
 $processSafeToCleanup = $true
+$script:diagnosticStartupFailed = $false
+$script:diagnosticTreeCleanupAttempted = $false
+$script:diagnosticTreeCleanupConfirmed = $false
+$script:diagnosticPumpFinalizationAttempted = $false
 
 function Write-Status([string]$Text) {
     Write-Host $Text
@@ -130,6 +134,389 @@ function Write-ProjectIncludeMetadata([string]$ProjectPath, [string]$ProjectName
     }
 }
 
+if (-not ('OracleBoundedCapture' -as [type])) {
+    Add-Type -TypeDefinition @'
+using System;
+using System.Diagnostics;
+using System.IO;
+using System.Text;
+using System.Threading.Tasks;
+public sealed class OracleBoundedCapture {
+    public Process Process;
+    public Exception StartupError;
+    public Task StdoutPump;
+    public Task StderrPump;
+    public volatile bool Overflow;
+    public long Bytes;
+    public bool Finished;
+    private readonly object gate = new object();
+    private readonly long limit;
+    private readonly FileStream stdout;
+    private readonly FileStream stderr;
+    private readonly MemoryStream stdoutMemory;
+    private readonly MemoryStream stderrMemory;
+    private OracleBoundedCapture(string outPath, string errPath, long cap) {
+        if (cap <= 0) throw new ArgumentOutOfRangeException("cap");
+        string fullOut = Path.GetFullPath(outPath), fullErr = Path.GetFullPath(errPath);
+        if (String.Equals(fullOut, fullErr, StringComparison.OrdinalIgnoreCase))
+            throw new ArgumentException("Capture output paths must be distinct.");
+        string outDir = Path.GetDirectoryName(fullOut), errDir = Path.GetDirectoryName(fullErr);
+        if (!Directory.Exists(outDir) || !Directory.Exists(errDir))
+            throw new DirectoryNotFoundException("Capture directory must already exist beneath the disposable build root.");
+        limit = cap;
+        FileStream openedOut = null, openedErr = null;
+        MemoryStream openedOutMemory = null, openedErrMemory = null;
+        try {
+            openedOutMemory = new MemoryStream();
+            openedErrMemory = new MemoryStream();
+            openedOut = new FileStream(fullOut, FileMode.Create, FileAccess.Write, FileShare.Read);
+            openedErr = new FileStream(fullErr, FileMode.Create, FileAccess.Write, FileShare.Read);
+        } catch {
+            if (openedOut != null) openedOut.Dispose();
+            if (openedErr != null) openedErr.Dispose();
+            if (openedOutMemory != null) openedOutMemory.Dispose();
+            if (openedErrMemory != null) openedErrMemory.Dispose();
+            throw;
+        }
+        stdout = openedOut; stderr = openedErr;
+        stdoutMemory = openedOutMemory; stderrMemory = openedErrMemory;
+    }
+    private void Pump(Stream input, FileStream output, MemoryStream memory) {
+        byte[] buffer = new byte[4096]; int read;
+        while ((read = input.Read(buffer, 0, buffer.Length)) > 0) {
+            lock (gate) {
+                long available = Math.Max(0, limit - Bytes);
+                int keep = (int)Math.Min(available, read);
+                if (keep > 0) {
+                    Bytes += keep; // Reserve shared budget before any potentially partial write.
+                    try {
+                        output.Write(buffer, 0, keep);
+                        memory.Write(buffer, 0, keep);
+                    } catch {
+                        Overflow = true;
+                        throw;
+                    }
+                }
+                if (keep != read) Overflow = true;
+            }
+        }
+        output.Flush();
+    }
+    public static OracleBoundedCapture Start(string file, string args, string outPath, string errPath, long cap) {
+        // Validate paths and open all bounded destinations before launching any child process.
+        var capture = new OracleBoundedCapture(outPath, errPath, cap);
+        Process process = null;
+        bool launched = false;
+        try {
+            var start = new ProcessStartInfo(file, args) { UseShellExecute = false, RedirectStandardOutput = true, RedirectStandardError = true, CreateNoWindow = true };
+            process = new Process { StartInfo = start, EnableRaisingEvents = true };
+            if (!process.Start()) throw new InvalidOperationException("Could not start bounded diagnostic process.");
+            capture.Process = process; // Retain the launched process immediately, before any pump setup.
+            launched = true;
+            return capture;
+        } catch (Exception error) {
+            if (!launched && process != null) { try { launched = process.Id > 0; } catch { } }
+            if (launched) {
+                capture.Process = process;
+                capture.StartupError = error;
+                return capture; // Caller must terminate/confirm the tree and bounded pump cleanup.
+            }
+            capture.DisposeFiles();
+            capture.DisposeTextBuffers();
+            if (process != null) process.Dispose();
+            throw;
+        }
+    }
+    public void StartPumps() {
+        // Invoked only after the caller has retained Process; caller owns fail-closed cleanup on error.
+        StdoutPump = Task.Run(() => Pump(Process.StandardOutput.BaseStream, stdout, stdoutMemory));
+        StderrPump = Task.Run(() => Pump(Process.StandardError.BaseStream, stderr, stderrMemory));
+    }
+    public string GetStdoutText() { return Encoding.UTF8.GetString(stdoutMemory.ToArray()); }
+    public string GetStderrText() { return Encoding.UTF8.GetString(stderrMemory.ToArray()); }
+    public void DisposeTextBuffers() { stdoutMemory.Dispose(); stderrMemory.Dispose(); }
+    private void DisposeFiles() { stdout.Dispose(); stderr.Dispose(); }
+    public bool Finish(int timeoutMilliseconds) {
+        if (timeoutMilliseconds < 0) throw new ArgumentOutOfRangeException("timeoutMilliseconds");
+        if (Finished) return true;
+        Task[] pumps = Array.FindAll(new Task[] { StdoutPump, StderrPump }, t => t != null);
+        try {
+            if (!Task.WaitAll(pumps, timeoutMilliseconds)) return false;
+        } catch (AggregateException) {
+            if (Array.TrueForAll(pumps, t => t.IsCompleted)) {
+                DisposeFiles();
+                Finished = true;
+            }
+            throw;
+        }
+        DisposeFiles();
+        Finished = true;
+        return true;
+    }
+}
+'@
+}
+
+function Invoke-BoundedMsBuildDiagnostic([string]$FilePath, [string[]]$Arguments, [string]$OutputPrefix, [System.Diagnostics.Stopwatch]$Deadline, [long]$OutputLimit = 65536) {
+    # Capture each byte stream into bounded files under the disposable build directory.
+    $stdoutPath = Join-Path $buildRoot "$OutputPrefix.stdout"
+    $stderrPath = Join-Path $buildRoot "$OutputPrefix.stderr"
+    $expectedCaptureRoot = [System.IO.Path]::GetFullPath($buildRoot)
+    foreach ($capturePath in @($stdoutPath, $stderrPath)) {
+        if ([System.IO.Path]::GetDirectoryName([System.IO.Path]::GetFullPath($capturePath)) -ne $expectedCaptureRoot) {
+            throw 'Bounded diagnostic output must be a direct file beneath the disposable build root.'
+        }
+    }
+    $capture = $null
+    $process = $null
+    $childIds = @()
+    $outcome = 'running'
+    $script:diagnosticTreeCleanupAttempted = $false
+    $script:diagnosticTreeCleanupConfirmed = $false
+    $script:diagnosticPumpFinalizationAttempted = $false
+    try {
+        if ($Deadline.Elapsed.TotalSeconds -ge 30) {
+            return [pscustomobject]@{ Status = 'timeout'; ExitCode = $null; Stdout = $stdoutPath; Stderr = $stderrPath; StdoutText = ''; StderrText = ''; Bytes = 0; ElapsedSeconds = $Deadline.Elapsed.TotalSeconds }
+        }
+        $capture = [OracleBoundedCapture]::Start($FilePath, [string]::Join(' ', $Arguments), $stdoutPath, $stderrPath, $OutputLimit)
+        $process = $capture.Process
+        try {
+            if ($null -ne $capture.StartupError) { throw 'Capture initialization failed after process launch.' }
+            $capture.StartPumps()
+        } catch {
+            # Capture initialization after launch is safety-critical: cleanup must be confirmed,
+            # and even a confirmed cleanup aborts diagnostics before the real build can proceed.
+            $script:diagnosticStartupFailed = $true
+            $script:processSafeToCleanup = $false
+            $script:diagnosticTreeCleanupAttempted = $true
+            $snapshotOk = $true
+            try { $childIds = @(Get-DescendantProcessIds -ParentId $process.Id) } catch { $snapshotOk = $false; $childIds = @() }
+            foreach ($childId in $childIds) { try { Stop-Process -Id $childId -Force -ErrorAction SilentlyContinue } catch { } }
+            try { $process.Kill($true) } catch { }
+            $treeExited = Wait-ProcessTreeExit -RootProcess $process -ChildIds $childIds -TimeoutSeconds 30
+            if (-not $snapshotOk -or -not $treeExited) {
+                throw 'Capture initialization failed and launched MSBuild process tree exit could not be confirmed within bounded cleanup wait.'
+            }
+            $script:diagnosticTreeCleanupConfirmed = $true
+            $script:diagnosticPumpFinalizationAttempted = $true
+            if (-not $capture.Finish(30000)) {
+                $script:processSafeToCleanup = $false
+                throw 'Capture initialization failed and output pumps did not finish within bounded cleanup wait.'
+            }
+            $script:processSafeToCleanup = $true
+            throw 'Capture initialization failed after launch; process tree termination was confirmed and real build is blocked.'
+        }
+        while ($true) {
+            $process.Refresh()
+            if ($capture.Overflow) { $outcome = 'overflow'; break }
+            if ($Deadline.Elapsed.TotalSeconds -ge 30) { $outcome = 'timeout'; break }
+            if ($process.HasExited -and $capture.StdoutPump.IsCompleted -and $capture.StderrPump.IsCompleted) { $outcome = 'exit'; break }
+            Start-Sleep -Milliseconds 10
+        }
+        if ($outcome -ne 'exit') {
+            $script:processSafeToCleanup = $false
+            $script:diagnosticTreeCleanupAttempted = $true
+            $snapshotOk = $true
+            try { $childIds = @(Get-DescendantProcessIds -ParentId $process.Id) } catch { $snapshotOk = $false; $childIds = @() }
+            foreach ($childId in $childIds) { try { Stop-Process -Id $childId -Force -ErrorAction SilentlyContinue } catch { } }
+            try { $process.Kill($true) } catch { }
+            $treeExited = Wait-ProcessTreeExit -RootProcess $process -ChildIds $childIds -TimeoutSeconds 30
+            if (-not $snapshotOk -or -not $treeExited) {
+                throw 'MSBuild diagnostic process tree did not exit within bounded cleanup wait.'
+            }
+            $script:diagnosticTreeCleanupConfirmed = $true
+            $script:diagnosticPumpFinalizationAttempted = $true
+            if (-not $capture.Finish(30000)) {
+                $script:processSafeToCleanup = $false
+                throw 'MSBuild diagnostic output pumps did not finish within bounded cleanup wait.'
+            }
+            $script:processSafeToCleanup = $true
+        } else {
+            $process.WaitForExit()
+            $remainingPumpWaitMs = [Math]::Max(0, [int][Math]::Ceiling((30 - $Deadline.Elapsed.TotalSeconds) * 1000))
+            $script:diagnosticPumpFinalizationAttempted = $true
+            if (-not $capture.Finish($remainingPumpWaitMs)) {
+                $script:processSafeToCleanup = $false
+                throw 'MSBuild diagnostic output pumps did not finish within the shared 30-second deadline.'
+            }
+        }
+        $exitCode = if ($outcome -eq 'exit') { $process.ExitCode } else { $null }
+        return [pscustomobject]@{ Status = $outcome; ExitCode = $exitCode; Stdout = $stdoutPath; Stderr = $stderrPath; StdoutText = $capture.GetStdoutText(); StderrText = $capture.GetStderrText(); Bytes = $capture.Bytes; ElapsedSeconds = $Deadline.Elapsed.TotalSeconds }
+    } catch {
+        # Any unexpected post-launch exception must not let a live child survive as a nonfatal query result.
+        if ($process) {
+            try {
+                $process.Refresh()
+                if (-not $process.HasExited) {
+                    $script:processSafeToCleanup = $false
+                    if ($script:diagnosticTreeCleanupAttempted) {
+                        throw 'Unexpected diagnostic failure followed an already exhausted process-tree cleanup bound.'
+                    }
+                    $script:diagnosticTreeCleanupAttempted = $true
+                    $snapshotOk = $true
+                    try { $childIds = @(Get-DescendantProcessIds -ParentId $process.Id) } catch { $snapshotOk = $false; $childIds = @() }
+                    try { $process.Kill($true) } catch { }
+                    foreach ($childId in $childIds) { try { Stop-Process -Id $childId -Force -ErrorAction SilentlyContinue } catch { } }
+                    $treeExited = Wait-ProcessTreeExit -RootProcess $process -ChildIds $childIds -TimeoutSeconds 30
+                    if (-not $snapshotOk -or -not $treeExited) {
+                        throw 'Unexpected diagnostic failure left process-tree cleanup unconfirmed.'
+                    }
+                    $script:diagnosticTreeCleanupConfirmed = $true
+                }
+                if ($capture -and -not $capture.Finished) {
+                    $script:processSafeToCleanup = $false
+                    if ($script:diagnosticPumpFinalizationAttempted) {
+                        throw 'Unexpected diagnostic failure followed an already exhausted pump-finalization bound.'
+                    }
+                    $script:diagnosticPumpFinalizationAttempted = $true
+                    if (-not $capture.Finish(30000)) {
+                        $script:processSafeToCleanup = $false
+                        throw 'Unexpected diagnostic failure left output-pump completion unconfirmed.'
+                    }
+                }
+                if ($process.HasExited -and (-not $capture -or $capture.Finished) -and
+                    (-not $script:diagnosticTreeCleanupAttempted -or $script:diagnosticTreeCleanupConfirmed)) {
+                    $script:processSafeToCleanup = $true
+                }
+            } catch {
+                $script:processSafeToCleanup = $false
+                throw
+            }
+        }
+        throw
+    } finally {
+        # Every pump completion is handled explicitly with a deadline or cleanup timeout;
+        # never block on an unbounded finalizer or dispose files while pumps may still write.
+        if ($capture -and $script:processSafeToCleanup -and $capture.Finished) {
+            try { $capture.DisposeTextBuffers() } catch { }
+        }
+        if ($process -and $script:processSafeToCleanup -and (-not $capture -or $capture.Finished)) {
+            try { $process.Dispose() } catch { }
+        }
+    }
+}
+
+function Write-EvaluatedMsBuildDiagnostics([string]$MsBuildPath, [string]$ProjectPath, [string]$Gls3Home) {
+    # One deadline covers launch/setup, version parsing, query, and bounded JSON parsing.
+    $deadline = [System.Diagnostics.Stopwatch]::StartNew()
+    $versionResult = $null
+    try {
+        $versionResult = Invoke-BoundedMsBuildDiagnostic -FilePath $MsBuildPath -Arguments @('-nologo', '-version') -OutputPrefix 'msbuild-version' -Deadline $deadline -OutputLimit 65536
+        if ($versionResult.Status -ne 'exit' -or $versionResult.ExitCode -ne 0) {
+            Write-Status "Evaluated MSBuild diagnostics: version-status=$($versionResult.Status); query-status=skipped-version-unavailable; nonfatal."
+            return
+        }
+        $versionText = $versionResult.StdoutText
+        $versionMatch = [regex]::Match($versionText, '(?m)^\s*(\d+\.\d+(?:\.\d+){0,2})(?:\+[^\r\n]*)?\s*$')
+        if ($deadline.Elapsed.TotalSeconds -ge 30) {
+            Write-Status 'Evaluated MSBuild diagnostics: version-status=deadline; query-status=skipped-total-deadline; nonfatal.'
+            return
+        }
+        if (-not $versionMatch.Success) {
+            Write-Status 'Evaluated MSBuild diagnostics: version-status=parse-failed; query-status=skipped-version-unavailable; nonfatal.'
+            return
+        }
+        $version = [version]$versionMatch.Groups[1].Value
+        Write-Status "MSBuild numeric version: $version"
+        if ($version -lt [version]'17.8') {
+            Write-Status 'Evaluated MSBuild diagnostics: query-status=unsupported-version (requires 17.8+); nonfatal.'
+            return
+        }
+        if ($deadline.Elapsed.TotalSeconds -ge 30) {
+            Write-Status 'Evaluated MSBuild diagnostics: query-status=skipped-total-deadline; nonfatal.'
+            return
+        }
+        # No /t or target: request evaluated state with the same build globals only.
+        $queryArgs = @(("`"{0}`"" -f $ProjectPath), '-nologo', '/p:Configuration=Release', '/p:Platform=Win32', ("/p:GLS3_HOME=`"{0}`"" -f $Gls3Home), '-getProperty:IncludePath', '-getItem:ClCompile')
+        $remainingOutput = 65536 - $versionResult.Bytes
+        if ($remainingOutput -le 0) {
+            Write-Status 'Evaluated MSBuild diagnostics: query-status=skipped-total-output-cap; nonfatal.'
+            return
+        }
+        $queryResult = Invoke-BoundedMsBuildDiagnostic -FilePath $MsBuildPath -Arguments $queryArgs -OutputPrefix 'msbuild-evaluation' -Deadline $deadline -OutputLimit $remainingOutput
+        if ($queryResult.Status -ne 'exit' -or $queryResult.ExitCode -ne 0) {
+            Write-Status "Evaluated MSBuild state only: query-status=$($queryResult.Status); nonfatal; effective compiler search behavior not established."
+            return
+        }
+        if ($deadline.Elapsed.TotalSeconds -ge 30) {
+            Write-Status 'Evaluated MSBuild state only: query-status=total-deadline-exceeded; nonfatal; effective compiler search behavior not established.'
+            return
+        }
+        # Delegate JSON parsing to a bounded subprocess. The input cap/depth are enforced
+        # before json.loads; the same stopwatch bounds process launch, read, and parsing.
+        $python = Get-Command python -ErrorAction SilentlyContinue
+        if (-not $python) { $python = Get-Command python3 -ErrorAction SilentlyContinue }
+        if (-not $python -or $deadline.Elapsed.TotalSeconds -ge 30) {
+            Write-Status 'Evaluated MSBuild state only: query-status=parser-unavailable-or-deadline; nonfatal; effective compiler search behavior not established.'
+            return
+        }
+        $parserOutputLimit = [Math]::Min(1024, 65536 - $versionResult.Bytes - $queryResult.Bytes)
+        if ($parserOutputLimit -le 0) {
+            Write-Status 'Evaluated MSBuild state only: query-status=shared-output-cap; nonfatal; effective compiler search behavior not established.'
+            return
+        }
+        $parserPath = Join-Path $buildRoot 'parse-evaluated-msbuild.py'
+        @'
+import json, sys
+p = sys.argv[1]
+with open(p, "rb") as f:
+    raw = f.read(65537)
+if len(raw) > 65536:
+    raise SystemExit(2)
+text = raw.decode("utf-8-sig")
+depth = 0
+quoted = escaped = False
+for ch in text:
+    if quoted:
+        if escaped: escaped = False
+        elif ch == "\\": escaped = True
+        elif ch == '"': quoted = False
+    elif ch == '"': quoted = True
+    elif ch in "{[":
+        depth += 1
+        if depth > 64: raise SystemExit(3)
+    elif ch in "}]":
+        depth -= 1
+        if depth < 0: raise SystemExit(4)
+obj = json.loads(text)
+props = obj.get("Properties") or {}
+items = (obj.get("Items") or {}).get("ClCompile") or []
+if isinstance(items, dict): items = [items]
+def hit(values):
+    if not isinstance(values, list): values = [values]
+    for value in values:
+        if not isinstance(value, str): continue
+        for part in value.split(";"):
+            norm = part.strip().strip('"').replace("\\", "/").rstrip("/").lower()
+            if norm == "cotopha/include/common" or norm.endswith("/cotopha/include/common"):
+                return 1
+    return 0
+metadata = [item.get("AdditionalIncludeDirectories") for item in items if isinstance(item, dict)]
+print("OK|%d|%d|%d|%d" % (len(items), sum(v is not None for v in metadata), hit(props.get("IncludePath")), hit(metadata)))
+'@ | Set-Content -LiteralPath $parserPath -Encoding utf8
+        if ($deadline.Elapsed.TotalSeconds -ge 30) {
+            Write-Status 'Evaluated MSBuild state only: query-status=parser-setup-deadline; nonfatal; effective compiler search behavior not established.'
+            return
+        }
+        $parserResult = Invoke-BoundedMsBuildDiagnostic -FilePath $python.Source -Arguments @('-B', ("`"{0}`"" -f $parserPath), ("`"{0}`"" -f $queryResult.Stdout)) -OutputPrefix 'msbuild-json-parser' -Deadline $deadline -OutputLimit $parserOutputLimit
+        if ($parserResult.Status -ne 'exit' -or $parserResult.ExitCode -ne 0 -or $deadline.Elapsed.TotalSeconds -ge 30) {
+            Write-Status "Evaluated MSBuild state only: query-status=parser-$($parserResult.Status); nonfatal; effective compiler search behavior not established."
+            return
+        }
+        $parserOutput = $parserResult.StdoutText
+        $parsed = [regex]::Match($parserOutput, '^OK\|(\d{1,6})\|(\d{1,6})\|([01])\|([01])\s*$')
+        if (-not $parsed.Success -or $deadline.Elapsed.TotalSeconds -ge 30) {
+            Write-Status 'Evaluated MSBuild state only: query-status=parser-invalid-or-deadline; nonfatal; effective compiler search behavior not established.'
+            return
+        }
+        Write-Status "Evaluated MSBuild state only: query-status=ok; ClCompile-items=$($parsed.Groups[1].Value); AdditionalIncludeDirectories-values=$($parsed.Groups[2].Value); IncludePath-has-Cotopha-Include-common=$([bool]([int]$parsed.Groups[3].Value)); AdditionalIncludeDirectories-has-Cotopha-Include-common=$([bool]([int]$parsed.Groups[4].Value))."
+        Write-Status 'Evaluated MSBuild state only; does not establish effective cl.exe argv/search paths or actual include resolution.'
+    } catch {
+        if (-not $script:processSafeToCleanup -or $script:diagnosticStartupFailed) { throw }
+        Write-Status 'Evaluated MSBuild state only: query-status=parse-or-execution-error; nonfatal; effective compiler search behavior not established.'
+    } finally { $deadline.Stop() }
+}
+
 function Write-StagingIncludeDiagnostics([string]$SourceDirectory) {
     $children = @(Get-ChildItem -LiteralPath $SourceDirectory -Directory -Filter 'oracle-probe-*' -ErrorAction Stop)
     if ($children.Count -ne 1) { throw 'Staging diagnostics require exactly one oracle-probe-* extraction child.' }
@@ -150,6 +537,10 @@ function Write-StagingIncludeDiagnostics([string]$SourceDirectory) {
         throw 'Resolved GLS3_HOME must remain beneath the unique extraction child.'
     }
     Write-Status 'Staging diagnostics: GLS3_HOME resolved beneath the unique extraction child.'
+    $cotophaHeader = 'EntisGLS4.07.03/Cotopha/Include/common/esl/esl_object.h'
+    $cotophaHeaderPath = Join-Path $extractionRoot $cotophaHeader.Replace('/', [System.IO.Path]::DirectorySeparatorChar)
+    $cotophaHeaderExists = Test-Path -LiteralPath $cotophaHeaderPath -PathType Leaf
+    Write-Status "Staging dependency: path=$cotophaHeader exists=$([bool]$cotophaHeaderExists)"
     foreach ($relativePath in @(
         'EntisGLS4.07.03/EntisGLS3/erisalib/Include/eritypes.h',
         'EntisGLS4.07.03/EntisGLS3/erisalib/Include/experi.inc'
@@ -174,7 +565,7 @@ function Write-StagingIncludeDiagnostics([string]$SourceDirectory) {
 
 function Get-DescendantProcessIds([int]$ParentId) {
     # Snapshot descendants before timeout termination so cleanup can verify they exited.
-    $all = @(Get-CimInstance -ClassName Win32_Process -ErrorAction Stop | Select-Object ProcessId, ParentProcessId)
+    $all = @(Get-CimInstance -ClassName Win32_Process -OperationTimeoutSec 5 -ErrorAction Stop | Select-Object ProcessId, ParentProcessId)
     $ids = [System.Collections.Generic.HashSet[int]]::new()
     $frontier = [System.Collections.Generic.Queue[int]]::new()
     $frontier.Enqueue($ParentId)
@@ -259,6 +650,7 @@ try {
         $eslNewProjectPath = Join-Path $extractionRoot 'EntisGLS4.07.03\Makes\GLS4_VS2022\ESL_NEW\ESL_NEW.vcxproj'
         $targets = @($projects | Where-Object { $_.FullName -eq $eslNewProjectPath })
         if ($targets.Count -ne 1) { throw 'Build target resolution requires exactly one exact ESL_NEW.vcxproj match.' }
+        Write-EvaluatedMsBuildDiagnostics -MsBuildPath $msbuildPath -ProjectPath $targets[0].FullName -Gls3Home $gls3Home
         foreach ($target in $targets) {
             $buildAttempts++
             $outDir = Join-Path $buildRoot ("out-{0}" -f $buildAttempts)
@@ -288,11 +680,11 @@ try {
     Write-Status 'Result: acquisition/discovery/build observations are feasibility-only, not runtime compatibility evidence.'
 } catch {
     Write-Status ("Failure at stage={0}: {1}" -f $stage, $_.Exception.Message)
-    if ($stage -eq 'acquisition') { exit 1 }
+    if ($stage -eq 'acquisition' -or $script:diagnosticStartupFailed -or -not $processSafeToCleanup) { exit 1 }
 } finally {
     $cleanupFailure = $null
     if (-not $processSafeToCleanup) {
-        $cleanupFailure = "Cleanup refused: a timed-out build process may still use temporary root $root."
+        $cleanupFailure = "Cleanup refused: an MSBuild process tree or diagnostic output pump may still use temporary root $root."
     } elseif (Test-Path -LiteralPath $root) {
         try {
             Remove-Item -LiteralPath $root -Recurse -Force -ErrorAction Stop

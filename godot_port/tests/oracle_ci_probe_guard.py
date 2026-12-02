@@ -141,6 +141,285 @@ def diagnostic_violations(probe):
     return errors
 
 
+def capture_startup_violations(probe):
+    """Require post-launch capture failures to clean up before any build can run."""
+    errors = []
+    capture = re.search(r'public sealed class OracleBoundedCapture\s*\{(?P<body>.*?)\n\}', probe, re.S)
+    body = capture.group('body') if capture else ''
+    start = re.search(r'public static OracleBoundedCapture Start\(.*?\n    \}', body, re.S)
+    start_body = start.group(0) if start else ''
+    if not capture or not start:
+        errors.append('bounded capture startup implementation must be inspectable')
+    if not (start_body.find('new OracleBoundedCapture(outPath, errPath, cap)') <
+            start_body.find('process.Start()') < start_body.find('capture.Process = process') <
+            start_body.find('launched = true;')):
+        errors.append('output validation/files must be prepared before launch and process retained immediately after launch')
+    if 'public Exception StartupError;' not in body:
+        errors.append('post-launch Start failures must preserve an explicit startup-failure signal for the caller')
+    start_catch = re.search(r'catch \(Exception error\) \{(?P<body>.*?)\n        \}', start_body, re.S)
+    start_catch_body = start_catch.group('body') if start_catch else ''
+    if not re.search(r'process\.Id > 0', start_catch_body):
+        errors.append('Start failure handling must detect whether the process launched before disposing resources')
+    if not re.search(r'if \(launched\) \{\s*capture\.Process = process;\s*capture\.StartupError = error;\s*return capture;.*?\}\s*capture\.DisposeFiles\(\);\s*capture\.DisposeTextBuffers\(\);\s*if \(process != null\) process\.Dispose\(\);\s*throw;', start_catch_body, re.S):
+        errors.append('launched-process Start failures must return retained process/capture state without disposal; only pre-launch failures may dispose files and memory buffers')
+    if not re.search(r'if \(!process\.Start\(\)\).*?capture\.Process = process;.*?launched = true;', start_body, re.S):
+        errors.append('successful launch must be recorded immediately after retaining its Process handle')
+    if ('FileStream(fullOut' not in body or 'FileStream(fullErr' not in body
+            or 'MemoryStream openedOutMemory' not in body or 'openedErrMemory = null' not in body):
+        errors.append('both capture files and both bounded text buffers must be prepared before process launch')
+    if not re.search(r'openedOutMemory = new MemoryStream\(\);\s*openedErrMemory = new MemoryStream\(\);\s*openedOut = new FileStream\(fullOut.*?openedErr = new FileStream\(fullErr', body, re.S):
+        errors.append('capture streams and buffers must finish all fallible setup before Start launches the child')
+    if ('$stdoutPath = Join-Path $buildRoot' not in probe or '$stderrPath = Join-Path $buildRoot' not in probe
+            or 'GetDirectoryName([System.IO.Path]::GetFullPath($capturePath)) -ne $expectedCaptureRoot' not in probe):
+        errors.append('captured stdout/stderr paths must be validated as direct children of the disposable build directory')
+    runner = re.search(r'function Invoke-BoundedMsBuildDiagnostic\b(?P<body>.*?)(?=\nfunction )', probe, re.S)
+    runner_body = runner.group('body') if runner else ''
+    init = re.search(r'\$process = \$capture\.Process\s*try\s*\{(?P<trybody>.*?)\}\s*catch\s*\{(?P<body>.*?)\n\s*\}\s*\n\s*while\s*\(\$true\)', runner_body, re.S)
+    init_body = init.group('body') if init else ''
+    init_try_body = init.group('trybody') if init else ''
+    startup_signal = init_try_body.find('if ($null -ne $capture.StartupError) { throw')
+    pump_start = init_try_body.find('$capture.StartPumps()')
+    if startup_signal < 0 or pump_start < 0 or startup_signal > pump_start:
+        errors.append('post-launch failure returned by Start must enter fatal cleanup before any pumps or normal query flow')
+    ordered = ('$script:diagnosticStartupFailed = $true', '$script:processSafeToCleanup = $false',
+               '$script:diagnosticTreeCleanupAttempted = $true', 'Get-DescendantProcessIds -ParentId $process.Id',
+               'Stop-Process -Id $childId', '$process.Kill($true)',
+               '$treeExited = Wait-ProcessTreeExit -RootProcess $process -ChildIds $childIds -TimeoutSeconds 30',
+               'if (-not $snapshotOk -or -not $treeExited) {', '$script:diagnosticTreeCleanupConfirmed = $true',
+               'if (-not $capture.Finish(30000))',
+               '$script:processSafeToCleanup = $true', 'Capture initialization failed after launch')
+    positions = [init_body.find(token) for token in ordered]
+    if not init or any(position < 0 for position in positions) or positions != sorted(positions):
+        errors.append('pump initialization failure must mark fatal, kill/wait/confirm tree, and only then permit cleanup')
+    if not re.search(r'foreach \(\$childId in \$childIds\) \{ try \{ Stop-Process -Id \$childId -Force -ErrorAction SilentlyContinue \} catch \{ \} \}', init_body):
+        errors.append('startup failure must attempt to terminate every identified descendant')
+    if not re.search(r'try \{ \$process\.Kill\(\$true\) \} catch \{ \}', init_body):
+        errors.append('startup failure must terminate the root and its process tree')
+    if not re.search(r'\$treeExited = Wait-ProcessTreeExit -RootProcess \$process -ChildIds \$childIds -TimeoutSeconds 30\s*if \(-not \$snapshotOk -or -not \$treeExited\) \{\s*throw', init_body):
+        errors.append('startup failure must wait for root/descendant exit and fail closed when snapshot or confirmation fails')
+    if 'Get-CimInstance -ClassName Win32_Process -OperationTimeoutSec 5 -ErrorAction Stop' not in probe:
+        errors.append('descendant discovery must have an explicit bounded operation timeout')
+    if 'if (-not $script:processSafeToCleanup -or $script:diagnosticStartupFailed) { throw }' not in probe:
+        errors.append('startup failure must bypass the nonfatal evaluated-diagnostic catch')
+    if not re.search(r'if \(launched\) \{\s*capture\.Process = process;\s*capture\.StartupError = error;\s*return capture;', start_catch_body):
+        errors.append('post-launch Start exception must return retained handle and startup marker without disposing active capture resources')
+    if 'if ($stage -eq \'acquisition\' -or $script:diagnosticStartupFailed -or -not $processSafeToCleanup) { exit 1 }' not in probe:
+        errors.append('startup failure must fail closed before the unchanged real build can proceed')
+    if 'if (-not $script:processSafeToCleanup -or $script:diagnosticStartupFailed) { throw }' not in probe:
+        errors.append('evaluated diagnostics caller must rethrow fatal startup failure')
+    query_call = probe.find('Write-EvaluatedMsBuildDiagnostics -MsBuildPath')
+    build_args = probe.find('$arguments = @(')
+    if query_call < 0 or build_args < 0 or query_call > build_args:
+        errors.append('capture initialization diagnostics must precede the real build invocation')
+    unexpected = re.search(r'catch\s*\{(?P<body>.*?)\n\s*\}\s*finally\s*\{', runner_body, re.S)
+    unexpected_body = unexpected.group('body') if unexpected else ''
+    if ('$script:diagnosticTreeCleanupAttempted = $false' not in runner_body
+            or '$script:diagnosticTreeCleanupConfirmed = $false' not in runner_body):
+        errors.append('each diagnostic invocation must initialize its single bounded process-tree cleanup state')
+    for token in ('$process.Kill($true)', 'Wait-ProcessTreeExit -RootProcess $process -ChildIds $childIds -TimeoutSeconds 30',
+                  '$script:processSafeToCleanup = $false', '$script:processSafeToCleanup = $true',
+                  'Unexpected diagnostic failure left process-tree cleanup unconfirmed.'):
+        if token not in unexpected_body:
+            errors.append(f'unexpected post-launch exceptions must clean up or fail closed: missing {token!r}')
+    if not re.search(r'if \(\$script:diagnosticTreeCleanupAttempted\) \{\s*throw', unexpected_body):
+        errors.append('unexpected failures must not retry an already exhausted process-tree cleanup bound')
+    if not re.search(r'if \(\$process\.HasExited -and \(-not \$capture -or \$capture\.Finished\) -and\s*\(-not \$script:diagnosticTreeCleanupAttempted -or \$script:diagnosticTreeCleanupConfirmed\)\) \{\s*\$script:processSafeToCleanup = \$true', unexpected_body):
+        errors.append('cleanup safety must not be restored after an attempted but unconfirmed descendant snapshot/tree wait')
+    if re.search(r'\$capture\.Finish\(\s*\)', runner_body):
+        errors.append('capture streams must never use an unbounded Finish() call')
+    return errors
+
+
+def capture_finalization_violations(probe):
+    """Require every output-pump wait to be bounded and fail closed on timeout."""
+    errors = []
+    capture = re.search(r'public sealed class OracleBoundedCapture\s*\{(?P<body>.*?)\n\}', probe, re.S)
+    class_body = capture.group('body') if capture else ''
+    finish = re.search(r'public bool Finish\(int timeoutMilliseconds\)\s*\{(?P<body>.*?)\n    \}', class_body, re.S)
+    finish_body = finish.group('body') if finish else ''
+    if not finish:
+        errors.append('pump finalization must use a timeout-bearing Finish method')
+    wait_calls = re.findall(r'(?:Task\.WaitAll|Task\.Wait|\.Wait)\s*\([^;]*?\)', finish_body)
+    if wait_calls != ['Task.WaitAll(pumps, timeoutMilliseconds)']:
+        errors.append('pump finalization must use exactly one explicitly bounded wait and no equivalent unbounded wait')
+    wait_position = finish_body.find('Task.WaitAll(pumps, timeoutMilliseconds)')
+    dispose_positions = [match.start() for match in re.finditer(r'DisposeFiles\(\)', finish_body)]
+    if 'if (!Task.WaitAll(pumps, timeoutMilliseconds)) return false;' not in finish_body:
+        errors.append('pump timeout must return unconfirmed without disposing files')
+    if (not dispose_positions or wait_position < 0
+            or any(position < wait_position for position in dispose_positions)):
+        errors.append('capture files may be disposed only after the bounded pump wait has completed')
+    if not re.search(r'if \(!Task\.WaitAll\(pumps, timeoutMilliseconds\)\) return false;.*?DisposeFiles\(\);\s*Finished = true;\s*return true;', finish_body, re.S):
+        errors.append('capture files may be disposed and marked finished only after all pumps complete within the timeout')
+    if re.search(r'GetAwaiter\(\)\.GetResult\(\)|\.Result\b|WaitHandle\.WaitOne\s*\(', finish_body):
+        errors.append('pump finalization must not hide an equivalent unbounded synchronous wait')
+    pump = re.search(r'private void Pump\(Stream input, FileStream output, MemoryStream memory\)\s*\{(?P<body>.*?)\n    \}', class_body, re.S)
+    pump_body = pump.group('body') if pump else ''
+    if not pump or not re.search(r'available = Math\.Max\(0, limit - Bytes\).*?int keep = \(int\)Math\.Min\(available, read\).*?Bytes \+= keep;.*?output\.Write\(buffer, 0, keep\);.*?memory\.Write\(buffer, 0, keep\);', pump_body, re.S):
+        errors.append('in-memory text capture must copy only bytes reserved by the shared hard output cap')
+    if 'if (keep != read) Overflow = true;' not in pump_body:
+        errors.append('stream capture must signal overflow when the combined hard cap truncates output')
+    for token in ('GetStdoutText() { return Encoding.UTF8.GetString(stdoutMemory.ToArray()); }',
+                  'GetStderrText() { return Encoding.UTF8.GetString(stderrMemory.ToArray()); }'):
+        if token not in class_body:
+            errors.append(f'bounded in-memory output summaries must remain available after pump completion: {token!r}')
+
+    runner = re.search(r'function Invoke-BoundedMsBuildDiagnostic\b(?P<body>.*?)(?=\nfunction )', probe, re.S)
+    runner_body = runner.group('body') if runner else ''
+    if 'StdoutText = $capture.GetStdoutText()' not in runner_body or 'StderrText = $capture.GetStderrText()' not in runner_body:
+        errors.append('bounded process output must be handed to the caller from the capped in-memory buffers')
+    if re.search(r'\[System\.IO\.File\]::Read(?:AllText|AllBytes)\s*\(', runner_body):
+        errors.append('deadline-owned diagnostic flow must not perform synchronous capture-file reads')
+    prestart_deadline = runner_body.find('if ($Deadline.Elapsed.TotalSeconds -ge 30)')
+    process_start = runner_body.find('[OracleBoundedCapture]::Start')
+    if prestart_deadline < 0 or process_start < 0 or prestart_deadline > process_start:
+        errors.append('expired shared deadlines must be rejected before launching a diagnostic child')
+    calls = [arg.strip() for arg in re.findall(r'\$capture\.Finish\(([^)]*)\)', runner_body)]
+    finish_matches = list(re.finditer(r'\$capture\.Finish\(', runner_body))
+    if calls.count('30000') != 3 or calls.count('$remainingPumpWaitMs') != 1 or len(calls) != 4:
+        errors.append('every Finish call must use the remaining shared deadline or a separate <=30-second cleanup bound')
+    if '$script:diagnosticPumpFinalizationAttempted = $false' not in runner_body or runner_body.count('$script:diagnosticPumpFinalizationAttempted = $true') != len(finish_matches):
+        errors.append('each bounded pump-finalization attempt must be recorded once to prevent retrying beyond its cleanup budget')
+    for match in finish_matches:
+        if '$script:diagnosticPumpFinalizationAttempted = $true' not in runner_body[max(0, match.start() - 200):match.start()]:
+            errors.append('every Finish call must record its single bounded wait before starting')
+            break
+    if 'if ($script:diagnosticPumpFinalizationAttempted) {\n                        throw' not in runner_body:
+        errors.append('unexpected failures must not retry an already exhausted pump cleanup wait')
+    if ('$script:diagnosticTreeCleanupAttempted = $false' not in runner_body
+            or '$script:diagnosticTreeCleanupConfirmed = $false' not in runner_body
+            or 'if ($script:diagnosticTreeCleanupAttempted) {' not in runner_body):
+        errors.append('process-tree cleanup must track and not repeat its separate bounded wait after failure')
+    if not re.search(r'\(-not \$script:diagnosticTreeCleanupAttempted -or \$script:diagnosticTreeCleanupConfirmed\)', runner_body):
+        errors.append('process-safe state must require confirmation after any attempted tree cleanup')
+    cleanup_checks = re.findall(r'if \(-not \$capture\.Finish\(30000\)\) \{(?P<body>.*?)\}', runner_body, re.S)
+    if len(cleanup_checks) != 3 or any(
+            '$script:processSafeToCleanup = $false' not in body or 'throw ' not in body
+            for body in cleanup_checks):
+        errors.append('every cleanup pump timeout must leave cleanup unsafe and throw')
+    normal_checks = re.findall(r'if \(-not \$capture\.Finish\(\$remainingPumpWaitMs\)\) \{(?P<body>.*?)\}', runner_body, re.S)
+    if len(normal_checks) != 1 or '$script:processSafeToCleanup = $false' not in normal_checks[0] or 'throw ' not in normal_checks[0]:
+        errors.append('normal pump timeout must fail closed against the shared 30-second deadline')
+    finally_start = runner_body.rfind('} finally {')
+    if finally_start < 0:
+        errors.append('bounded diagnostic runner must have an explicit finalizer')
+    else:
+        finally_body = runner_body[finally_start + len('} finally {'):]
+        if re.search(r'\$capture\.Finish\s*\(|DisposeFiles\s*\(', finally_body):
+            errors.append('finally must not wait on pumps or dispose capture files that may still be in use')
+        if not re.search(r'if \(\$capture -and \$script:processSafeToCleanup -and \$capture\.Finished\) \{\s*try \{ \$capture\.DisposeTextBuffers\(\) \} catch \{ \}', finally_body, re.S):
+            errors.append('bounded in-memory output buffers must be released only after safe pump completion')
+        if not re.search(r'if \(\$process -and \$script:processSafeToCleanup -and \(-not \$capture -or \$capture\.Finished\)\) \{\s*try \{ \$process\.Dispose\(\) \} catch \{ \}', finally_body, re.S):
+            errors.append('completed diagnostic process handles must be disposed only after process and pump cleanup is confirmed')
+    if not re.search(r'if \(-not \$processSafeToCleanup\) \{\s*\$cleanupFailure = "Cleanup refused:[^\n]*\s*\}\s*elseif \(Test-Path -LiteralPath \$root\)', probe, re.S):
+        errors.append('outer cleanup must retain the temporary root when process or pump completion is unconfirmed')
+    if 'if ($stage -eq \'acquisition\' -or $script:diagnosticStartupFailed -or -not $processSafeToCleanup) { exit 1 }' not in probe:
+        errors.append('unconfirmed pump completion must prevent the unchanged real build from proceeding')
+    return errors
+
+
+def synthetic_capture_initialization_failure_regression(probe):
+    # Model both a post-launch exception caught inside Start and a later pump-start failure.
+    # Structural/mutation checks prove the launched Process is returned to the caller for
+    # bounded tree cleanup rather than losing its handle or disposing live capture files.
+    startup_errors = capture_startup_violations(probe)
+    require(not startup_errors, 'capture startup exception path is not protected: ' + '; '.join(startup_errors))
+    start_injected = probe.replace('if (!process.Start()) throw new InvalidOperationException("Could not start bounded diagnostic process.");\n            capture.Process = process;',
+                                   'if (!process.Start()) throw new InvalidOperationException("Could not start bounded diagnostic process.");\n            throw new InvalidOperationException("synthetic post-launch Start failure");\n            capture.Process = process;', 1)
+    require(start_injected != probe, 'synthetic post-launch Start failure injection point missing')
+    require(not capture_startup_violations(start_injected),
+            'simulated Start failure after launch must reach bounded caller cleanup')
+    injected = probe.replace('public void StartPumps() {\n        // Invoked only after the caller has retained Process; caller owns fail-closed cleanup on error.\n        StdoutPump = Task.Run(() => Pump(Process.StandardOutput.BaseStream, stdout, stdoutMemory));',
+                            'public void StartPumps() {\n        throw new InvalidOperationException("synthetic pump initialization failure");\n        StdoutPump = Task.Run(() => Pump(Process.StandardOutput.BaseStream, stdout, stdoutMemory));', 1)
+    require(injected != probe, 'synthetic post-launch pump initialization-failure point missing')
+    require(not capture_startup_violations(injected),
+            'simulated pump failure after launch must clean up, fail closed, and prevent the real build')
+    mutations = (
+        ('$script:processSafeToCleanup = $false', '$script:processSafeToCleanup = $true'),
+        ('Get-DescendantProcessIds -ParentId $process.Id', '$childIds = @()'),
+        ('Stop-Process -Id $childId -Force -ErrorAction SilentlyContinue', '$null = $childId'),
+        ('$process.Kill($true)', '$process.Kill()'),
+        ('Wait-ProcessTreeExit -RootProcess $process -ChildIds $childIds -TimeoutSeconds 30', 'Wait-ProcessTreeExit'),
+        ('$script:diagnosticStartupFailed = $true', '$script:diagnosticStartupFailed = $false'),
+        ('$script:diagnosticTreeCleanupAttempted = $true', '$script:diagnosticTreeCleanupAttempted = $false'),
+        ('$script:diagnosticTreeCleanupConfirmed = $true', '$script:diagnosticTreeCleanupConfirmed = $false'),
+        ('$script:diagnosticTreeCleanupAttempted = $false\n    $script:diagnosticTreeCleanupConfirmed = $false\n    $script:diagnosticPumpFinalizationAttempted = $false',
+         '$script:diagnosticTreeCleanupAttempted = $false\n    $null = $false\n    $script:diagnosticPumpFinalizationAttempted = $false'),
+        ('Get-CimInstance -ClassName Win32_Process -OperationTimeoutSec 5 -ErrorAction Stop', 'Get-CimInstance -ClassName Win32_Process -ErrorAction Stop'),
+        ('(-not $script:diagnosticTreeCleanupAttempted -or $script:diagnosticTreeCleanupConfirmed)', '$true'),
+        ("if ($script:diagnosticTreeCleanupAttempted) {\n                        throw 'Unexpected diagnostic failure followed an already exhausted process-tree cleanup bound.'\n                    }", 'if ($false) { }'),
+        ('if (launched) {', 'if (false) {'),
+        ('launched = true;', 'launched = false;'),
+        ('capture.StartupError = error;', 'capture.StartupError = null;'),
+        ('process.Id > 0', 'process.Id >= 0'),
+        ('if ($null -ne $capture.StartupError) { throw', 'if ($false) { throw'),
+        ('$treeExited = Wait-ProcessTreeExit -RootProcess $process -ChildIds $childIds -TimeoutSeconds 30', '$treeExited = $true'),
+        ('if (-not $snapshotOk -or -not $treeExited) {', 'if ($false) {'),
+        ("throw 'Capture initialization failed and launched MSBuild process tree exit could not be confirmed within bounded cleanup wait.'", '$null = $true'),
+        ("throw 'Capture initialization failed after launch; process tree termination was confirmed and real build is blocked.'", '$null = $true'),
+        ('if (-not $script:processSafeToCleanup -or $script:diagnosticStartupFailed) { throw }', '$null = $script:processSafeToCleanup'),
+        ("if ($stage -eq 'acquisition' -or $script:diagnosticStartupFailed -or -not $processSafeToCleanup) { exit 1 }", '$null = $true'),
+    )
+    for fixture_name, failure_fixture in (('Start failure', start_injected), ('pump failure', injected)):
+        for original, replacement in mutations:
+            require(original in failure_fixture, f'{fixture_name} mutation fixture missing: {original}')
+            mutated = failure_fixture.replace(original, replacement, 1)
+            require(capture_startup_violations(mutated),
+                    f'{fixture_name} post-launch failure mutation was accepted: {original}')
+
+
+def synthetic_capture_finalization_regression(probe):
+    require(not capture_finalization_violations(probe), 'pump completion is not bounded or fail-closed')
+    mutations = (
+        ('Task.WaitAll(pumps, timeoutMilliseconds)', 'Task.WaitAll(pumps)'),
+        ('if (!Task.WaitAll(pumps, timeoutMilliseconds)) return false;',
+         'if (!Task.WaitAll(pumps, timeoutMilliseconds)) { DisposeFiles(); return true; }'),
+        ('memory.Write(buffer, 0, keep);', 'memory.Write(buffer, 0, read);'),
+        ('Bytes += keep;', 'Bytes = 0;'),
+        ('StdoutText = $capture.GetStdoutText()', 'StdoutText = [System.IO.File]::ReadAllText($stdoutPath)'),
+        ('$capture.Finish(30000)', '$capture.Finish()'),
+        ('if ($Deadline.Elapsed.TotalSeconds -ge 30) {', 'if ($false) {'),
+        ('$script:diagnosticPumpFinalizationAttempted = $true', '$script:diagnosticPumpFinalizationAttempted = $false'),
+        ('$script:diagnosticTreeCleanupAttempted = $false\n    $script:diagnosticTreeCleanupConfirmed = $false\n    $script:diagnosticPumpFinalizationAttempted = $false',
+         '$script:diagnosticTreeCleanupAttempted = $false\n    $null = $false\n    $script:diagnosticPumpFinalizationAttempted = $false'),
+        ('if ($script:diagnosticPumpFinalizationAttempted) {', 'if ($false) {'),
+        ('if ($capture -and $script:processSafeToCleanup -and $capture.Finished) {', 'if ($true) {'),
+        ('try { $process.Dispose() } catch { }', '$null = $process'),
+        ('if ($stage -eq \'acquisition\' -or $script:diagnosticStartupFailed -or -not $processSafeToCleanup) { exit 1 }', '$null = $true'),
+        ('if (-not $processSafeToCleanup) {', 'if ($false) {'),
+    )
+    for original, replacement in mutations:
+        require(original in probe, f'pump-finalization mutation fixture missing: {original}')
+        mutated = probe.replace(original, replacement, 1)
+        require(capture_finalization_violations(mutated),
+                f'pump-finalization safety mutation was not rejected: {original}')
+
+    cleanup_pattern = re.compile(r'if \(-not \$capture\.Finish\(30000\)\) \{.*?\}', re.S)
+    cleanup_blocks = list(cleanup_pattern.finditer(probe))
+    require(len(cleanup_blocks) == 3, 'expected three separately bounded cleanup pump waits')
+    for index, match in enumerate(cleanup_blocks):
+        block = match.group(0)
+        for label, mutated_block in (
+                ('cleanup safety flag', block.replace('$script:processSafeToCleanup = $false',
+                                                       '$script:processSafeToCleanup = $true', 1)),
+                ('cleanup failure throw', re.sub(r'\bthrow\b', '$null = $true', block, count=1))):
+            require(mutated_block != block, f'cleanup pump mutation fixture missing: {label}')
+            mutated = probe[:match.start()] + mutated_block + probe[match.end():]
+            require(capture_finalization_violations(mutated),
+                    f'pump cleanup wait {index + 1} mutation was not rejected: {label}')
+
+    normal = re.search(r'if \(-not \$capture\.Finish\(\$remainingPumpWaitMs\)\) \{.*?\}', probe, re.S)
+    require(normal is not None, 'normal completion must use remaining shared deadline for pump wait')
+    for label, mutated_block in (
+            ('normal cleanup safety flag', normal.group(0).replace('$script:processSafeToCleanup = $false',
+                                                                   '$script:processSafeToCleanup = $true', 1)),
+            ('normal cleanup failure throw', re.sub(r'\bthrow\b', '$null = $true', normal.group(0), count=1))):
+        require(mutated_block != normal.group(0), f'normal pump mutation fixture missing: {label}')
+        mutated = probe[:normal.start()] + mutated_block + probe[normal.end():]
+        require(capture_finalization_violations(mutated),
+                f'normal pump cleanup mutation was not rejected: {label}')
+
+
 def include_diagnostic_violations(probe):
     errors = []
     staging = re.search(r'function Write-StagingIncludeDiagnostics\b(?P<body>.*?)(?=\nfunction )', probe, re.S)
@@ -236,6 +515,9 @@ def include_diagnostic_violations(probe):
         errors.append('per-project metadata output cap must remain 4 KiB (8 KiB total)')
     if 'exists=$([bool]$exists)' not in body:
         errors.append('dependency diagnostics must report a Boolean existence result')
+    exact_header = 'EntisGLS4.07.03/Cotopha/Include/common/esl/esl_object.h'
+    if body.count(exact_header) != 1 or 'Test-Path -LiteralPath $cotophaHeaderPath -PathType Leaf' not in body:
+        errors.append('staging diagnostics must emit a separate Boolean for the exact Cotopha header beneath the extraction root')
     if 'ReadOuterXml' in xml:
         errors.append('project XML diagnostics must not print source/XML contents')
     # Only fixed status strings and the bounded/sanitized record may flow to output.
@@ -259,6 +541,76 @@ def include_diagnostic_violations(probe):
             errors.append(f'actual MSBuild invocation must retain {token}')
     if re.search(r"\$arguments\s*=.*(?:/I|AdditionalIncludeDirectories)", probe, re.S):
         errors.append('diagnostics must not inject include/search paths into MSBuild arguments')
+    evaluated = re.search(r'function Write-EvaluatedMsBuildDiagnostics\b(?P<body>.*?)(?=\nfunction )', probe, re.S)
+    query = evaluated.group('body') if evaluated else ''
+    runner = re.search(r'function Invoke-BoundedMsBuildDiagnostic\b(?P<body>.*?)(?=\nfunction )', probe, re.S)
+    bounded = runner.group('body') if runner else ''
+    if not evaluated or not runner:
+        errors.append('evaluated project diagnostics must use dedicated functions')
+    for token in ('-version', "[version]'17.8'", '-getProperty:IncludePath', '-getItem:ClCompile',
+                  '/p:Configuration=Release', '/p:Platform=Win32', 'AdditionalIncludeDirectories',
+                  'nonfatal', 'effective cl.exe argv/search paths or actual include resolution'):
+        if token not in query:
+            errors.append(f'evaluated MSBuild diagnostics must retain {token!r}')
+    if 'Stopwatch]::StartNew()' not in query or '-Deadline $deadline' not in query:
+        errors.append('version check and evaluation query must share one deadline started before version checking')
+    if not re.search(r'\$deadline\.Elapsed\.TotalSeconds\s*-ge\s*30', query):
+        errors.append('the shared deadline must include query parsing/setup and be checked through completion')
+    version_match_at = query.find('$versionMatch = [regex]::Match')
+    version_deadline_at = query.find('if ($deadline.Elapsed.TotalSeconds -ge 30)', version_match_at)
+    version_success_at = query.find('if (-not $versionMatch.Success)', version_match_at)
+    if version_match_at < 0 or version_deadline_at < 0 or version_success_at < 0 or version_deadline_at > version_success_at:
+        errors.append('bounded in-memory version parsing must discard its result when the shared deadline expires')
+    parser_write_at = query.find("'@ | Set-Content -LiteralPath $parserPath -Encoding utf8")
+    parser_setup_deadline_at = query.find('if ($deadline.Elapsed.TotalSeconds -ge 30)', parser_write_at)
+    parser_launch_at = query.find('$parserResult = Invoke-BoundedMsBuildDiagnostic', parser_write_at)
+    if parser_write_at < 0 or parser_setup_deadline_at < 0 or parser_launch_at < 0 or parser_setup_deadline_at > parser_launch_at:
+        errors.append('parser setup must stop nonfatally if the shared deadline expires before launching the parser')
+    if 'raw = f.read(65537)' not in query or 'len(raw) > 65536' not in query or 'depth > 64' not in query:
+        errors.append('JSON parser subprocess must enforce a 64-KiB input cap and nesting depth limit')
+    if ('json.loads(text)' not in query or '-Deadline $deadline' not in query
+            or '$parserOutputLimit = [Math]::Min(1024, 65536 - $versionResult.Bytes - $queryResult.Bytes)' not in query
+            or '-OutputLimit $parserOutputLimit' not in query):
+        errors.append('JSON parsing must execute in a bounded subprocess under the shared deadline and remaining combined output cap')
+    if re.search(r'\[System\.IO\.File\]::Read(?:AllText|AllBytes)\s*\(|ConvertFrom-Json', query):
+        errors.append('deadline-owned diagnostic flow must not perform synchronous capture-file reads or inline JSON parsing')
+    for token in ('$versionText = $versionResult.StdoutText', '$parserOutput = $parserResult.StdoutText'):
+        if token not in query:
+            errors.append(f'version/parser summaries must come from bounded in-memory capture: {token!r}')
+    if "^OK\\|(\\d{1,6})\\|(\\d{1,6})\\|([01])\\|([01])\\s*$" not in query:
+        errors.append('parser output must be a bounded, fixed-shape summary before positive observations')
+    if not re.search(r'\$parserResult\.Status\s*-ne\s*\'exit\'.*?\$parserResult\.ExitCode\s*-ne\s*0.*?nonfatal', query, re.S):
+        errors.append('parser nonzero/timeout outcomes must be nonfatal and discard partial observations')
+    if 'if ($version -lt [version]\'17.8\')' not in query:
+        errors.append('evaluation-only query must be version-gated at MSBuild 17.8')
+    if '-t:' in query or '/t:' in query or "'-getTargetResult" in query:
+        errors.append('evaluated-state query must not request or execute a target')
+    for token in ('$buildRoot', '[OracleBoundedCapture]::Start', '$OutputLimit', 'Get-DescendantProcessIds',
+                  '$process.Kill($true)', 'Wait-ProcessTreeExit', '$capture.Finish(30000)'):
+        if token not in bounded:
+            errors.append(f'evaluation subprocess must preserve bounded private-output/process cleanup: {token!r}')
+    for token in ('Task.Run', 'input.Read(buffer, 0, buffer.Length)',
+                  'available = Math.Max(0, limit - Bytes)', 'if (keep != read) Overflow = true',
+                  'output.Write(buffer, 0, keep)'):
+        if token not in probe:
+            errors.append(f'evaluation subprocess must enforce hard cap while streaming: {token!r}')
+    if 'OutputLimit $remainingOutput' not in query or '$versionResult.Bytes' not in query:
+        errors.append('version and query stdout/stderr must share one 64-KiB combined byte budget')
+    if re.search(r'Get-Item.*\.Length|\$stdoutBytes|\$stderrBytes', bounded):
+        errors.append('hard output cap must be enforced while streaming, not by polling file sizes')
+    cleanup_failure = re.search(r'catch\s*\{(?P<body>.*?)\n\s*\}', query, re.S)
+    if not cleanup_failure or 'if (-not $script:processSafeToCleanup -or $script:diagnosticStartupFailed) { throw }' not in cleanup_failure.group('body'):
+        errors.append('process-tree cleanup and capture-startup safety failures must escape the nonfatal diagnostic catch')
+    if not re.search(r'\$script:processSafeToCleanup = \$false.*?\$treeExited = Wait-ProcessTreeExit -RootProcess \$process -ChildIds \$childIds -TimeoutSeconds 30\s*if \(-not \$snapshotOk -or -not \$treeExited\) \{\s*throw \'MSBuild diagnostic process tree did not exit', bounded, re.S):
+        errors.append('failed process-tree termination must leave cleanup unsafe and fail closed')
+    actual_args = re.search(r'^\s*\$arguments\s*=\s*@\(([^\n]+)\)$', probe, re.M)
+    expected_args = '@(("`"{0}`"" -f $target.FullName), \'/nologo\', \'/m:1\', \'/t:Build\', \'/p:Configuration=Release\', \'/p:Platform=Win32\', ("/p:OutDir=`"{0}`"" -f $outDir), ("/p:GLS3_HOME=`"{0}`"" -f $gls3Home))'
+    if not actual_args or actual_args.group(1) != expected_args[2:-1]:
+        errors.append('real ESL_NEW build arguments/target must remain exactly unchanged')
+    if 'Write-EvaluatedMsBuildDiagnostics -MsBuildPath $msbuildPath -ProjectPath $targets[0].FullName -Gls3Home $gls3Home' not in probe:
+        errors.append('evaluated state query must target the exact selected ESL_NEW project and same GLS3_HOME')
+    if '("/p:GLS3_HOME=`"{0}`"" -f $gls3Home)' not in probe:
+        errors.append('actual build must retain its pre-existing GLS3_HOME global argument')
     return errors
 
 
@@ -375,7 +727,10 @@ def main():
             and 'esl_object.h=1' in (ROOT / 'godot_port/tests/oracle_remote_zip_probe_smoke.py').read_text(encoding='utf-8')
             and 'Elsewhere/ESL/Include/esl/ESL_OBJECT.H' in (ROOT / 'godot_port/tests/oracle_remote_zip_probe_smoke.py').read_text(encoding='utf-8'),
             'loopback suite must verify bounded case-insensitive esl_object.h path discovery and counts')
+    synthetic_capture_initialization_failure_regression(probe)
+    synthetic_capture_finalization_regression(probe)
     violations = (probe_violations(probe) + diagnostic_violations(probe)
+                  + capture_startup_violations(probe) + capture_finalization_violations(probe)
                   + include_diagnostic_violations(probe) + gls3_build_violations(probe))
     require(not violations, '; '.join(violations))
 
@@ -416,7 +771,11 @@ def main():
     )
     for original, mutated in mutations:
         require(original in probe, f'mutation fixture not found: {original}')
-        require(probe_violations(probe.replace(original, mutated, 1)),
+        mutated_probe = probe.replace(original, mutated) if original in (
+            '$process.Kill($true)',
+            'Wait-ProcessTreeExit -RootProcess $process -ChildIds $childIds -TimeoutSeconds 30',
+        ) else probe.replace(original, mutated, 1)
+        require(probe_violations(mutated_probe),
                 f'safety mutation was not rejected: {original}')
     diagnostic_mutations = (
         ('$maxLines = 40', '$maxLines = 400'),
@@ -457,6 +816,18 @@ def main():
         require(original in probe, f'include diagnostic mutation fixture not found: {original}')
         require(include_diagnostic_violations(probe.replace(original, mutated, 1)),
                 f'include diagnostic mutation was not rejected: {original}')
+    evaluation_mutations = (
+        ('if (keep != read) Overflow = true;', 'if (false) Overflow = true;'),
+        ('$versionText = $versionResult.StdoutText', '$versionText = [System.IO.File]::ReadAllText($versionResult.Stdout)'),
+        ('$parserOutput = $parserResult.StdoutText', '$parserOutput = [System.IO.File]::ReadAllText($parserResult.Stdout)'),
+        ("if ($deadline.Elapsed.TotalSeconds -ge 30) {\n            Write-Status 'Evaluated MSBuild diagnostics: version-status=deadline; query-status=skipped-total-deadline; nonfatal.'\n            return\n        }", 'if ($false) { }'),
+        ("if ($deadline.Elapsed.TotalSeconds -ge 30) {\n            Write-Status 'Evaluated MSBuild state only: query-status=parser-setup-deadline; nonfatal; effective compiler search behavior not established.'\n            return\n        }", 'if ($false) { }'),
+        ('if (-not $script:processSafeToCleanup -or $script:diagnosticStartupFailed) { throw }', '$null = $script:processSafeToCleanup'),
+    )
+    for original, mutated in evaluation_mutations:
+        require(original in probe, f'evaluation safety mutation fixture not found: {original}')
+        require(include_diagnostic_violations(probe.replace(original, mutated, 1)),
+                f'evaluation safety mutation was not rejected: {original}')
     sanitizer_pattern = r"[\x00-\x08\x0B\x0C\x0E-\x1F\x7F-\x9F\u2028\u2029]"
     require(sanitizer_pattern in probe, 'Unicode sanitizer mutation fixture not found')
     reduced_sanitizer = probe.replace(sanitizer_pattern, r"[\x00-\x08\x0B\x0C\x0E-\x1F\x7F]", 1)
