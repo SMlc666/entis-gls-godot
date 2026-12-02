@@ -257,7 +257,7 @@ public sealed class OracleBoundedCapture {
 '@
 }
 
-function Invoke-BoundedMsBuildDiagnostic([string]$FilePath, [string[]]$Arguments, [string]$OutputPrefix, [System.Diagnostics.Stopwatch]$Deadline, [long]$OutputLimit = 65536) {
+function Invoke-BoundedMsBuildDiagnostic([string]$FilePath, [string[]]$Arguments, [string]$OutputPrefix, [System.Diagnostics.Stopwatch]$Deadline, [long]$OutputLimit = 65536, [int]$SharedDeadlineSeconds = 30) {
     # Capture each byte stream into bounded files under the disposable build directory.
     $stdoutPath = Join-Path $buildRoot "$OutputPrefix.stdout"
     $stderrPath = Join-Path $buildRoot "$OutputPrefix.stderr"
@@ -275,7 +275,7 @@ function Invoke-BoundedMsBuildDiagnostic([string]$FilePath, [string[]]$Arguments
     $script:diagnosticTreeCleanupConfirmed = $false
     $script:diagnosticPumpFinalizationAttempted = $false
     try {
-        if ($Deadline.Elapsed.TotalSeconds -ge 30) {
+        if ($Deadline.Elapsed.TotalSeconds -ge $SharedDeadlineSeconds) {
             return [pscustomobject]@{ Status = 'timeout'; ExitCode = $null; Stdout = $stdoutPath; Stderr = $stderrPath; StdoutText = ''; StderrText = ''; Bytes = 0; ElapsedSeconds = $Deadline.Elapsed.TotalSeconds }
         }
         $capture = [OracleBoundedCapture]::Start($FilePath, [string]::Join(' ', $Arguments), $stdoutPath, $stderrPath, $OutputLimit)
@@ -309,7 +309,7 @@ function Invoke-BoundedMsBuildDiagnostic([string]$FilePath, [string[]]$Arguments
         while ($true) {
             $process.Refresh()
             if ($capture.Overflow) { $outcome = 'overflow'; break }
-            if ($Deadline.Elapsed.TotalSeconds -ge 30) { $outcome = 'timeout'; break }
+            if ($Deadline.Elapsed.TotalSeconds -ge $SharedDeadlineSeconds) { $outcome = 'timeout'; break }
             if ($process.HasExited -and $capture.StdoutPump.IsCompleted -and $capture.StderrPump.IsCompleted) { $outcome = 'exit'; break }
             Start-Sleep -Milliseconds 10
         }
@@ -333,11 +333,11 @@ function Invoke-BoundedMsBuildDiagnostic([string]$FilePath, [string[]]$Arguments
             $script:processSafeToCleanup = $true
         } else {
             $process.WaitForExit()
-            $remainingPumpWaitMs = [Math]::Max(0, [int][Math]::Ceiling((30 - $Deadline.Elapsed.TotalSeconds) * 1000))
+            $remainingPumpWaitMs = [Math]::Max(0, [int][Math]::Ceiling(($SharedDeadlineSeconds - $Deadline.Elapsed.TotalSeconds) * 1000))
             $script:diagnosticPumpFinalizationAttempted = $true
             if (-not $capture.Finish($remainingPumpWaitMs)) {
                 $script:processSafeToCleanup = $false
-                throw 'MSBuild diagnostic output pumps did not finish within the shared 30-second deadline.'
+                throw 'MSBuild diagnostic output pumps did not finish within the shared deadline.'
             }
         }
         $exitCode = if ($outcome -eq 'exit') { $process.ExitCode } else { $null }
@@ -401,14 +401,14 @@ function Write-EvaluatedMsBuildDiagnostics([string]$MsBuildPath, [string]$Projec
     $deadline = [System.Diagnostics.Stopwatch]::StartNew()
     $versionResult = $null
     try {
-        $versionResult = Invoke-BoundedMsBuildDiagnostic -FilePath $MsBuildPath -Arguments @('-nologo', '-version') -OutputPrefix 'msbuild-version' -Deadline $deadline -OutputLimit 65536
+        $versionResult = Invoke-BoundedMsBuildDiagnostic -FilePath $MsBuildPath -Arguments @('-nologo', '-version') -OutputPrefix 'msbuild-version' -Deadline $deadline -OutputLimit 65536 -SharedDeadlineSeconds 60
         if ($versionResult.Status -ne 'exit' -or $versionResult.ExitCode -ne 0) {
             Write-Status "Evaluated MSBuild diagnostics: version-status=$($versionResult.Status); query-status=skipped-version-unavailable; nonfatal."
             return
         }
         $versionText = $versionResult.StdoutText
         $versionMatch = [regex]::Match($versionText, '(?m)^\s*(\d+\.\d+(?:\.\d+){0,2})(?:\+[^\r\n]*)?\s*$')
-        if ($deadline.Elapsed.TotalSeconds -ge 30) {
+        if ($deadline.Elapsed.TotalSeconds -ge 60) {
             Write-Status 'Evaluated MSBuild diagnostics: version-status=deadline; query-status=skipped-total-deadline; nonfatal.'
             return
         }
@@ -422,7 +422,7 @@ function Write-EvaluatedMsBuildDiagnostics([string]$MsBuildPath, [string]$Projec
             Write-Status 'Evaluated MSBuild diagnostics: query-status=unsupported-version (requires 17.8+); nonfatal.'
             return
         }
-        if ($deadline.Elapsed.TotalSeconds -ge 30) {
+        if ($deadline.Elapsed.TotalSeconds -ge 60) {
             Write-Status 'Evaluated MSBuild diagnostics: query-status=skipped-total-deadline; nonfatal.'
             return
         }
@@ -434,11 +434,11 @@ function Write-EvaluatedMsBuildDiagnostics([string]$MsBuildPath, [string]$Projec
         $queryResults = [System.Collections.Generic.List[object]]::new()
         $usedBytes = $versionResult.Bytes
         foreach ($variant in @(@{ Name = 'baseline'; Args = $baseArgs }, @{ Name = 'solutiondir'; Args = ($baseArgs + ("/p:SolutionDir=`"{0}`"" -f $solutionDirArgument)) })) {
-            if ($deadline.Elapsed.TotalSeconds -ge 30 -or $usedBytes -ge 65536) {
+            if ($deadline.Elapsed.TotalSeconds -ge 60 -or $usedBytes -ge 65536) {
                 Write-Status 'Evaluated MSBuild state only: query-status=shared-deadline-or-output-cap; paired result discarded; nonfatal.'
                 return
             }
-            $result = Invoke-BoundedMsBuildDiagnostic -FilePath $MsBuildPath -Arguments $variant.Args -OutputPrefix ("msbuild-evaluation-{0}" -f $variant.Name) -Deadline $deadline -OutputLimit (65536 - $usedBytes)
+            $result = Invoke-BoundedMsBuildDiagnostic -FilePath $MsBuildPath -Arguments $variant.Args -OutputPrefix ("msbuild-evaluation-{0}" -f $variant.Name) -Deadline $deadline -OutputLimit (65536 - $usedBytes) -SharedDeadlineSeconds 60
             $usedBytes += $result.Bytes
             if ($result.Status -ne 'exit' -or $result.ExitCode -ne 0) {
                 Write-Status "Evaluated MSBuild state only: query-status=$($variant.Name)-$($result.Status); paired result discarded; nonfatal."
@@ -446,7 +446,7 @@ function Write-EvaluatedMsBuildDiagnostics([string]$MsBuildPath, [string]$Projec
             }
             $queryResults.Add($result)
         }
-        if ($deadline.Elapsed.TotalSeconds -ge 30) {
+        if ($deadline.Elapsed.TotalSeconds -ge 60) {
             Write-Status 'Evaluated MSBuild state only: query-status=total-deadline-exceeded; nonfatal; effective compiler search behavior not established.'
             return
         }
@@ -454,7 +454,7 @@ function Write-EvaluatedMsBuildDiagnostics([string]$MsBuildPath, [string]$Projec
         # before json.loads; the same stopwatch bounds process launch, read, and parsing.
         $python = Get-Command python -ErrorAction SilentlyContinue
         if (-not $python) { $python = Get-Command python3 -ErrorAction SilentlyContinue }
-        if (-not $python -or $deadline.Elapsed.TotalSeconds -ge 30) {
+        if (-not $python -or $deadline.Elapsed.TotalSeconds -ge 60) {
             Write-Status 'Evaluated MSBuild state only: query-status=parser-unavailable-or-deadline; nonfatal; effective compiler search behavior not established.'
             return
         }
@@ -502,25 +502,25 @@ def hit(values):
 metadata = [item.get("AdditionalIncludeDirectories") for item in items if isinstance(item, dict)]
 print("OK|%d|%d|%d|%d" % (len(items), sum(v is not None for v in metadata), hit(props.get("IncludePath")), hit(metadata)))
 '@ | Set-Content -LiteralPath $parserPath -Encoding utf8
-        if ($deadline.Elapsed.TotalSeconds -ge 30) {
+        if ($deadline.Elapsed.TotalSeconds -ge 60) {
             Write-Status 'Evaluated MSBuild state only: query-status=parser-setup-deadline; nonfatal; effective compiler search behavior not established.'
             return
         }
         $parsedRows = [System.Collections.Generic.List[object]]::new()
         foreach ($index in 0..1) {
-            if ($deadline.Elapsed.TotalSeconds -ge 30 -or $usedBytes -ge 65536) {
+            if ($deadline.Elapsed.TotalSeconds -ge 60 -or $usedBytes -ge 65536) {
                 Write-Status 'Evaluated MSBuild state only: query-status=parser-shared-deadline-or-output-cap; paired result discarded; nonfatal.'
                 return
             }
             $parseLimit = [Math]::Min(1024, 65536 - $usedBytes)
-            $parserResult = Invoke-BoundedMsBuildDiagnostic -FilePath $python.Source -Arguments @('-B', ("`"{0}`"" -f $parserPath), ("`"{0}`"" -f $queryResults[$index].Stdout)) -OutputPrefix ("msbuild-json-parser-{0}" -f $index) -Deadline $deadline -OutputLimit $parseLimit
+            $parserResult = Invoke-BoundedMsBuildDiagnostic -FilePath $python.Source -Arguments @('-B', ("`"{0}`"" -f $parserPath), ("`"{0}`"" -f $queryResults[$index].Stdout)) -OutputPrefix ("msbuild-json-parser-{0}" -f $index) -Deadline $deadline -OutputLimit $parseLimit -SharedDeadlineSeconds 60
             $usedBytes += $parserResult.Bytes
-            if ($parserResult.Status -ne 'exit' -or $parserResult.ExitCode -ne 0 -or $deadline.Elapsed.TotalSeconds -ge 30) {
+            if ($parserResult.Status -ne 'exit' -or $parserResult.ExitCode -ne 0 -or $deadline.Elapsed.TotalSeconds -ge 60) {
                 Write-Status 'Evaluated MSBuild state only: query-status=parser-failed-or-deadline; paired result discarded; nonfatal.'
                 return
             }
             $parsed = [regex]::Match($parserResult.StdoutText, '^OK\|(\d{1,6})\|(\d{1,6})\|([01])\|([01])\s*$')
-            if (-not $parsed.Success -or $deadline.Elapsed.TotalSeconds -ge 30) {
+            if (-not $parsed.Success -or $deadline.Elapsed.TotalSeconds -ge 60) {
                 Write-Status 'Evaluated MSBuild state only: query-status=parser-invalid-or-deadline; paired result discarded; nonfatal.'
                 return
             }

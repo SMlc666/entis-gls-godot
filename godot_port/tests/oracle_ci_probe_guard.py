@@ -274,10 +274,16 @@ def capture_finalization_violations(probe):
         errors.append('bounded process output must be handed to the caller from the capped in-memory buffers')
     if re.search(r'\[System\.IO\.File\]::Read(?:AllText|AllBytes)\s*\(', runner_body):
         errors.append('deadline-owned diagnostic flow must not perform synchronous capture-file reads')
-    prestart_deadline = runner_body.find('if ($Deadline.Elapsed.TotalSeconds -ge 30)')
+    prestart_deadline = runner_body.find('if ($Deadline.Elapsed.TotalSeconds -ge $SharedDeadlineSeconds)')
     process_start = runner_body.find('[OracleBoundedCapture]::Start')
     if prestart_deadline < 0 or process_start < 0 or prestart_deadline > process_start:
         errors.append('expired shared deadlines must be rejected before launching a diagnostic child')
+    if '[int]$SharedDeadlineSeconds = 30' not in probe:
+        errors.append('bounded diagnostic runner must default to the existing 30-second budget')
+    if runner_body.count('$SharedDeadlineSeconds') < 3 or '($SharedDeadlineSeconds - $Deadline.Elapsed.TotalSeconds)' not in runner_body:
+        errors.append('shared deadline must bound child polling and normal pump remaining wait')
+    if re.search(r'Elapsed\.TotalSeconds\s*-ge\s*\d+', runner_body) or re.search(r'Ceiling\(\(\d+\s*-\s*\$Deadline\.Elapsed', runner_body):
+        errors.append('bounded runner must not hardcode the parameterized shared deadline')
     calls = [arg.strip() for arg in re.findall(r'\$capture\.Finish\(([^)]*)\)', runner_body)]
     finish_matches = list(re.finditer(r'\$capture\.Finish\(', runner_body))
     if calls.count('30000') != 3 or calls.count('$remainingPumpWaitMs') != 1 or len(calls) != 4:
@@ -382,7 +388,8 @@ def synthetic_capture_finalization_regression(probe):
         ('Bytes += keep;', 'Bytes = 0;'),
         ('StdoutText = $capture.GetStdoutText()', 'StdoutText = [System.IO.File]::ReadAllText($stdoutPath)'),
         ('$capture.Finish(30000)', '$capture.Finish()'),
-        ('if ($Deadline.Elapsed.TotalSeconds -ge 30) {', 'if ($false) {'),
+        ('($SharedDeadlineSeconds - $Deadline.Elapsed.TotalSeconds)', '(60 - $Deadline.Elapsed.TotalSeconds)'),
+        ('if ($Deadline.Elapsed.TotalSeconds -ge $SharedDeadlineSeconds) {', 'if ($false) {'),
         ('$script:diagnosticPumpFinalizationAttempted = $true', '$script:diagnosticPumpFinalizationAttempted = $false'),
         ('$script:diagnosticTreeCleanupAttempted = $false\n    $script:diagnosticTreeCleanupConfirmed = $false\n    $script:diagnosticPumpFinalizationAttempted = $false',
          '$script:diagnosticTreeCleanupAttempted = $false\n    $null = $false\n    $script:diagnosticPumpFinalizationAttempted = $false'),
@@ -558,15 +565,24 @@ def include_diagnostic_violations(probe):
             errors.append(f'evaluated MSBuild diagnostics must retain {token!r}')
     if 'Stopwatch]::StartNew()' not in query or '-Deadline $deadline' not in query:
         errors.append('version check and evaluation query must share one deadline started before version checking')
-    if not re.search(r'\$deadline\.Elapsed\.TotalSeconds\s*-ge\s*30', query):
-        errors.append('the shared deadline must include query parsing/setup and be checked through completion')
+    if not re.search(r'\$deadline\.Elapsed\.TotalSeconds\s*-ge\s*60', query):
+        errors.append('the paired diagnostic shared deadline must be 60 seconds through parsing/setup completion')
+    if query.count('-SharedDeadlineSeconds 60') != 3:
+        errors.append('the 60-second budget must be passed to version, paired queries, and parser subprocesses')
+    project_output = re.search(r'function Write-EvaluatedProjectOutputDiagnostics\b(?P<body>.*?)(?=\nfunction )', probe, re.S)
+    if not project_output or re.search(r'Elapsed\.TotalSeconds\s*-ge\s*60|SharedDeadlineSeconds\s+60', project_output.group('body')):
+        errors.append('project-output diagnostics must remain on the default 30-second budget')
+    runner = re.search(r'function Invoke-BoundedMsBuildDiagnostic\b(?P<body>.*?)(?=\nfunction )', probe, re.S)
+    runner_body = runner.group('body') if runner else ''
+    if runner_body.count('Finish(30000)') != 3 or 'TimeoutSeconds 30' not in runner_body:
+        errors.append('process-tree and pump cleanup caps must remain 30 seconds')
     version_match_at = query.find('$versionMatch = [regex]::Match')
-    version_deadline_at = query.find('if ($deadline.Elapsed.TotalSeconds -ge 30)', version_match_at)
+    version_deadline_at = query.find('if ($deadline.Elapsed.TotalSeconds -ge 60)', version_match_at)
     version_success_at = query.find('if (-not $versionMatch.Success)', version_match_at)
     if version_match_at < 0 or version_deadline_at < 0 or version_success_at < 0 or version_deadline_at > version_success_at:
         errors.append('bounded in-memory version parsing must discard its result when the shared deadline expires')
     parser_write_at = query.find("'@ | Set-Content -LiteralPath $parserPath -Encoding utf8")
-    parser_setup_deadline_at = query.find('if ($deadline.Elapsed.TotalSeconds -ge 30)', parser_write_at)
+    parser_setup_deadline_at = query.find('if ($deadline.Elapsed.TotalSeconds -ge 60)', parser_write_at)
     parser_launch_at = query.find('$parserResult = Invoke-BoundedMsBuildDiagnostic', parser_write_at)
     if parser_write_at < 0 or parser_setup_deadline_at < 0 or parser_launch_at < 0 or parser_setup_deadline_at > parser_launch_at:
         errors.append('parser setup must stop nonfatally if the shared deadline expires before launching the parser')
@@ -1199,7 +1215,8 @@ def main():
         ('$versionText = $versionResult.StdoutText', '$versionText = [System.IO.File]::ReadAllText($versionResult.Stdout)'),
         ('$parserResult.StdoutText', '[System.IO.File]::ReadAllText($parserResult.Stdout)'),
         ('$usedBytes += $parserResult.Bytes', '$usedBytes = 0'),
-        ('$deadline.Elapsed.TotalSeconds -ge 30', '$false'),
+        ('$deadline.Elapsed.TotalSeconds -ge 60', '$false'),
+        ('-SharedDeadlineSeconds 60', '-SharedDeadlineSeconds 30'),
         ('if (-not $script:processSafeToCleanup -or $script:diagnosticStartupFailed) { throw }', '$null = $script:processSafeToCleanup'),
     )
     for original, mutated in evaluation_mutations:
