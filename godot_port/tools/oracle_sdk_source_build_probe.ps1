@@ -881,28 +881,37 @@ try {
             $candidateReason = 'staged-candidate-validation-error'
         }
         Write-Status "Build candidate: $candidateReason."
-        $parentInclude = [System.Environment]::GetEnvironmentVariable('INCLUDE', 'Process')
         # Attempt 1 is byte-for-byte the prior baseline argv and receives the inherited environment unchanged.
         for ($attempt = 1; $attempt -le 2; $attempt++) {
             if ($attempt -eq 2 -and -not $candidateAvailable) { break }
             if ($attempt -eq 2 -and $buildAttempts -ne 1) { throw 'Candidate build requires exactly one completed baseline attempt.' }
-            $buildAttempts++
-            $outDir = Join-Path $buildRoot ("out-{0}" -f $buildAttempts)
-            New-Item -ItemType Directory -Path $outDir -ErrorAction Stop | Out-Null
-            $stdoutLog = Join-Path $buildRoot ("msbuild-{0}.stdout.log" -f $buildAttempts)
-            $stderrLog = Join-Path $buildRoot ("msbuild-{0}.stderr.log" -f $buildAttempts)
+            $process = $null
+            $nextAttempt = $buildAttempts + 1
+            $outDir = Join-Path $buildRoot ("out-{0}" -f $nextAttempt)
+            if ($attempt -eq 2) {
+                try { New-Item -ItemType Directory -Path $outDir -ErrorAction Stop | Out-Null }
+                catch { $candidateAvailable = $false; $candidateReason = 'candidate-setup-or-launch-failed'; break }
+            } else {
+                New-Item -ItemType Directory -Path $outDir -ErrorAction Stop | Out-Null
+            }
+            $stdoutLog = Join-Path $buildRoot ("msbuild-{0}.stdout.log" -f $nextAttempt)
+            $stderrLog = Join-Path $buildRoot ("msbuild-{0}.stderr.log" -f $nextAttempt)
             $arguments = @(("`"{0}`"" -f $target.FullName), '/nologo', '/m:1', '/t:Build', '/p:Configuration=Release', '/p:Platform=Win32', ("/p:OutDir=`"{0}`"" -f $outDir), ("/p:GLS3_HOME=`"{0}`"" -f $gls3Home))
             if ($attempt -eq 1) {
                 $process = Start-Process -FilePath $msbuildPath -ArgumentList $arguments -PassThru -Wait:$false -NoNewWindow -RedirectStandardOutput $stdoutLog -RedirectStandardError $stderrLog
             } else {
                 try {
+                    if (-not (Get-Command Start-Process).Parameters.ContainsKey('Environment')) { throw 'candidate-environment-unsupported' }
+                    $parentInclude = [System.Environment]::GetEnvironmentVariable('INCLUDE', 'Process')
                     $candidateInclude = if ([string]::IsNullOrEmpty($parentInclude)) { $resolvedCandidate } else { $parentInclude + [System.IO.Path]::PathSeparator + $resolvedCandidate }
-                    [System.Environment]::SetEnvironmentVariable('INCLUDE', $candidateInclude, 'Process')
-                    $process = Start-Process -FilePath $msbuildPath -ArgumentList $arguments -PassThru -Wait:$false -NoNewWindow -RedirectStandardOutput $stdoutLog -RedirectStandardError $stderrLog
-                } finally {
-                    [System.Environment]::SetEnvironmentVariable('INCLUDE', $parentInclude, 'Process')
+                    $process = Start-Process -FilePath $msbuildPath -ArgumentList $arguments -Environment @{ INCLUDE = $candidateInclude } -PassThru -Wait:$false -NoNewWindow -RedirectStandardOutput $stdoutLog -RedirectStandardError $stderrLog
+                } catch {
+                    $candidateAvailable = $false
+                    $candidateReason = 'candidate-setup-or-launch-failed'
+                    break
                 }
             }
+            $buildAttempts = $nextAttempt
             if (-not $process.WaitForExit(480000)) {
                 $processSafeToCleanup = $false
                 $childIds = @(Get-DescendantProcessIds -ParentId $process.Id)
@@ -922,7 +931,6 @@ try {
             }
             Write-BuildDiagnostics -Variant $variant -StdoutPath $stdoutLog -StderrPath $stderrLog
         }
-        if ([System.Environment]::GetEnvironmentVariable('INCLUDE', 'Process') -ne $parentInclude) { throw 'Process INCLUDE environment was not restored after candidate attempt.' }
         if (-not $candidateAvailable) { Write-Status "Build candidate: skipped ($candidateReason); no alternate path searched." }
         Write-Status "Build: attempts=$buildAttempts outcomes=$($buildOutcomes -join ','); per-attempt timeout=8 minutes; diagnostic logs were kept only in temporary storage."
     }

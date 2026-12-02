@@ -80,25 +80,24 @@ def probe_violations(probe):
 
 
 def candidate_build_violations(probe):
-    """Guard the one candidate-only inherited-INCLUDE variant and unchanged baseline."""
+    """Guard unchanged baseline plus a candidate-only child INCLUDE override."""
     errors = []
     expected_target = "$eslNewProjectPath = Join-Path $extractionRoot 'EntisGLS4.07.03\\Makes\\GLS4_VS2022\\ESL_NEW\\ESL_NEW.vcxproj'"
     expected_args = '$arguments = @(("`"{0}`"" -f $target.FullName), \'/nologo\', \'/m:1\', \'/t:Build\', \'/p:Configuration=Release\', \'/p:Platform=Win32\', ("/p:OutDir=`"{0}`"" -f $outDir), ("/p:GLS3_HOME=`"{0}`"" -f $gls3Home))'
-    if expected_target not in probe or expected_args not in probe:
-        errors.append('exact ESL_NEW target and existing build argv must remain unchanged')
-    if probe.count(expected_args) != 1:
-        errors.append('baseline and candidate must share one unchanged exact MSBuild argument construction')
+    if expected_target not in probe or expected_args not in probe or probe.count(expected_args) != 1:
+        errors.append('exact ESL_NEW target and single unchanged MSBuild argv construction must remain')
     if 'for ($attempt = 1; $attempt -le 2; $attempt++)' not in probe or probe.count('Start-Process -FilePath $msbuildPath -ArgumentList $arguments') != 2:
         errors.append('build attempts must be capped at baseline plus one candidate launch')
-    if 'if ($attempt -eq 1) {\n                $process = Start-Process' not in probe:
-        errors.append('baseline must launch first through the original inherited process environment')
+    baseline = re.search(r'if \(\$attempt -eq 1\) \{(?P<body>.*?)\n\s*\} else \{', probe, re.S)
+    if not baseline or not re.search(r'\$process = Start-Process -FilePath \$msbuildPath -ArgumentList \$arguments -PassThru', baseline.group('body')):
+        errors.append('baseline must launch first with original inherited environment and argv')
+    elif '-Environment' in baseline.group('body') or 'SetEnvironmentVariable' in baseline.group('body'):
+        errors.append('baseline launch must not receive an environment override or mutate parent environment')
     if 'if ($attempt -eq 2 -and -not $candidateAvailable) { break }' not in probe or "'staged-candidate-unavailable'" not in probe or "'staged-candidate-containment-invalid'" not in probe or "'staged-candidate-validation-error'" not in probe:
-        errors.append('candidate must be skipped with a fixed reason when exact staged path is unavailable, invalid, or validation throws')
+        errors.append('candidate must skip with fixed reasons when exact staged path is unavailable, invalid, or validation throws')
     validation = re.search(r'\$candidateAvailable = \$false\s*\$candidateReason = \'staged-candidate-unavailable\'(?P<body>.*?)\n\s*Write-Status "Build candidate:', probe, re.S)
     if not validation or not re.search(r'try\s*\{.*?Test-Path.*?Resolve-Path.*?GetRelativePath.*?GetFullPath.*?\}\s*catch\s*\{\s*\$candidateAvailable = \$false\s*\$candidateReason = \'staged-candidate-validation-error\'\s*\}', validation.group('body'), re.S):
-        errors.append('all candidate path checks must be inside a local fail-closed catch with a fixed skip reason')
-    elif 'for ($attempt = 1; $attempt -le 2; $attempt++)' not in probe[validation.end():]:
-        errors.append('candidate validation failure must fall through to the baseline build loop')
+        errors.append('candidate path checks must remain inside a local fail-closed catch')
     if "'EntisGLS4.07.03\\Cotopha\\Include\\common\\esl\\esl_object.h'" not in probe or "'EntisGLS4.07.03\\Cotopha\\Include\\common'" not in probe:
         errors.append('candidate validation must use only the exact staged root and expected header')
     for token in ('Resolve-Path -LiteralPath $candidatePath', 'Resolve-Path -LiteralPath $candidateHeader',
@@ -107,29 +106,49 @@ def candidate_build_violations(probe):
                   '[System.IO.Path]::GetFullPath($resolvedHeader) -ne [System.IO.Path]::GetFullPath($expectedHeader)'):
         if token not in probe:
             errors.append(f'exact staged-path containment validation missing {token!r}')
-    env = re.search(r'else \{\s*try \{(?P<body>.*?)\n\s*\} finally \{(?P<finally>.*?)\n\s*\}\s*\}', probe, re.S)
-    if not env or '$candidateInclude' not in env.group('body') or 'SetEnvironmentVariable(\'INCLUDE\', $candidateInclude, \'Process\')' not in env.group('body'):
-        errors.append('only candidate launch may use an isolated appended process INCLUDE value')
+    candidate = re.search(r'else \{\s*try \{(?P<body>.*?)\n\s*\} catch \{(?P<catch>.*?)\n\s*\}\s*\}', probe, re.S)
+    if not candidate:
+        errors.append('candidate launch/setup must be isolated in a local catch')
     else:
-        if ('[System.IO.Path]::PathSeparator' not in env.group('body')
-                or '$parentInclude + [System.IO.Path]::PathSeparator + $resolvedCandidate' not in env.group('body')):
-            errors.append('candidate INCLUDE must append with PathSeparator while preserving inherited INCLUDE')
-        if 'Start-Process -FilePath $msbuildPath -ArgumentList $arguments' not in env.group('body'):
+        body = candidate.group('body')
+        if "(Get-Command Start-Process).Parameters.ContainsKey('Environment')" not in body:
+            errors.append('candidate must feature-detect Start-Process Environment support')
+        if not re.search(r'Start-Process -FilePath \$msbuildPath -ArgumentList \$arguments -Environment @\{ INCLUDE = \$candidateInclude \}', body):
+            errors.append('candidate INCLUDE override must be passed only to its Start-Process child')
+        if 'SetEnvironmentVariable' in body or '-Environment' not in body:
+            errors.append('candidate must not mutate the parent process environment')
+        if ('[System.IO.Path]::PathSeparator' not in body
+                or '$parentInclude + [System.IO.Path]::PathSeparator + $resolvedCandidate' not in body):
+            errors.append('candidate INCLUDE must append exact staged path while preserving inherited INCLUDE')
+        if 'Start-Process -FilePath $msbuildPath -ArgumentList $arguments' not in body:
             errors.append('candidate must invoke the same MSBuild path and arguments')
-    if not env or "SetEnvironmentVariable('INCLUDE', $parentInclude, 'Process')" not in env.group('finally'):
-        errors.append('parent INCLUDE must be restored in a finally block after candidate launch failures')
-    if "$parentInclude = [System.Environment]::GetEnvironmentVariable('INCLUDE', 'Process')" not in probe or 'Process INCLUDE environment was not restored' not in probe:
-        errors.append('inherited INCLUDE must be captured and restoration verified')
+        if ("$candidateReason = 'candidate-setup-or-launch-failed'" not in candidate.group('catch')
+                or '$candidateAvailable = $false' not in candidate.group('catch') or '$_' in candidate.group('catch')):
+            errors.append('candidate setup/launch failure must become a fixed value-free skip after baseline')
+    if "[System.Environment]::SetEnvironmentVariable('INCLUDE'" in probe or 'Process INCLUDE environment was not restored' in probe:
+        errors.append('probe must never mutate or compare/restore parent INCLUDE')
+    attempt_loop = re.search(r'for \(\$attempt = 1; \$attempt -le 2; \$attempt\+\+\) \{(?P<body>.*?)\n\s*\}', probe, re.S)
+    if not attempt_loop or not re.search(r'\$process = \$null\s*\$nextAttempt = \$buildAttempts \+ 1', attempt_loop.group('body')):
+        errors.append('process handle must reset inside each attempt before setup to prevent stale baseline reuse')
+    if 'if ($attempt -eq 2 -and $buildAttempts -ne 1)' not in probe or '$buildAttempts = $nextAttempt' not in probe:
+        errors.append('candidate must follow one completed baseline and only launched attempts count')
     if 'WaitForExit(480000)' not in probe or '-TimeoutSeconds 30' not in probe or 'refusing to remove temporary root' not in probe:
-        errors.append('each build must retain the eight-minute cap and fail-closed bounded process-tree cleanup')
-    if '$stdoutLog = Join-Path $buildRoot ("msbuild-{0}.stdout.log" -f $buildAttempts)' not in probe or '$stderrLog = Join-Path $buildRoot ("msbuild-{0}.stderr.log" -f $buildAttempts)' not in probe or '$outDir = Join-Path $buildRoot ("out-{0}" -f $buildAttempts)' not in probe:
-        errors.append('attempts must retain distinct disposable output directories and logs')
+        errors.append('each build must retain the eight-minute cap and bounded process-tree cleanup')
+    attempt_paths = (
+        ('$outDir = Join-Path $buildRoot ("out-{0}" -f $nextAttempt)', 'output directory'),
+        ('$stdoutLog = Join-Path $buildRoot ("msbuild-{0}.stdout.log" -f $nextAttempt)', 'stdout log'),
+        ('$stderrLog = Join-Path $buildRoot ("msbuild-{0}.stderr.log" -f $nextAttempt)', 'stderr log'),
+    )
+    for path_assignment, path_label in attempt_paths:
+        if probe.count(path_assignment) != 1:
+            errors.append(f'each attempt must use its distinct $nextAttempt for the {path_label} path')
     if 'Write-BuildDiagnostics -Variant $variant -StdoutPath $stdoutLog -StderrPath $stderrLog' not in probe:
-        errors.append('both attempts must use the existing bounded sanitized diagnostic filter with variant attribution')
+        errors.append('completed attempts must retain bounded variant diagnostics')
     if probe.count("$variant = if ($attempt -eq 1) { 'baseline' } else { 'candidate' }") != 3:
-        errors.append('each build outcome must map its attempt number exclusively to fixed baseline/candidate labels')
-    if '$buildOutcomes.Add("${variant}:success:' not in probe or '$buildOutcomes.Add("${variant}:failed:' not in probe or '$buildOutcomes.Add("${variant}:timeout:' not in probe:
-        errors.append('every completed build attempt outcome must carry its baseline/candidate variant label')
+        errors.append('completed build outcomes must use fixed baseline/candidate labels')
+    for outcome in ('success', 'failed', 'timeout'):
+        if not re.search(r'\$buildOutcomes\.Add\("\$\{variant\}:' + outcome + r':', probe):
+            errors.append(f'completed build must emit the {outcome} outcome record')
     return errors
 
 
@@ -1217,14 +1236,22 @@ def main():
     candidate_mutations = (
         ("'EntisGLS4.07.03\\Cotopha\\Include\\common'", "'EntisGLS4.07.03\\Cotopha\\Include'"),
         ('GetRelativePath($extractionRoot, $resolvedCandidate)', 'GetRelativePath($SourceDirectory, $resolvedCandidate)'),
-        ("SetEnvironmentVariable('INCLUDE', $parentInclude, 'Process')", "SetEnvironmentVariable('INCLUDE', $candidateInclude, 'Process')"),
+        ("-Environment @{ INCLUDE = $candidateInclude }", "-Environment @{ PATH = $candidateInclude }"),
+        ("(Get-Command Start-Process).Parameters.ContainsKey('Environment')", '$true'),
         ('[System.IO.Path]::PathSeparator', '[System.IO.Path]::DirectorySeparatorChar'),
         ("$variant = if ($attempt -eq 1) { 'baseline' } else { 'candidate' }", "$variant = 'candidate'"),
-        ("} catch {\n            $candidateAvailable = $false\n            $candidateReason = 'staged-candidate-validation-error'\n        }", "} finally {\n            $candidateAvailable = $false\n        }"),
+        ("                    $candidateReason = 'candidate-setup-or-launch-failed'", "                    $candidateReason = $_.Exception.Message"),
         ("$candidateReason = 'staged-candidate-validation-error'", "$candidateReason = 'staged-candidate-containment-invalid'"),
         ('for ($attempt = 1; $attempt -le 2; $attempt++)', 'for ($attempt = 1; $attempt -le 3; $attempt++)'),
         ('if ($attempt -eq 1) {\n                $process = Start-Process', 'if ($attempt -eq 1) {\n                [System.Environment]::SetEnvironmentVariable(\'INCLUDE\', $candidateInclude, \'Process\')\n                $process = Start-Process'),
+        ('$process = $null\n            $nextAttempt = $buildAttempts + 1', '$process = $process\n            $nextAttempt = $buildAttempts + 1'),
+        ('$outDir = Join-Path $buildRoot ("out-{0}" -f $nextAttempt)', '$outDir = Join-Path $buildRoot "out-reused"'),
+        ('$stdoutLog = Join-Path $buildRoot ("msbuild-{0}.stdout.log" -f $nextAttempt)', '$stdoutLog = Join-Path $buildRoot "msbuild-reused.stdout.log"'),
+        ('$stderrLog = Join-Path $buildRoot ("msbuild-{0}.stderr.log" -f $nextAttempt)', '$stderrLog = Join-Path $buildRoot "msbuild-reused.stderr.log"'),
         ('WaitForExit(480000)', 'WaitForExit(900000)'),
+        ('$buildOutcomes.Add("${variant}:success:$($target.Extension)")', '$null = $true'),
+        ('$buildOutcomes.Add("${variant}:failed:$($target.Extension):exit-$($process.ExitCode)")', '$null = $true'),
+        ('$buildOutcomes.Add("${variant}:timeout:$($target.Extension):terminated")', '$null = $true'),
     )
     for original, mutated in candidate_mutations:
         require(original in probe, f'candidate build mutation fixture not found: {original}')
