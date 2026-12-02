@@ -36,7 +36,7 @@ MAX_MEMBER_OUT = 128 * 1024 * 1024
 MAX_TOTAL_OUT = 512 * 1024 * 1024
 MAX_CANDIDATE_PATHS = 32
 MAX_CANDIDATE_OUTPUT = 8 * 1024
-DEPENDENCY_BASENAMES = frozenset(("eritypes.h", "experi.inc"))
+DEPENDENCY_BASENAMES = frozenset(("eritypes.h", "experi.inc", "esl_object.h"))
 EXACT_DEPENDENCY_MEMBERS = frozenset((
     "EntisGLS4.07.03/EntisGLS3/erisalib/Include/eritypes.h",
     "EntisGLS4.07.03/EntisGLS3/erisalib/Include/experi.inc",
@@ -530,7 +530,8 @@ def _dependency_candidates(entries):
         proposed_truncated = truncated or proposed_shown < total
         header = (f"dependency_candidates total={total} shown={proposed_shown} "
                   f"truncated={str(proposed_truncated).lower()} "
-                  f"eritypes.h={counts['eritypes.h']} experi.inc={counts['experi.inc']}")
+                  f"eritypes.h={counts['eritypes.h']} experi.inc={counts['experi.inc']} "
+                  f"esl_object.h={counts['esl_object.h']}")
         proposed = [header, *bounded, line] + ([marker] if proposed_truncated else [])
         if len(("\n".join(proposed) + "\n").encode("utf-8")) > MAX_DEPENDENCY_CANDIDATE_OUTPUT:
             truncated = True
@@ -539,14 +540,15 @@ def _dependency_candidates(entries):
     truncated = truncated or len(bounded) < total
     header = (f"dependency_candidates total={total} shown={len(bounded)} "
               f"truncated={str(truncated).lower()} eritypes.h={counts['eritypes.h']} "
-              f"experi.inc={counts['experi.inc']}")
+              f"experi.inc={counts['experi.inc']} esl_object.h={counts['esl_object.h']}")
     lines = [header, *bounded]
     if truncated:
         lines.append(marker)
     if len(("\n".join(lines) + "\n").encode("utf-8")) > MAX_DEPENDENCY_CANDIDATE_OUTPUT:
         raise ProbeError("dependency candidate output bound exceeded")
     return {"count": total, "shown": len(bounded), "truncated": truncated,
-            "eritypes.h": counts["eritypes.h"], "experi.inc": counts["experi.inc"], "lines": lines}
+            "eritypes.h": counts["eritypes.h"], "experi.inc": counts["experi.inc"],
+            "esl_object.h": counts["esl_object.h"], "lines": lines}
 
 
 def _safe_member(info):

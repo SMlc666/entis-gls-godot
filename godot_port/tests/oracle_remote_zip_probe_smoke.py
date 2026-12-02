@@ -171,10 +171,12 @@ class RangeZipTests(unittest.TestCase):
         entries.extend((f"elsewhere/project-{index:02d}.vcxproj", b"project source secret", 0o100644)
                        for index in range(40))
         entries.append(("elsewhere/solution.slnx", b"solution source secret", 0o100644))
+        esl_object = "Elsewhere/ESL/Include/esl/ESL_OBJECT.H"
         dependency_names = [
-            (f"arbitrary/{index:02d}/" + ("深" * 80) + "/" + ("ERITYPES.H" if index % 2 == 0 else "Experi.Inc"),
-             b"include payload must not be extracted", 0o100644)
-            for index in range(24)
+            (esl_object, b"esl object payload must not be extracted", 0o100644),
+            *[(f"arbitrary/{index:02d}/" + ("深" * 80) + "/" + ("ERITYPES.H" if index % 2 == 0 else "Experi.Inc"),
+               b"include payload must not be extracted", 0o100644)
+              for index in range(24)],
         ]
         entries.extend(dependency_names)
         archive = make_zip(entries, junk=False)
@@ -196,11 +198,14 @@ class RangeZipTests(unittest.TestCase):
             self.assertEqual(report["count"], sum(report[key] for key in ("sln", "slnx", "vcxproj")))
             dependencies = summary["dependency_candidates"]
             dependency_rendered = "\n".join(dependencies["lines"])
-            self.assertEqual((dependencies["count"], dependencies["truncated"]), (24, True))
+            self.assertEqual((dependencies["count"], dependencies["truncated"]), (25, True))
             self.assertLessEqual(dependencies["shown"], probe.MAX_DEPENDENCY_CANDIDATE_PATHS)
             self.assertLess(dependencies["shown"], dependencies["count"])
-            self.assertEqual((dependencies["eritypes.h"], dependencies["experi.inc"]), (12, 12))
-            self.assertIn("dependency_candidates total=24 shown=", dependency_rendered)
+            self.assertEqual((dependencies["eritypes.h"], dependencies["experi.inc"], dependencies["esl_object.h"]), (12, 12, 1))
+            self.assertIn("dependency_candidates total=25 shown=", dependency_rendered)
+            self.assertIn("esl_object.h=1", dependency_rendered)
+            self.assertIn("dependency_candidate_path=Elsewhere/ESL/Include/esl/ESL_OBJECT.H", dependency_rendered)
+            self.assertFalse((root / esl_object).exists(), "path-only esl_object.h candidate must remain unextracted")
             self.assertIn("dependency_candidates_truncated=true", dependency_rendered)
             self.assertLessEqual(len(dependencies["lines"]) - 2, probe.MAX_DEPENDENCY_CANDIDATE_PATHS)
             self.assertLessEqual(len((dependency_rendered + "\n").encode("utf-8")),
