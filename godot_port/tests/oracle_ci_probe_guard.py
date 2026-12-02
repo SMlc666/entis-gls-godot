@@ -625,6 +625,15 @@ def solution_evidence_violations(probe):
     exact = 'EntisGLS4.07.03/Makes/GLS4_VS2022/GLS4_VS2022.sln'
     if not function or body.count(exact) != 1:
         errors.append('solution evidence must inspect only the one exact indexed .sln path')
+    resolved_assignment = body.find('$resolved = (Resolve-Path -LiteralPath $solutionPath -ErrorAction Stop).Path')
+    containment = re.search(
+        r'if\s*\(\s*-not\s+\$resolved\.StartsWith\(\s*\$extractionRoot\s*\+\s*'
+        r'\[System\.IO\.Path\]::DirectorySeparatorChar\s*,\s*'
+        r'\[System\.StringComparison\]::OrdinalIgnoreCase\s*\)\s*\)',
+        body,
+    )
+    if (not containment or resolved_assignment < 0 or containment.start() < resolved_assignment):
+        errors.append('resolved .sln path must be checked beneath the unique extraction child with a separator-bounded OrdinalIgnoreCase prefix')
     for token in ('$maxBytes = 256 * 1024', '$maxLines = 4096', '$buffer = [byte[]]::new($maxBytes + 1)',
                   '$stream.Read($buffer, $readCount, $buffer.Length - $readCount)', '$readCount -gt $maxBytes',
                   '$lines.Count -gt $maxLines', 'UTF8Encoding]::new($false, $true)',
@@ -713,6 +722,8 @@ def synthetic_solution_and_evaluation_regression(probe):
         require(parse_eval(failure) is None, f'{failure} fixture must discard parsed observations')
     for original, replacement in (('$maxBytes = 256 * 1024', '$maxBytes = 512 * 1024'),
                                   ('$maxLines = 4096', '$maxLines = 99999'),
+                                  ('if (-not $resolved.StartsWith($extractionRoot + [System.IO.Path]::DirectorySeparatorChar, [System.StringComparison]::OrdinalIgnoreCase)) {',
+                                   'if ($false) {'),
                                   ("Name = 'solutiondir'", "Name = 'baseline'"),
                                   ('-getItem:ClCompile', '/t:Build')):
         require(original in probe, f'solution/evaluation mutation fixture missing: {original}')
