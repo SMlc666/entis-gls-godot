@@ -624,14 +624,29 @@ def project_output_violations(probe):
     body = function.group('body') if function else ''
     if not function:
         return ['bounded output metadata query must use a dedicated function']
-    expected = {
-        'ESL_NEW': 'EntisGLS4.07.03\\Makes\\GLS4_VS2022\\ESL_NEW\\ESL_NEW.vcxproj',
-        'GLS3_VS2005': 'EntisGLS4.07.03\\Makes\\GLS4_VS2022\\GLS3_VS2005\\GLS3_VS2005.vcxproj',
-        'GLS4_OpenGL': 'EntisGLS4.07.03\\Makes\\GLS4_VS2022\\GLS4_OpenGL\\GLS4_OpenGL.vcxproj',
-    }
-    for project_id, path in expected.items():
-        if f"Id = '{project_id}'; RelativePath = '{path}'" not in body:
-            errors.append(f'output query must use the exact approved {project_id} project path')
+    expected = (
+        ('ESL_NEW', 'EntisGLS4.07.03\\Makes\\GLS4_VS2022\\ESL_NEW\\ESL_NEW.vcxproj'),
+        ('GLS3_VS2005', 'EntisGLS4.07.03\\Makes\\GLS4_VS2022\\GLS3_VS2005\\GLS3_VS2005.vcxproj'),
+        ('GLS4_OpenGL', 'EntisGLS4.07.03\\Makes\\GLS4_VS2022\\GLS4_OpenGL\\GLS4_OpenGL.vcxproj'),
+    )
+    projects_block = re.search(r'^\s*\$projects\s*=\s*@\((?P<items>.*?)^\s*\)', body, re.M | re.S)
+    if not projects_block:
+        errors.append('output query must declare its project candidates in an inspectable literal array')
+    else:
+        items = projects_block.group('items')
+        candidates = tuple(re.findall(
+            r"@\{\s*Id\s*=\s*'([^']*)'\s*;\s*RelativePath\s*=\s*'([^']*)'\s*\}", items))
+        residue = re.sub(r"@\{\s*Id\s*=\s*'[^']*'\s*;\s*RelativePath\s*=\s*'[^']*'\s*\}", '', items)
+        if candidates != expected or re.sub(r'[,;\s]', '', residue):
+            errors.append('output query must contain exactly the three approved project IDs and paths in order')
+    expected_query_args = ("$queryArgs = @(('\"{0}\"' -f $path), '-nologo', '/p:Configuration=Release', "
+                           "'/p:Platform=Win32', ('/p:GLS3_HOME=\"{0}\"' -f $Gls3Home), "
+                           "'-getProperty:ConfigurationType,TargetName,OutDir')")
+    if expected_query_args not in body:
+        errors.append('each evaluated project query must retain the exact Release, Win32, and GLS3_HOME global arguments')
+    version_gate = "[version]$versionMatch.Groups[1].Value -lt [version]'17.8'"
+    if version_gate not in body:
+        errors.append('output metadata queries must be gated on MSBuild version 17.8 or newer')
     for token in ("'-nologo', '-version'", "'/p:Configuration=Release'", "'/p:Platform=Win32'",
                   "'-getProperty:ConfigurationType,TargetName,OutDir'", '$Gls3Home',
                   "[version]'17.8'", 'Stopwatch]::StartNew()', '65536 - $usedBytes',
@@ -716,12 +731,30 @@ def synthetic_project_output_parser_regression(probe):
         ('-getProperty:ConfigurationType,TargetName,OutDir', '-getProperty:ConfigurationType,TargetName'),
         ('65536 - $usedBytes', '999999999 - $usedBytes'),
         ("'-getProperty:ConfigurationType,TargetName,OutDir')", "'-getProperty:ConfigurationType,TargetName,OutDir', '/t:Build')"),
+        ("'/p:Configuration=Release'", "'/p:Configuration=Debug'"),
+        ("'/p:Platform=Win32'", "'/p:Platform=x64'"),
+        ("('/p:GLS3_HOME=\"{0}\"' -f $Gls3Home)", "('/p:OTHER_HOME=\"{0}\"' -f $Gls3Home)"),
+        ("[version]$versionMatch.Groups[1].Value -lt [version]'17.8'",
+         "[version]$versionMatch.Groups[1].Value -lt [version]'17.7'"),
     )
     for original, replacement in mutations:
-        require(original in probe, f'output metadata mutation fixture missing: {original}')
-        mutated = probe.replace(original, replacement) if original == '65536 - $usedBytes' else probe.replace(original, replacement, 1)
+        current_body = re.search(r'function Write-EvaluatedProjectOutputDiagnostics\b(?P<body>.*?)(?=\nfunction )', probe, re.S)
+        require(current_body is not None and original in current_body.group('body'),
+                f'output metadata mutation fixture missing: {original}')
+        changed_body = current_body.group('body').replace(
+            original, replacement, -1 if original == '65536 - $usedBytes' else 1)
+        mutated = probe[:current_body.start('body')] + changed_body + probe[current_body.end('body'):]
         require(project_output_violations(mutated),
                 f'output metadata structural mutation was not rejected: {original}')
+
+    approved_gls3 = ("        @{ Id = 'GLS3_VS2005'; RelativePath = "
+                     "'EntisGLS4.07.03\\Makes\\GLS4_VS2022\\GLS3_VS2005\\GLS3_VS2005.vcxproj' },\n")
+    fourth_candidate = ("        @{ Id = 'UNAPPROVED'; RelativePath = "
+                       "'EntisGLS4.07.03\\Makes\\GLS4_VS2022\\UNAPPROVED\\UNAPPROVED.vcxproj' },\n")
+    require(approved_gls3 in probe, 'fourth-project mutation insertion point missing')
+    injected = probe.replace(approved_gls3, approved_gls3 + fourth_candidate, 1)
+    require(project_output_violations(injected),
+            'output metadata structural guard accepted an injected fourth project candidate')
 
 
 def synthetic_adjacent_xml_regression():
