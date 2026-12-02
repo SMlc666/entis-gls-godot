@@ -625,15 +625,22 @@ def solution_evidence_violations(probe):
     exact = 'EntisGLS4.07.03/Makes/GLS4_VS2022/GLS4_VS2022.sln'
     if not function or body.count(exact) != 1:
         errors.append('solution evidence must inspect only the one exact indexed .sln path')
-    for token in ('$maxBytes = 256 * 1024', '$maxLines = 4096', '$file.Length -gt $maxBytes', '$lines.Count -gt $maxLines',
-                  '[System.IO.File]::ReadAllBytes($resolved)', 'UTF8Encoding]::new($false, $true)',
+    for token in ('$maxBytes = 256 * 1024', '$maxLines = 4096', '$buffer = [byte[]]::new($maxBytes + 1)',
+                  '$stream.Read($buffer, $readCount, $buffer.Length - $readCount)', '$readCount -gt $maxBytes',
+                  '$lines.Count -gt $maxLines', 'UTF8Encoding]::new($false, $true)',
                   '$lines.Count -gt 1 -and ($text.EndsWith("`n") -or $text.EndsWith("`r"))',
                   'project-declarations=$declarations', 'exact-ESL_NEW-membership=$membership',
-                  "'ESL_NEW\\ESL_NEW.vcxproj'", 'OrdinalIgnoreCase', 'status=malformed', 'status=byte-cap', 'status=line-cap'):
+                  "'ESL_NEW\\ESL_NEW.vcxproj'", 'OrdinalIgnoreCase', 'status=malformed', 'status=byte-cap', 'status=line-cap',
+                  '[0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{12}'):
         if token not in body:
             errors.append(f'solution evidence must retain bounded/sanitized contract token {token!r}')
-    if re.search(r'Get-ChildItem.*-Recurse|Get-Content|Write-Status.*\$line', body):
-        errors.append('solution evidence must not enumerate or emit raw solution contents')
+    guid_pattern = r'\[0-9A-Fa-f\]\{8\}-\[0-9A-Fa-f\]\{4\}-\[0-9A-Fa-f\]\{4\}-\[0-9A-Fa-f\]\{4\}-\[0-9A-Fa-f\]\{12\}'
+    if len(re.findall(guid_pattern, body)) != 2:
+        errors.append('both solution declaration GUIDs must require canonical hexadecimal 8-4-4-4-12 groups')
+    if re.search(r'Get-ChildItem.*-Recurse|Get-Content|Write-Status.*\$line|ReadAllBytes\(\$resolved\)|\$file\.Length\s*-gt\s*\$maxBytes', body):
+        errors.append('solution evidence must not enumerate/emit raw contents or rely on unbounded/pre-read-size file access')
+    if not re.search(r'while\s*\(\$readCount\s*-lt\s*\$buffer\.Length\).*?\$stream\.Read\(\$buffer,\s*\$readCount,\s*\$buffer\.Length\s*-\s*\$readCount\).*?\$readCount\s*\+=\s*\$read.*?if\s*\(\$readCount\s*-gt\s*\$maxBytes\)', body, re.S):
+        errors.append('solution input must be hard-bounded to cap+1 bytes actually read and reject oversize input')
     if 'Write-SolutionMembershipDiagnostics -SourceDirectory $sourceRoot' not in probe:
         errors.append('exact solution evidence must run on the unique staging extraction')
     query = re.search(r'function Write-EvaluatedMsBuildDiagnostics\b(?P<body>.*?)(?=\nfunction )', probe, re.S)
@@ -671,7 +678,7 @@ def synthetic_solution_and_evaluation_regression(probe):
         if len(lines) > line_cap: return ('line-cap', None, None)
         count = 0
         found = False
-        pattern = re.compile(r'^\s*Project\("\{[0-9A-Fa-f-]{36}\}"\)\s*=\s*"[^"]*"\s*,\s*"([^"]+)"\s*,\s*"\{[0-9A-Fa-f-]{36}\}"\s*$')
+        pattern = re.compile(r'^\s*Project\("\{[0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{12}\}"\)\s*=\s*"[^"]*"\s*,\s*"([^"]+)"\s*,\s*"\{[0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{12}\}"\s*$')
         for line in lines:
             if re.match(r'^\s*Project\s*\(', line):
                 match = pattern.match(line)
@@ -684,6 +691,14 @@ def synthetic_solution_and_evaluation_regression(probe):
     require(parse_solution(declaration(exact_path)) == ('ok', 1, True), 'exact ESL_NEW membership fixture must match')
     require(parse_solution(declaration('other\\ESL_NEW.vcxproj')) == ('ok', 1, False), 'nonmatching ESL_NEW path must not match')
     require(parse_solution('Project("broken") =') == ('malformed', None, None), 'malformed declaration must fail closed')
+    hyphen_guid = '{------------------------------------}'
+    require(parse_solution(f'Project("{hyphen_guid}") = "x", "{exact_path}", "{guid}"') == ('malformed', None, None),
+            '36-hyphen GUID declaration must fail closed')
+    malformed_group_guid = '{0123456789-ABC-DEF-0123-456789ABCDEF}'
+    require(parse_solution(f'Project("{malformed_group_guid}") = "x", "{exact_path}", "{guid}"') == ('malformed', None, None),
+            'noncanonical declaration GUID grouping must fail closed')
+    require(parse_solution(f'Project("{guid}") = "x", "{exact_path}", "{hyphen_guid}"') == ('malformed', None, None),
+            'noncanonical project GUID grouping must fail closed')
     require(parse_solution('x' * 20, byte_cap=10)[0] == 'byte-cap', 'solution byte cap fixture must reject oversize')
     require(parse_solution('a\nb\nc', line_cap=2)[0] == 'line-cap', 'solution line cap fixture must reject excess lines')
     def parse_eval(output):

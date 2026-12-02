@@ -658,13 +658,29 @@ function Write-SolutionMembershipDiagnostics([string]$SourceDirectory) {
     }
     $maxBytes = 256 * 1024
     $maxLines = 4096
-    $file = Get-Item -LiteralPath $resolved
-    if ($file.Length -gt $maxBytes) {
+    # Enforce the cap on bytes consumed, not a racy pre-read file-size observation.
+    $buffer = [byte[]]::new($maxBytes + 1)
+    $stream = $null
+    $readCount = 0
+    try {
+        $stream = [System.IO.File]::Open($resolved, [System.IO.FileMode]::Open, [System.IO.FileAccess]::Read, [System.IO.FileShare]::Read)
+        while ($readCount -lt $buffer.Length) {
+            $read = $stream.Read($buffer, $readCount, $buffer.Length - $readCount)
+            if ($read -eq 0) { break }
+            $readCount += $read
+        }
+    } catch {
+        Write-Status "Solution evidence: present=true project-declarations=unavailable exact-ESL_NEW-membership=unavailable status=read-invalid path=$relativePath."
+        return
+    } finally {
+        if ($null -ne $stream) { $stream.Dispose() }
+    }
+    if ($readCount -gt $maxBytes) {
         Write-Status "Solution evidence: present=true project-declarations=unavailable exact-ESL_NEW-membership=unavailable status=byte-cap path=$relativePath."
         return
     }
     $encoding = [System.Text.UTF8Encoding]::new($false, $true)
-    try { $text = $encoding.GetString([System.IO.File]::ReadAllBytes($resolved)) }
+    try { $text = $encoding.GetString($buffer, 0, $readCount) }
     catch {
         Write-Status "Solution evidence: present=true project-declarations=unavailable exact-ESL_NEW-membership=unavailable status=encoding-invalid path=$relativePath."
         return
@@ -682,7 +698,7 @@ function Write-SolutionMembershipDiagnostics([string]$SourceDirectory) {
     $malformed = $false
     foreach ($line in $lines) {
         if ($line -match '^\s*Project\s*\(') {
-            $match = [regex]::Match($line, '^\s*Project\("\{[0-9A-Fa-f-]{36}\}"\)\s*=\s*"[^"]*"\s*,\s*"([^"]+)"\s*,\s*"\{[0-9A-Fa-f-]{36}\}"\s*$')
+            $match = [regex]::Match($line, '^\s*Project\("\{[0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{12}\}"\)\s*=\s*"[^"]*"\s*,\s*"([^"]+)"\s*,\s*"\{[0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{12}\}"\s*$')
             if (-not $match.Success) { $malformed = $true; break }
             $declarations++
             $member = $match.Groups[1].Value.Replace('/', '\')
