@@ -21,7 +21,7 @@ function Write-Status([string]$Text) {
     Add-Content -LiteralPath $summary -Value $Text
 }
 
-function Write-BuildDiagnostics([string]$StdoutPath, [string]$StderrPath) {
+function Write-BuildDiagnostics([string]$Variant, [string]$StdoutPath, [string]$StderrPath) {
     # Stream only recognized diagnostic records; never emit unrestricted build output.
     $pattern = '(?i)(?:\b(?:error|warning)\s+(?:MSB|[A-Z]{1,4})\d{4,5}\b|\b(?:MSB|C|CS|LNK|LINK)\d{4,5}\b|\bBuild FAILED\b)'
     $maxLines = 40
@@ -38,7 +38,7 @@ function Write-BuildDiagnostics([string]$StdoutPath, [string]$StderrPath) {
             # Strip terminal/control characters and redact the disposable path before logging.
             $clean = [regex]::Replace($line, '[\x00-\x08\x0B\x0C\x0E-\x1F\x7F]', '')
             $clean = $clean.Replace($root, '<temporary-root>')
-            $record = "Build diagnostic: $clean"
+            $record = "Build diagnostic [$Variant]: $clean"
             $recordBytes = [System.Text.Encoding]::UTF8.GetByteCount($record) + 1
             if (($usedBytes + $recordBytes) -gt $maxBytes) {
                 # Find the largest UTF-8-safe prefix that fits the remaining cumulative budget.
@@ -52,7 +52,7 @@ function Write-BuildDiagnostics([string]$StdoutPath, [string]$StderrPath) {
                         [char]::IsLowSurrogate($clean[$prefixLength])) {
                         $prefixLength--
                     }
-                    $candidate = "Build diagnostic: $($clean.Substring(0, $prefixLength))"
+                    $candidate = "Build diagnostic [$Variant]: $($clean.Substring(0, $prefixLength))"
                     $candidateBytes = [System.Text.Encoding]::UTF8.GetByteCount($candidate) + 1
                     if (($usedBytes + $candidateBytes) -le $maxBytes) { $low = $mid }
                     else { $high = $mid - 1 }
@@ -64,7 +64,7 @@ function Write-BuildDiagnostics([string]$StdoutPath, [string]$StderrPath) {
                     $prefixLength--
                 }
                 $clean = $clean.Substring(0, $prefixLength)
-                $record = "Build diagnostic: $clean"
+                $record = "Build diagnostic [$Variant]: $clean"
                 $recordBytes = [System.Text.Encoding]::UTF8.GetByteCount($record) + 1
             }
             if (($usedBytes + $recordBytes) -gt $maxBytes) { break }
@@ -75,9 +75,9 @@ function Write-BuildDiagnostics([string]$StdoutPath, [string]$StderrPath) {
         if ($emitted -ge $maxLines -or $usedBytes -ge $maxBytes) { break }
     }
     if ($matched -eq 0) {
-        Write-Status 'Build diagnostics: no matching error, warning, or build-failed summary lines.'
+        Write-Status "Build diagnostics [$Variant]: no matching error, warning, or build-failed summary lines."
     } elseif ($emitted -eq $maxLines -or $usedBytes -ge $maxBytes -or $matched -gt $emitted) {
-        Write-Status 'Build diagnostics: excerpt capped at 40 lines / 12 KiB.'
+        Write-Status "Build diagnostics [$Variant]: excerpt capped at 40 lines / 12 KiB."
     }
 }
 
@@ -848,16 +848,61 @@ try {
         $eslNewProjectPath = Join-Path $extractionRoot 'EntisGLS4.07.03\Makes\GLS4_VS2022\ESL_NEW\ESL_NEW.vcxproj'
         $targets = @($projects | Where-Object { $_.FullName -eq $eslNewProjectPath })
         if ($targets.Count -ne 1) { throw 'Build target resolution requires exactly one exact ESL_NEW.vcxproj match.' }
+        $target = $targets[0]
         Write-EvaluatedMsBuildDiagnostics -MsBuildPath $msbuildPath -ProjectPath $targets[0].FullName -Gls3Home $gls3Home
         Write-EvaluatedProjectOutputDiagnostics -MsBuildPath $msbuildPath -ExtractionRoot $extractionRoot -Gls3Home $gls3Home
-        foreach ($target in $targets) {
+        # Validate one exact staged candidate; never search elsewhere or widen the include path.
+        $candidateRelative = 'EntisGLS4.07.03\Cotopha\Include\common'
+        $candidateHeaderRelative = 'EntisGLS4.07.03\Cotopha\Include\common\esl\esl_object.h'
+        $candidatePath = Join-Path $extractionRoot $candidateRelative
+        $candidateHeader = Join-Path $extractionRoot $candidateHeaderRelative
+        $candidateAvailable = $false
+        $candidateReason = 'staged-candidate-unavailable'
+        try {
+            if ((Test-Path -LiteralPath $candidatePath -PathType Container -ErrorAction Stop) -and
+                (Test-Path -LiteralPath $candidateHeader -PathType Leaf -ErrorAction Stop)) {
+                $resolvedCandidate = (Resolve-Path -LiteralPath $candidatePath -ErrorAction Stop).Path
+                $resolvedHeader = (Resolve-Path -LiteralPath $candidateHeader -ErrorAction Stop).Path
+                $candidateRelativeResolved = [System.IO.Path]::GetRelativePath($extractionRoot, $resolvedCandidate)
+                $headerRelativeResolved = [System.IO.Path]::GetRelativePath($extractionRoot, $resolvedHeader)
+                $expectedCandidate = Join-Path $extractionRoot $candidateRelative
+                $expectedHeader = Join-Path $extractionRoot $candidateHeaderRelative
+                if ([System.IO.Path]::IsPathRooted($candidateRelativeResolved) -or
+                    $candidateRelativeResolved -eq '..' -or $candidateRelativeResolved.StartsWith("..$([System.IO.Path]::DirectorySeparatorChar)", [System.StringComparison]::OrdinalIgnoreCase) -or
+                    [System.IO.Path]::GetFullPath($resolvedCandidate) -ne [System.IO.Path]::GetFullPath($expectedCandidate) -or
+                    [System.IO.Path]::IsPathRooted($headerRelativeResolved) -or
+                    $headerRelativeResolved -eq '..' -or $headerRelativeResolved.StartsWith("..$([System.IO.Path]::DirectorySeparatorChar)", [System.StringComparison]::OrdinalIgnoreCase) -or
+                    [System.IO.Path]::GetFullPath($resolvedHeader) -ne [System.IO.Path]::GetFullPath($expectedHeader)) {
+                    $candidateReason = 'staged-candidate-containment-invalid'
+                } else { $candidateAvailable = $true; $candidateReason = 'validated-exact-staged-candidate' }
+            }
+        } catch {
+            $candidateAvailable = $false
+            $candidateReason = 'staged-candidate-validation-error'
+        }
+        Write-Status "Build candidate: $candidateReason."
+        $parentInclude = [System.Environment]::GetEnvironmentVariable('INCLUDE', 'Process')
+        # Attempt 1 is byte-for-byte the prior baseline argv and receives the inherited environment unchanged.
+        for ($attempt = 1; $attempt -le 2; $attempt++) {
+            if ($attempt -eq 2 -and -not $candidateAvailable) { break }
+            if ($attempt -eq 2 -and $buildAttempts -ne 1) { throw 'Candidate build requires exactly one completed baseline attempt.' }
             $buildAttempts++
             $outDir = Join-Path $buildRoot ("out-{0}" -f $buildAttempts)
             New-Item -ItemType Directory -Path $outDir -ErrorAction Stop | Out-Null
             $stdoutLog = Join-Path $buildRoot ("msbuild-{0}.stdout.log" -f $buildAttempts)
             $stderrLog = Join-Path $buildRoot ("msbuild-{0}.stderr.log" -f $buildAttempts)
             $arguments = @(("`"{0}`"" -f $target.FullName), '/nologo', '/m:1', '/t:Build', '/p:Configuration=Release', '/p:Platform=Win32', ("/p:OutDir=`"{0}`"" -f $outDir), ("/p:GLS3_HOME=`"{0}`"" -f $gls3Home))
-            $process = Start-Process -FilePath $msbuildPath -ArgumentList $arguments -PassThru -Wait:$false -NoNewWindow -RedirectStandardOutput $stdoutLog -RedirectStandardError $stderrLog
+            if ($attempt -eq 1) {
+                $process = Start-Process -FilePath $msbuildPath -ArgumentList $arguments -PassThru -Wait:$false -NoNewWindow -RedirectStandardOutput $stdoutLog -RedirectStandardError $stderrLog
+            } else {
+                try {
+                    $candidateInclude = if ([string]::IsNullOrEmpty($parentInclude)) { $resolvedCandidate } else { $parentInclude + [System.IO.Path]::PathSeparator + $resolvedCandidate }
+                    [System.Environment]::SetEnvironmentVariable('INCLUDE', $candidateInclude, 'Process')
+                    $process = Start-Process -FilePath $msbuildPath -ArgumentList $arguments -PassThru -Wait:$false -NoNewWindow -RedirectStandardOutput $stdoutLog -RedirectStandardError $stderrLog
+                } finally {
+                    [System.Environment]::SetEnvironmentVariable('INCLUDE', $parentInclude, 'Process')
+                }
+            }
             if (-not $process.WaitForExit(480000)) {
                 $processSafeToCleanup = $false
                 $childIds = @(Get-DescendantProcessIds -ParentId $process.Id)
@@ -866,14 +911,19 @@ try {
                     throw "MSBuild timed out and process tree did not exit within bounded 30-second cleanup wait; refusing to remove temporary root $root."
                 }
                 $processSafeToCleanup = $true
-                $buildOutcomes.Add("timeout:$($target.Extension):terminated")
+                $variant = if ($attempt -eq 1) { 'baseline' } else { 'candidate' }
+                $buildOutcomes.Add("${variant}:timeout:$($target.Extension):terminated")
             } elseif ($process.ExitCode -eq 0) {
-                $buildOutcomes.Add("success:$($target.Extension)")
+                $variant = if ($attempt -eq 1) { 'baseline' } else { 'candidate' }
+                $buildOutcomes.Add("${variant}:success:$($target.Extension)")
             } else {
-                $buildOutcomes.Add("failed:$($target.Extension):exit-$($process.ExitCode)")
+                $variant = if ($attempt -eq 1) { 'baseline' } else { 'candidate' }
+                $buildOutcomes.Add("${variant}:failed:$($target.Extension):exit-$($process.ExitCode)")
             }
-            Write-BuildDiagnostics -StdoutPath $stdoutLog -StderrPath $stderrLog
+            Write-BuildDiagnostics -Variant $variant -StdoutPath $stdoutLog -StderrPath $stderrLog
         }
+        if ([System.Environment]::GetEnvironmentVariable('INCLUDE', 'Process') -ne $parentInclude) { throw 'Process INCLUDE environment was not restored after candidate attempt.' }
+        if (-not $candidateAvailable) { Write-Status "Build candidate: skipped ($candidateReason); no alternate path searched." }
         Write-Status "Build: attempts=$buildAttempts outcomes=$($buildOutcomes -join ','); per-attempt timeout=8 minutes; diagnostic logs were kept only in temporary storage."
     }
     Write-Status 'Result: acquisition/discovery/build observations are feasibility-only, not runtime compatibility evidence.'

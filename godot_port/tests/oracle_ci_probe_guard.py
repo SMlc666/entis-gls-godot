@@ -48,9 +48,9 @@ def gls3_build_violations(probe):
     if '$targets = @($projects | Where-Object { $_.FullName -eq $eslNewProjectPath })' not in probe:
         errors.append('build target selection must be restricted to the exact ESL_NEW.vcxproj')
     target_check = re.search(r'if \(\$targets\.Count -ne 1\) \{ throw [^\n]*exact ESL_NEW\.vcxproj match[^\n]*\}', probe)
-    target_loop = re.search(r'foreach \(\$target in \$targets\)', probe)
-    if not target_check or not target_loop or target_check.start() > target_loop.start():
-        errors.append('exactly one exact ESL_NEW.vcxproj match must be required before the build loop')
+    target_use = probe.find('$target = $targets[0]')
+    if not target_check or target_use < 0 or target_check.start() > target_use:
+        errors.append('exactly one exact ESL_NEW.vcxproj match must be required before selecting the build target')
     if '("/p:GLS3_HOME=`"{0}`"" -f $gls3Home)' not in probe:
         errors.append('MSBuild arguments must pass the resolved /p:GLS3_HOME value')
     return errors
@@ -76,6 +76,60 @@ def probe_violations(probe):
         errors.append('summary deletion must be non-silent and verify path absence')
     if re.search(r'Remove-Item -LiteralPath \$(?:root|summary).*?SilentlyContinue', probe, re.S):
         errors.append('required cleanup must not suppress deletion errors')
+    return errors
+
+
+def candidate_build_violations(probe):
+    """Guard the one candidate-only inherited-INCLUDE variant and unchanged baseline."""
+    errors = []
+    expected_target = "$eslNewProjectPath = Join-Path $extractionRoot 'EntisGLS4.07.03\\Makes\\GLS4_VS2022\\ESL_NEW\\ESL_NEW.vcxproj'"
+    expected_args = '$arguments = @(("`"{0}`"" -f $target.FullName), \'/nologo\', \'/m:1\', \'/t:Build\', \'/p:Configuration=Release\', \'/p:Platform=Win32\', ("/p:OutDir=`"{0}`"" -f $outDir), ("/p:GLS3_HOME=`"{0}`"" -f $gls3Home))'
+    if expected_target not in probe or expected_args not in probe:
+        errors.append('exact ESL_NEW target and existing build argv must remain unchanged')
+    if probe.count(expected_args) != 1:
+        errors.append('baseline and candidate must share one unchanged exact MSBuild argument construction')
+    if 'for ($attempt = 1; $attempt -le 2; $attempt++)' not in probe or probe.count('Start-Process -FilePath $msbuildPath -ArgumentList $arguments') != 2:
+        errors.append('build attempts must be capped at baseline plus one candidate launch')
+    if 'if ($attempt -eq 1) {\n                $process = Start-Process' not in probe:
+        errors.append('baseline must launch first through the original inherited process environment')
+    if 'if ($attempt -eq 2 -and -not $candidateAvailable) { break }' not in probe or "'staged-candidate-unavailable'" not in probe or "'staged-candidate-containment-invalid'" not in probe or "'staged-candidate-validation-error'" not in probe:
+        errors.append('candidate must be skipped with a fixed reason when exact staged path is unavailable, invalid, or validation throws')
+    validation = re.search(r'\$candidateAvailable = \$false\s*\$candidateReason = \'staged-candidate-unavailable\'(?P<body>.*?)\n\s*Write-Status "Build candidate:', probe, re.S)
+    if not validation or not re.search(r'try\s*\{.*?Test-Path.*?Resolve-Path.*?GetRelativePath.*?GetFullPath.*?\}\s*catch\s*\{\s*\$candidateAvailable = \$false\s*\$candidateReason = \'staged-candidate-validation-error\'\s*\}', validation.group('body'), re.S):
+        errors.append('all candidate path checks must be inside a local fail-closed catch with a fixed skip reason')
+    elif 'for ($attempt = 1; $attempt -le 2; $attempt++)' not in probe[validation.end():]:
+        errors.append('candidate validation failure must fall through to the baseline build loop')
+    if "'EntisGLS4.07.03\\Cotopha\\Include\\common\\esl\\esl_object.h'" not in probe or "'EntisGLS4.07.03\\Cotopha\\Include\\common'" not in probe:
+        errors.append('candidate validation must use only the exact staged root and expected header')
+    for token in ('Resolve-Path -LiteralPath $candidatePath', 'Resolve-Path -LiteralPath $candidateHeader',
+                  'GetRelativePath($extractionRoot, $resolvedCandidate)', 'GetRelativePath($extractionRoot, $resolvedHeader)',
+                  '[System.IO.Path]::GetFullPath($resolvedCandidate) -ne [System.IO.Path]::GetFullPath($expectedCandidate)',
+                  '[System.IO.Path]::GetFullPath($resolvedHeader) -ne [System.IO.Path]::GetFullPath($expectedHeader)'):
+        if token not in probe:
+            errors.append(f'exact staged-path containment validation missing {token!r}')
+    env = re.search(r'else \{\s*try \{(?P<body>.*?)\n\s*\} finally \{(?P<finally>.*?)\n\s*\}\s*\}', probe, re.S)
+    if not env or '$candidateInclude' not in env.group('body') or 'SetEnvironmentVariable(\'INCLUDE\', $candidateInclude, \'Process\')' not in env.group('body'):
+        errors.append('only candidate launch may use an isolated appended process INCLUDE value')
+    else:
+        if ('[System.IO.Path]::PathSeparator' not in env.group('body')
+                or '$parentInclude + [System.IO.Path]::PathSeparator + $resolvedCandidate' not in env.group('body')):
+            errors.append('candidate INCLUDE must append with PathSeparator while preserving inherited INCLUDE')
+        if 'Start-Process -FilePath $msbuildPath -ArgumentList $arguments' not in env.group('body'):
+            errors.append('candidate must invoke the same MSBuild path and arguments')
+    if not env or "SetEnvironmentVariable('INCLUDE', $parentInclude, 'Process')" not in env.group('finally'):
+        errors.append('parent INCLUDE must be restored in a finally block after candidate launch failures')
+    if "$parentInclude = [System.Environment]::GetEnvironmentVariable('INCLUDE', 'Process')" not in probe or 'Process INCLUDE environment was not restored' not in probe:
+        errors.append('inherited INCLUDE must be captured and restoration verified')
+    if 'WaitForExit(480000)' not in probe or '-TimeoutSeconds 30' not in probe or 'refusing to remove temporary root' not in probe:
+        errors.append('each build must retain the eight-minute cap and fail-closed bounded process-tree cleanup')
+    if '$stdoutLog = Join-Path $buildRoot ("msbuild-{0}.stdout.log" -f $buildAttempts)' not in probe or '$stderrLog = Join-Path $buildRoot ("msbuild-{0}.stderr.log" -f $buildAttempts)' not in probe or '$outDir = Join-Path $buildRoot ("out-{0}" -f $buildAttempts)' not in probe:
+        errors.append('attempts must retain distinct disposable output directories and logs')
+    if 'Write-BuildDiagnostics -Variant $variant -StdoutPath $stdoutLog -StderrPath $stderrLog' not in probe:
+        errors.append('both attempts must use the existing bounded sanitized diagnostic filter with variant attribution')
+    if probe.count("$variant = if ($attempt -eq 1) { 'baseline' } else { 'candidate' }") != 3:
+        errors.append('each build outcome must map its attempt number exclusively to fixed baseline/candidate labels')
+    if '$buildOutcomes.Add("${variant}:success:' not in probe or '$buildOutcomes.Add("${variant}:failed:' not in probe or '$buildOutcomes.Add("${variant}:timeout:' not in probe:
+        errors.append('every completed build attempt outcome must carry its baseline/candidate variant label')
     return errors
 
 
@@ -124,6 +178,11 @@ def diagnostic_violations(probe):
         errors.append('diagnostic line cap must remain exactly 40')
     if not re.search(r'^\s*\$maxBytes = 12 \* 1024\s*$', body, re.M):
         errors.append('diagnostic byte cap must remain exactly 12 KiB')
+    if (not re.search(r'function Write-BuildDiagnostics\(\[string\]\$Variant,', probe)
+            or body.count('Build diagnostic [$Variant]:') < 3):
+        errors.append('each emitted and truncated diagnostic record must include its fixed attempt variant within the byte budget')
+    if not re.search(r'Build diagnostics \[\$Variant\]: no matching', body) or not re.search(r'Build diagnostics \[\$Variant\]: excerpt capped', body):
+        errors.append('no-match and cap diagnostic statuses must include attempt variant attribution')
     for token in ('GetByteCount($record)',
                   '[System.IO.File]::ReadLines($path)', 'if ($line -notmatch $pattern) { continue }', '$matched++',
                   "'[\\x00-\\x08\\x0B\\x0C\\x0E-\\x1F\\x7F]'", "$clean.Replace($root, '<temporary-root>')",
@@ -138,8 +197,8 @@ def diagnostic_violations(probe):
         errors.append('oversized diagnostics must use bounded UTF-8-safe byte-prefix search')
     if re.search(r'while\s*\(.*?\$clean\.Length\s*-gt\s*0.*?Substring\(0,\s*\$clean\.Length\s*-\s*1', body, re.S):
         errors.append('diagnostic truncation must not remove characters one at a time')
-    if 'Write-BuildDiagnostics -StdoutPath $stdoutLog -StderrPath $stderrLog' not in probe:
-        errors.append('each MSBuild attempt must surface its bounded diagnostics')
+    if 'Write-BuildDiagnostics -Variant $variant -StdoutPath $stdoutLog -StderrPath $stderrLog' not in probe:
+        errors.append('each MSBuild attempt must surface bounded diagnostics with variant attribution')
     if re.search(r'(?:Get-Content|Write-(?:Host|Status)).{0,100}(?:stdoutLog|stderrLog)', probe, re.S | re.I):
         errors.append('raw build logs must not be dumped directly')
     return errors
@@ -1123,7 +1182,7 @@ def main():
     violations = (project_output_violations(probe) + probe_violations(probe) + diagnostic_violations(probe)
                   + capture_startup_violations(probe) + capture_finalization_violations(probe)
                   + include_diagnostic_violations(probe) + gls3_build_violations(probe)
-                  + solution_evidence_violations(probe))
+                  + candidate_build_violations(probe) + solution_evidence_violations(probe))
     require(not violations, '; '.join(violations))
 
     allowlist_mutation = source_probe.replace(
@@ -1154,6 +1213,24 @@ def main():
         require(gls3_build_violations(probe.replace(original, mutated, 1)),
                 f'GLS3 build mutation was not rejected: {original}')
 
+    # Mutations prove the staged candidate guard rejects broadened paths and weakened isolation.
+    candidate_mutations = (
+        ("'EntisGLS4.07.03\\Cotopha\\Include\\common'", "'EntisGLS4.07.03\\Cotopha\\Include'"),
+        ('GetRelativePath($extractionRoot, $resolvedCandidate)', 'GetRelativePath($SourceDirectory, $resolvedCandidate)'),
+        ("SetEnvironmentVariable('INCLUDE', $parentInclude, 'Process')", "SetEnvironmentVariable('INCLUDE', $candidateInclude, 'Process')"),
+        ('[System.IO.Path]::PathSeparator', '[System.IO.Path]::DirectorySeparatorChar'),
+        ("$variant = if ($attempt -eq 1) { 'baseline' } else { 'candidate' }", "$variant = 'candidate'"),
+        ("} catch {\n            $candidateAvailable = $false\n            $candidateReason = 'staged-candidate-validation-error'\n        }", "} finally {\n            $candidateAvailable = $false\n        }"),
+        ("$candidateReason = 'staged-candidate-validation-error'", "$candidateReason = 'staged-candidate-containment-invalid'"),
+        ('for ($attempt = 1; $attempt -le 2; $attempt++)', 'for ($attempt = 1; $attempt -le 3; $attempt++)'),
+        ('if ($attempt -eq 1) {\n                $process = Start-Process', 'if ($attempt -eq 1) {\n                [System.Environment]::SetEnvironmentVariable(\'INCLUDE\', $candidateInclude, \'Process\')\n                $process = Start-Process'),
+        ('WaitForExit(480000)', 'WaitForExit(900000)'),
+    )
+    for original, mutated in candidate_mutations:
+        require(original in probe, f'candidate build mutation fixture not found: {original}')
+        require(candidate_build_violations(probe.replace(original, mutated, 1)),
+                f'candidate build mutation was not rejected: {original}')
+
     # Mutation checks ensure each safety contract is actually enforced by this guard.
     mutations = (
         ('$process.Kill($true)', '$process.Kill()'),
@@ -1172,13 +1249,16 @@ def main():
     diagnostic_mutations = (
         ('$maxLines = 40', '$maxLines = 400'),
         ('$maxBytes = 12 * 1024', '$maxBytes = 120 * 1024'),
+        ('Build diagnostic [$Variant]: $clean', 'Build diagnostic: $clean'),
+        ('Build diagnostics [$Variant]: no matching', 'Build diagnostics: no matching'),
+        ('Build diagnostics [$Variant]: excerpt capped', 'Build diagnostics: excerpt capped'),
         ('$usedBytes += $recordBytes', '$usedBytes = 0'),
         ('($usedBytes + $recordBytes) -gt $maxBytes', '$recordBytes -gt $maxBytes'),
         ('while ($low -lt $high) {', 'while ($false) {'),
         ('GetByteCount($candidate)', '$candidate.Length'),
         ('[char]::IsHighSurrogate($clean[$prefixLength - 1])', '$false'),
         ("if ($line -notmatch $pattern) { continue }", 'if ($false) { continue }'),
-        ('Write-BuildDiagnostics -StdoutPath $stdoutLog -StderrPath $stderrLog', 'Get-Content $stdoutLog | Write-Host'),
+        ('Write-BuildDiagnostics -Variant $variant -StdoutPath $stdoutLog -StderrPath $stderrLog', 'Get-Content $stdoutLog | Write-Host'),
     )
     for original, mutated in diagnostic_mutations:
         require(original in probe, f'diagnostic mutation fixture not found: {original}')
