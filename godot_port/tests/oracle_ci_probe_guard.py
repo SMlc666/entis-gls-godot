@@ -618,10 +618,64 @@ def include_diagnostic_violations(probe):
     return errors
 
 
+def strip_powershell_comments(source):
+    """Remove PowerShell line/block comments while preserving quoted text."""
+    output = []
+    index = 0
+    quote = None
+    in_block_comment = False
+    while index < len(source):
+        if in_block_comment:
+            if source.startswith('#>', index):
+                output.extend('  ')
+                index += 2
+                in_block_comment = False
+            else:
+                output.append('\n' if source[index] == '\n' else ' ')
+                index += 1
+            continue
+        char = source[index]
+        if quote == "'":
+            output.append(char)
+            if char == "'":
+                if index + 1 < len(source) and source[index + 1] == "'":
+                    output.append(source[index + 1])
+                    index += 2
+                    continue
+                quote = None
+            index += 1
+            continue
+        if quote == '\"':
+            output.append(char)
+            if char == '`' and index + 1 < len(source):
+                output.append(source[index + 1])
+                index += 2
+                continue
+            if char == '\"':
+                quote = None
+            index += 1
+            continue
+        if source.startswith('<#', index):
+            output.extend('  ')
+            index += 2
+            in_block_comment = True
+            continue
+        if char == '#':
+            while index < len(source) and source[index] != '\n':
+                output.append(' ')
+                index += 1
+            continue
+        if char in ('\"', "'"):
+            quote = char
+        output.append(char)
+        index += 1
+    return ''.join(output)
+
+
 def solution_evidence_violations(probe):
     errors = []
     function = re.search(r'function Write-SolutionMembershipDiagnostics\b(?P<body>.*?)(?=\nfunction )', probe, re.S)
-    body = function.group('body') if function else ''
+    body = strip_powershell_comments(function.group('body')) if function else ''
     exact = 'EntisGLS4.07.03/Makes/GLS4_VS2022/GLS4_VS2022.sln'
     if not function or body.count(exact) != 1:
         errors.append('solution evidence must inspect only the one exact indexed .sln path')
@@ -729,6 +783,19 @@ def synthetic_solution_and_evaluation_regression(probe):
         require(original in probe, f'solution/evaluation mutation fixture missing: {original}')
         require(solution_evidence_violations(probe.replace(original, replacement, 1)),
                 f'solution/evaluation mutation not rejected: {original}')
+    containment_block = (
+        '    if (-not $resolved.StartsWith($extractionRoot + [System.IO.Path]::DirectorySeparatorChar, '
+        '[System.StringComparison]::OrdinalIgnoreCase)) {\n'
+        "        throw 'Exact solution path must remain beneath the unique extraction child.'\n"
+        '    }'
+    )
+    require(containment_block in probe, 'exact containment block mutation fixture missing')
+    line_commented = '\n'.join('#' + line for line in containment_block.splitlines())
+    block_commented = '<#\n' + containment_block + '\n#>'
+    for label, commented in (('line comment', line_commented), ('block comment', block_commented)):
+        mutated = probe.replace(containment_block, commented, 1)
+        require(mutated != probe and solution_evidence_violations(mutated),
+                f'{label} containment check was not rejected')
 
 
 def project_output_violations(probe):
