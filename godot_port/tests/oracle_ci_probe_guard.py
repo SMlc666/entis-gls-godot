@@ -553,7 +553,7 @@ def include_diagnostic_violations(probe):
         errors.append('evaluated project diagnostics must use dedicated functions')
     for token in ('-version', "[version]'17.8'", '-getProperty:IncludePath', '-getItem:ClCompile',
                   '/p:Configuration=Release', '/p:Platform=Win32', 'AdditionalIncludeDirectories',
-                  'nonfatal', 'effective cl.exe argv/search paths or actual include resolution'):
+                  'nonfatal', 'effective compiler search behavior, include resolution, or runtime parity'):
         if token not in query:
             errors.append(f'evaluated MSBuild diagnostics must retain {token!r}')
     if 'Stopwatch]::StartNew()' not in query or '-Deadline $deadline' not in query:
@@ -573,14 +573,13 @@ def include_diagnostic_violations(probe):
     if 'raw = f.read(65537)' not in query or 'len(raw) > 65536' not in query or 'depth > 64' not in query:
         errors.append('JSON parser subprocess must enforce a 64-KiB input cap and nesting depth limit')
     if ('json.loads(text)' not in query or '-Deadline $deadline' not in query
-            or '$parserOutputLimit = [Math]::Min(1024, 65536 - $versionResult.Bytes - $queryResult.Bytes)' not in query
-            or '-OutputLimit $parserOutputLimit' not in query):
-        errors.append('JSON parsing must execute in a bounded subprocess under the shared deadline and remaining combined output cap')
+            or '$parserOutputLimit = [Math]::Min(1024, 65536 - $usedBytes)' not in query
+            or '-OutputLimit $parseLimit' not in query or '$usedBytes += $parserResult.Bytes' not in query):
+        errors.append('JSON parsing must execute in bounded subprocesses under the shared deadline and remaining combined output cap')
     if re.search(r'\[System\.IO\.File\]::Read(?:AllText|AllBytes)\s*\(|ConvertFrom-Json', query):
         errors.append('deadline-owned diagnostic flow must not perform synchronous capture-file reads or inline JSON parsing')
-    for token in ('$versionText = $versionResult.StdoutText', '$parserOutput = $parserResult.StdoutText'):
-        if token not in query:
-            errors.append(f'version/parser summaries must come from bounded in-memory capture: {token!r}')
+    if '$versionText = $versionResult.StdoutText' not in query or '$parserResult.StdoutText' not in query:
+        errors.append('version/parser summaries must come from bounded in-memory capture')
     if "^OK\\|(\\d{1,6})\\|(\\d{1,6})\\|([01])\\|([01])\\s*$" not in query:
         errors.append('parser output must be a bounded, fixed-shape summary before positive observations')
     if not re.search(r'\$parserResult\.Status\s*-ne\s*\'exit\'.*?\$parserResult\.ExitCode\s*-ne\s*0.*?nonfatal', query, re.S):
@@ -598,8 +597,9 @@ def include_diagnostic_violations(probe):
                   'output.Write(buffer, 0, keep)'):
         if token not in probe:
             errors.append(f'evaluation subprocess must enforce hard cap while streaming: {token!r}')
-    if 'OutputLimit $remainingOutput' not in query or '$versionResult.Bytes' not in query:
-        errors.append('version and query stdout/stderr must share one 64-KiB combined byte budget')
+    if ('65536 - $usedBytes' not in query or '$usedBytes = $versionResult.Bytes' not in query
+            or '$usedBytes += $result.Bytes' not in query or '$usedBytes += $parserResult.Bytes' not in query):
+        errors.append('version, paired queries, and parser stdout/stderr must share one 64-KiB combined byte budget')
     if re.search(r'Get-Item.*\.Length|\$stdoutBytes|\$stderrBytes', bounded):
         errors.append('hard output cap must be enforced while streaming, not by polling file sizes')
     cleanup_failure = re.search(r'catch\s*\{(?P<body>.*?)\n\s*\}', query, re.S)
@@ -616,6 +616,93 @@ def include_diagnostic_violations(probe):
     if '("/p:GLS3_HOME=`"{0}`"" -f $gls3Home)' not in probe:
         errors.append('actual build must retain its pre-existing GLS3_HOME global argument')
     return errors
+
+
+def solution_evidence_violations(probe):
+    errors = []
+    function = re.search(r'function Write-SolutionMembershipDiagnostics\b(?P<body>.*?)(?=\nfunction )', probe, re.S)
+    body = function.group('body') if function else ''
+    exact = 'EntisGLS4.07.03/Makes/GLS4_VS2022/GLS4_VS2022.sln'
+    if not function or body.count(exact) != 1:
+        errors.append('solution evidence must inspect only the one exact indexed .sln path')
+    for token in ('$maxBytes = 256 * 1024', '$maxLines = 4096', '$file.Length -gt $maxBytes', '$lines.Count -gt $maxLines',
+                  '[System.IO.File]::ReadAllBytes($resolved)', 'UTF8Encoding]::new($false, $true)',
+                  '$lines.Count -gt 1 -and ($text.EndsWith("`n") -or $text.EndsWith("`r"))',
+                  'project-declarations=$declarations', 'exact-ESL_NEW-membership=$membership',
+                  "'ESL_NEW\\ESL_NEW.vcxproj'", 'OrdinalIgnoreCase', 'status=malformed', 'status=byte-cap', 'status=line-cap'):
+        if token not in body:
+            errors.append(f'solution evidence must retain bounded/sanitized contract token {token!r}')
+    if re.search(r'Get-ChildItem.*-Recurse|Get-Content|Write-Status.*\$line', body):
+        errors.append('solution evidence must not enumerate or emit raw solution contents')
+    if 'Write-SolutionMembershipDiagnostics -SourceDirectory $sourceRoot' not in probe:
+        errors.append('exact solution evidence must run on the unique staging extraction')
+    query = re.search(r'function Write-EvaluatedMsBuildDiagnostics\b(?P<body>.*?)(?=\nfunction )', probe, re.S)
+    query_body = query.group('body') if query else ''
+    if not query or "Name = 'baseline'" not in query_body or "Name = 'solutiondir'" not in query_body:
+        errors.append('MSBuild evidence must execute paired baseline and SolutionDir evaluations')
+    expected_base = ('$baseArgs = @(("`"{0}`"" -f $ProjectPath), \'-nologo\', \'/p:Configuration=Release\', '
+                     '\'/p:Platform=Win32\', ("/p:GLS3_HOME=`"{0}`"" -f $Gls3Home), '
+                     '\'-getProperty:IncludePath\', \'-getItem:ClCompile\')')
+    if expected_base not in query_body or 'Args = ($baseArgs + ("/p:SolutionDir=`"{0}`"" -f $solutionDirArgument))' not in query_body:
+        errors.append('paired query arguments must preserve exactly the existing globals and add only SolutionDir to the second evaluation')
+    for token in ('/p:Configuration=Release', '/p:Platform=Win32', 'GLS3_HOME=',
+
+                  '-getProperty:IncludePath', '-getItem:ClCompile',
+                  'GetDirectoryName([System.IO.Path]::GetDirectoryName($ProjectPath))',
+                  'DirectorySeparatorChar', '$solutionDirArgument', '/p:SolutionDir=', '65536 - $usedBytes',
+                  '$usedBytes = $versionResult.Bytes', '$usedBytes += $result.Bytes', '$usedBytes += $parserResult.Bytes',
+                  'IncludePath-hit-changed=', 'AdditionalIncludeDirectories-hit-changed=', 'paired result discarded'):
+        if token not in query_body:
+            errors.append(f'paired evaluation must retain {token!r}')
+    if query_body.count('Invoke-BoundedMsBuildDiagnostic -FilePath $MsBuildPath -Arguments $variant.Args') != 1:
+        errors.append('paired evaluations must use the single bounded invocation loop')
+    if re.search(r'(?i)(?:^|[\'\"])(?:/t:|-t:)|-getTargetResult|Start-Process', query_body):
+        errors.append('paired evaluation diagnostics must not request or execute targets')
+    return errors
+
+
+def synthetic_solution_and_evaluation_regression(probe):
+    require(not solution_evidence_violations(probe), '; '.join(solution_evidence_violations(probe)))
+    exact_path = 'ESL_NEW\\ESL_NEW.vcxproj'
+    def parse_solution(text, byte_cap=256 * 1024, line_cap=4096):
+        raw = text.encode('utf-8')
+        if len(raw) > byte_cap: return ('byte-cap', None, None)
+        lines = text.splitlines()
+        if len(lines) > line_cap: return ('line-cap', None, None)
+        count = 0
+        found = False
+        pattern = re.compile(r'^\s*Project\("\{[0-9A-Fa-f-]{36}\}"\)\s*=\s*"[^"]*"\s*,\s*"([^"]+)"\s*,\s*"\{[0-9A-Fa-f-]{36}\}"\s*$')
+        for line in lines:
+            if re.match(r'^\s*Project\s*\(', line):
+                match = pattern.match(line)
+                if not match: return ('malformed', None, None)
+                count += 1
+                found |= match.group(1).replace('/', '\\').casefold() == exact_path.casefold()
+        return ('ok', count, found)
+    guid = '{01234567-89AB-CDEF-0123-456789ABCDEF}'
+    def declaration(path): return f'Project("{guid}") = "x", "{path}", "{guid}"'
+    require(parse_solution(declaration(exact_path)) == ('ok', 1, True), 'exact ESL_NEW membership fixture must match')
+    require(parse_solution(declaration('other\\ESL_NEW.vcxproj')) == ('ok', 1, False), 'nonmatching ESL_NEW path must not match')
+    require(parse_solution('Project("broken") =') == ('malformed', None, None), 'malformed declaration must fail closed')
+    require(parse_solution('x' * 20, byte_cap=10)[0] == 'byte-cap', 'solution byte cap fixture must reject oversize')
+    require(parse_solution('a\nb\nc', line_cap=2)[0] == 'line-cap', 'solution line cap fixture must reject excess lines')
+    def parse_eval(output):
+        match = re.fullmatch(r'OK\|(\d{1,6})\|(\d{1,6})\|([01])\|([01])\s*', output)
+        return tuple(match.groups()) if match else None
+    baseline = parse_eval('OK|1|0|0|0')
+    hit = parse_eval('OK|1|1|1|0')
+    unchanged = parse_eval('OK|1|0|0|0')
+    require(baseline and hit and baseline[2] != hit[2], 'include-hit-change fixture must be represented')
+    require(baseline and unchanged and baseline[2] == unchanged[2], 'include-hit-no-change fixture must be represented')
+    for failure in ('timeout', 'overflow', 'parse-failure', 'bad-output'):
+        require(parse_eval(failure) is None, f'{failure} fixture must discard parsed observations')
+    for original, replacement in (('$maxBytes = 256 * 1024', '$maxBytes = 512 * 1024'),
+                                  ('$maxLines = 4096', '$maxLines = 99999'),
+                                  ("Name = 'solutiondir'", "Name = 'baseline'"),
+                                  ('-getItem:ClCompile', '/t:Build')):
+        require(original in probe, f'solution/evaluation mutation fixture missing: {original}')
+        require(solution_evidence_violations(probe.replace(original, replacement, 1)),
+                f'solution/evaluation mutation not rejected: {original}')
 
 
 def project_output_violations(probe):
@@ -890,12 +977,14 @@ def main():
             and 'esl_object.h=1' in (ROOT / 'godot_port/tests/oracle_remote_zip_probe_smoke.py').read_text(encoding='utf-8')
             and 'Elsewhere/ESL/Include/esl/ESL_OBJECT.H' in (ROOT / 'godot_port/tests/oracle_remote_zip_probe_smoke.py').read_text(encoding='utf-8'),
             'loopback suite must verify bounded case-insensitive esl_object.h path discovery and counts')
+    synthetic_solution_and_evaluation_regression(probe)
     synthetic_capture_initialization_failure_regression(probe)
     synthetic_capture_finalization_regression(probe)
     synthetic_project_output_parser_regression(probe)
     violations = (project_output_violations(probe) + probe_violations(probe) + diagnostic_violations(probe)
                   + capture_startup_violations(probe) + capture_finalization_violations(probe)
-                  + include_diagnostic_violations(probe) + gls3_build_violations(probe))
+                  + include_diagnostic_violations(probe) + gls3_build_violations(probe)
+                  + solution_evidence_violations(probe))
     require(not violations, '; '.join(violations))
 
     allowlist_mutation = source_probe.replace(
@@ -978,14 +1067,16 @@ def main():
     )
     for original, mutated in include_mutations:
         require(original in probe, f'include diagnostic mutation fixture not found: {original}')
-        require(include_diagnostic_violations(probe.replace(original, mutated, 1)),
+        candidate = (probe.rsplit(original, 1)[0] + mutated + probe.rsplit(original, 1)[1]
+                     if original == 'GetDirectoryName($extractionRoot)' else probe.replace(original, mutated, 1))
+        require(include_diagnostic_violations(candidate),
                 f'include diagnostic mutation was not rejected: {original}')
     evaluation_mutations = (
         ('if (keep != read) Overflow = true;', 'if (false) Overflow = true;'),
         ('$versionText = $versionResult.StdoutText', '$versionText = [System.IO.File]::ReadAllText($versionResult.Stdout)'),
-        ('$parserOutput = $parserResult.StdoutText', '$parserOutput = [System.IO.File]::ReadAllText($parserResult.Stdout)'),
-        ("if ($deadline.Elapsed.TotalSeconds -ge 30) {\n            Write-Status 'Evaluated MSBuild diagnostics: version-status=deadline; query-status=skipped-total-deadline; nonfatal.'\n            return\n        }", 'if ($false) { }'),
-        ("if ($deadline.Elapsed.TotalSeconds -ge 30) {\n            Write-Status 'Evaluated MSBuild state only: query-status=parser-setup-deadline; nonfatal; effective compiler search behavior not established.'\n            return\n        }", 'if ($false) { }'),
+        ('$parserResult.StdoutText', '[System.IO.File]::ReadAllText($parserResult.Stdout)'),
+        ('$usedBytes += $parserResult.Bytes', '$usedBytes = 0'),
+        ('$deadline.Elapsed.TotalSeconds -ge 30', '$false'),
         ('if (-not $script:processSafeToCleanup -or $script:diagnosticStartupFailed) { throw }', '$null = $script:processSafeToCleanup'),
     )
     for original, mutated in evaluation_mutations:
@@ -997,7 +1088,7 @@ def main():
     reduced_sanitizer = probe.replace(sanitizer_pattern, r"[\x00-\x08\x0B\x0C\x0E-\x1F\x7F]", 1)
     require(include_diagnostic_violations(reduced_sanitizer),
             'sanitizer mutation removing C1/Unicode separator coverage was not rejected')
-    print('PASS Oracle CI probe structural guard (timeout/cleanup/diagnostic/include mutations)')
+    print('PASS Oracle CI probe structural guard (solution membership/paired evaluation/timeout/cleanup/diagnostic mutations)')
 
 
 if __name__ == '__main__':

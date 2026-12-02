@@ -426,17 +426,25 @@ function Write-EvaluatedMsBuildDiagnostics([string]$MsBuildPath, [string]$Projec
             Write-Status 'Evaluated MSBuild diagnostics: query-status=skipped-total-deadline; nonfatal.'
             return
         }
-        # No /t or target: request evaluated state with the same build globals only.
-        $queryArgs = @(("`"{0}`"" -f $ProjectPath), '-nologo', '/p:Configuration=Release', '/p:Platform=Win32', ("/p:GLS3_HOME=`"{0}`"" -f $Gls3Home), '-getProperty:IncludePath', '-getItem:ClCompile')
-        $remainingOutput = 65536 - $versionResult.Bytes
-        if ($remainingOutput -le 0) {
-            Write-Status 'Evaluated MSBuild diagnostics: query-status=skipped-total-output-cap; nonfatal.'
-            return
-        }
-        $queryResult = Invoke-BoundedMsBuildDiagnostic -FilePath $MsBuildPath -Arguments $queryArgs -OutputPrefix 'msbuild-evaluation' -Deadline $deadline -OutputLimit $remainingOutput
-        if ($queryResult.Status -ne 'exit' -or $queryResult.ExitCode -ne 0) {
-            Write-Status "Evaluated MSBuild state only: query-status=$($queryResult.Status); nonfatal; effective compiler search behavior not established."
-            return
+        # Paired evaluations differ only by the exact project/solution-parent SolutionDir global.
+        $baseArgs = @(("`"{0}`"" -f $ProjectPath), '-nologo', '/p:Configuration=Release', '/p:Platform=Win32', ("/p:GLS3_HOME=`"{0}`"" -f $Gls3Home), '-getProperty:IncludePath', '-getItem:ClCompile')
+        $solutionDir = [System.IO.Path]::GetDirectoryName([System.IO.Path]::GetDirectoryName($ProjectPath)) + [System.IO.Path]::DirectorySeparatorChar
+        # Escape a terminal Windows separator for the quoted Windows command-line argument.
+        $solutionDirArgument = $solutionDir.TrimEnd([System.IO.Path]::DirectorySeparatorChar) + [System.IO.Path]::DirectorySeparatorChar + [System.IO.Path]::DirectorySeparatorChar
+        $queryResults = [System.Collections.Generic.List[object]]::new()
+        $usedBytes = $versionResult.Bytes
+        foreach ($variant in @(@{ Name = 'baseline'; Args = $baseArgs }, @{ Name = 'solutiondir'; Args = ($baseArgs + ("/p:SolutionDir=`"{0}`"" -f $solutionDirArgument)) })) {
+            if ($deadline.Elapsed.TotalSeconds -ge 30 -or $usedBytes -ge 65536) {
+                Write-Status 'Evaluated MSBuild state only: query-status=shared-deadline-or-output-cap; paired result discarded; nonfatal.'
+                return
+            }
+            $result = Invoke-BoundedMsBuildDiagnostic -FilePath $MsBuildPath -Arguments $variant.Args -OutputPrefix ("msbuild-evaluation-{0}" -f $variant.Name) -Deadline $deadline -OutputLimit (65536 - $usedBytes)
+            $usedBytes += $result.Bytes
+            if ($result.Status -ne 'exit' -or $result.ExitCode -ne 0) {
+                Write-Status "Evaluated MSBuild state only: query-status=$($variant.Name)-$($result.Status); paired result discarded; nonfatal."
+                return
+            }
+            $queryResults.Add($result)
         }
         if ($deadline.Elapsed.TotalSeconds -ge 30) {
             Write-Status 'Evaluated MSBuild state only: query-status=total-deadline-exceeded; nonfatal; effective compiler search behavior not established.'
@@ -450,7 +458,7 @@ function Write-EvaluatedMsBuildDiagnostics([string]$MsBuildPath, [string]$Projec
             Write-Status 'Evaluated MSBuild state only: query-status=parser-unavailable-or-deadline; nonfatal; effective compiler search behavior not established.'
             return
         }
-        $parserOutputLimit = [Math]::Min(1024, 65536 - $versionResult.Bytes - $queryResult.Bytes)
+        $parserOutputLimit = [Math]::Min(1024, 65536 - $usedBytes)
         if ($parserOutputLimit -le 0) {
             Write-Status 'Evaluated MSBuild state only: query-status=shared-output-cap; nonfatal; effective compiler search behavior not established.'
             return
@@ -498,19 +506,30 @@ print("OK|%d|%d|%d|%d" % (len(items), sum(v is not None for v in metadata), hit(
             Write-Status 'Evaluated MSBuild state only: query-status=parser-setup-deadline; nonfatal; effective compiler search behavior not established.'
             return
         }
-        $parserResult = Invoke-BoundedMsBuildDiagnostic -FilePath $python.Source -Arguments @('-B', ("`"{0}`"" -f $parserPath), ("`"{0}`"" -f $queryResult.Stdout)) -OutputPrefix 'msbuild-json-parser' -Deadline $deadline -OutputLimit $parserOutputLimit
-        if ($parserResult.Status -ne 'exit' -or $parserResult.ExitCode -ne 0 -or $deadline.Elapsed.TotalSeconds -ge 30) {
-            Write-Status "Evaluated MSBuild state only: query-status=parser-$($parserResult.Status); nonfatal; effective compiler search behavior not established."
-            return
+        $parsedRows = [System.Collections.Generic.List[object]]::new()
+        foreach ($index in 0..1) {
+            if ($deadline.Elapsed.TotalSeconds -ge 30 -or $usedBytes -ge 65536) {
+                Write-Status 'Evaluated MSBuild state only: query-status=parser-shared-deadline-or-output-cap; paired result discarded; nonfatal.'
+                return
+            }
+            $parseLimit = [Math]::Min(1024, 65536 - $usedBytes)
+            $parserResult = Invoke-BoundedMsBuildDiagnostic -FilePath $python.Source -Arguments @('-B', ("`"{0}`"" -f $parserPath), ("`"{0}`"" -f $queryResults[$index].Stdout)) -OutputPrefix ("msbuild-json-parser-{0}" -f $index) -Deadline $deadline -OutputLimit $parseLimit
+            $usedBytes += $parserResult.Bytes
+            if ($parserResult.Status -ne 'exit' -or $parserResult.ExitCode -ne 0 -or $deadline.Elapsed.TotalSeconds -ge 30) {
+                Write-Status 'Evaluated MSBuild state only: query-status=parser-failed-or-deadline; paired result discarded; nonfatal.'
+                return
+            }
+            $parsed = [regex]::Match($parserResult.StdoutText, '^OK\|(\d{1,6})\|(\d{1,6})\|([01])\|([01])\s*$')
+            if (-not $parsed.Success -or $deadline.Elapsed.TotalSeconds -ge 30) {
+                Write-Status 'Evaluated MSBuild state only: query-status=parser-invalid-or-deadline; paired result discarded; nonfatal.'
+                return
+            }
+            $parsedRows.Add($parsed)
         }
-        $parserOutput = $parserResult.StdoutText
-        $parsed = [regex]::Match($parserOutput, '^OK\|(\d{1,6})\|(\d{1,6})\|([01])\|([01])\s*$')
-        if (-not $parsed.Success -or $deadline.Elapsed.TotalSeconds -ge 30) {
-            Write-Status 'Evaluated MSBuild state only: query-status=parser-invalid-or-deadline; nonfatal; effective compiler search behavior not established.'
-            return
-        }
-        Write-Status "Evaluated MSBuild state only: query-status=ok; ClCompile-items=$($parsed.Groups[1].Value); AdditionalIncludeDirectories-values=$($parsed.Groups[2].Value); IncludePath-has-Cotopha-Include-common=$([bool]([int]$parsed.Groups[3].Value)); AdditionalIncludeDirectories-has-Cotopha-Include-common=$([bool]([int]$parsed.Groups[4].Value))."
-        Write-Status 'Evaluated MSBuild state only; does not establish effective cl.exe argv/search paths or actual include resolution.'
+        $base = $parsedRows[0].Groups
+        $withSolution = $parsedRows[1].Groups
+        Write-Status "Evaluated MSBuild state only: query-status=ok; baseline-IncludePath-hit=$($base[3].Value); SolutionDir-IncludePath-hit=$($withSolution[3].Value); baseline-AdditionalIncludeDirectories-hit=$($base[4].Value); SolutionDir-AdditionalIncludeDirectories-hit=$($withSolution[4].Value); IncludePath-hit-changed=$([bool](([int]$base[3].Value) -ne ([int]$withSolution[3].Value))); AdditionalIncludeDirectories-hit-changed=$([bool](([int]$base[4].Value) -ne ([int]$withSolution[4].Value)); ClCompile-items-baseline=$($base[1].Value),SolutionDir=$($withSolution[1].Value); AdditionalIncludeDirectories-values-baseline=$($base[2].Value),SolutionDir=$($withSolution[2].Value)."
+        Write-Status 'Evaluated MSBuild metadata only; not effective compiler search behavior, include resolution, or runtime parity.'
     } catch {
         if (-not $script:processSafeToCleanup -or $script:diagnosticStartupFailed) { throw }
         Write-Status 'Evaluated MSBuild state only: query-status=parse-or-execution-error; nonfatal; effective compiler search behavior not established.'
@@ -618,6 +637,63 @@ for row in rows: print(row)
         if ($script:diagnosticStartupFailed -or -not $script:processSafeToCleanup) { throw }
         foreach ($project in $projects) { Write-Status "Project output metadata: project=$($project.Id) status=unavailable type=unavailable target-name=unavailable extension=unavailable outdir=unavailable" }
     } finally { $deadline.Stop() }
+}
+
+function Write-SolutionMembershipDiagnostics([string]$SourceDirectory) {
+    $children = @(Get-ChildItem -LiteralPath $SourceDirectory -Directory -Filter 'oracle-probe-*' -ErrorAction Stop)
+    if ($children.Count -ne 1) { throw 'Solution diagnostics require exactly one oracle-probe-* extraction child.' }
+    $extractionRoot = (Resolve-Path -LiteralPath $children[0].FullName -ErrorAction Stop).Path
+    if ([System.IO.Path]::GetDirectoryName($extractionRoot) -ne (Resolve-Path -LiteralPath $SourceDirectory).Path) {
+        throw 'Solution diagnostics extraction child is not directly beneath source root.'
+    }
+    $relativePath = 'EntisGLS4.07.03/Makes/GLS4_VS2022/GLS4_VS2022.sln'
+    $solutionPath = Join-Path $extractionRoot $relativePath.Replace('/', [System.IO.Path]::DirectorySeparatorChar)
+    if (-not (Test-Path -LiteralPath $solutionPath -PathType Leaf)) {
+        Write-Status "Solution evidence: present=false project-declarations=unavailable exact-ESL_NEW-membership=unavailable path=$relativePath."
+        return
+    }
+    $resolved = (Resolve-Path -LiteralPath $solutionPath -ErrorAction Stop).Path
+    if (-not $resolved.StartsWith($extractionRoot + [System.IO.Path]::DirectorySeparatorChar, [System.StringComparison]::OrdinalIgnoreCase)) {
+        throw 'Exact solution path must remain beneath the unique extraction child.'
+    }
+    $maxBytes = 256 * 1024
+    $maxLines = 4096
+    $file = Get-Item -LiteralPath $resolved
+    if ($file.Length -gt $maxBytes) {
+        Write-Status "Solution evidence: present=true project-declarations=unavailable exact-ESL_NEW-membership=unavailable status=byte-cap path=$relativePath."
+        return
+    }
+    $encoding = [System.Text.UTF8Encoding]::new($false, $true)
+    try { $text = $encoding.GetString([System.IO.File]::ReadAllBytes($resolved)) }
+    catch {
+        Write-Status "Solution evidence: present=true project-declarations=unavailable exact-ESL_NEW-membership=unavailable status=encoding-invalid path=$relativePath."
+        return
+    }
+    $lines = [regex]::Split($text, "`r`n|`n|`r")
+    if ($lines.Count -gt 1 -and ($text.EndsWith("`n") -or $text.EndsWith("`r"))) {
+        $lines = $lines[0..($lines.Count - 2)]
+    }
+    if ($lines.Count -gt $maxLines) {
+        Write-Status "Solution evidence: present=true project-declarations=unavailable exact-ESL_NEW-membership=unavailable status=line-cap path=$relativePath."
+        return
+    }
+    $declarations = 0
+    $membership = $false
+    $malformed = $false
+    foreach ($line in $lines) {
+        if ($line -match '^\s*Project\s*\(') {
+            $match = [regex]::Match($line, '^\s*Project\("\{[0-9A-Fa-f-]{36}\}"\)\s*=\s*"[^"]*"\s*,\s*"([^"]+)"\s*,\s*"\{[0-9A-Fa-f-]{36}\}"\s*$')
+            if (-not $match.Success) { $malformed = $true; break }
+            $declarations++
+            $member = $match.Groups[1].Value.Replace('/', '\')
+            if ([string]::Equals($member, 'ESL_NEW\ESL_NEW.vcxproj', [System.StringComparison]::OrdinalIgnoreCase)) { $membership = $true }
+        }
+    }
+    if ($malformed) {
+        Write-Status "Solution evidence: present=true project-declarations=unavailable exact-ESL_NEW-membership=unavailable status=malformed path=$relativePath."
+        return
+    }
+    Write-Status "Solution evidence: present=true project-declarations=$declarations exact-ESL_NEW-membership=$membership status=ok path=$relativePath; limits=256KiB/4096-lines."
 }
 
 function Write-StagingIncludeDiagnostics([string]$SourceDirectory) {
@@ -730,6 +806,7 @@ try {
     Write-Status "Discovery: candidate files inspected <=200; solutions=$solutionCount projects=$projectCount."
     if ($files.Count -eq 200) { Write-Status 'Discovery: enumeration capped at 200 candidate files.' }
 
+    Write-SolutionMembershipDiagnostics -SourceDirectory $sourceRoot
     $gls3Home = Write-StagingIncludeDiagnostics -SourceDirectory $sourceRoot
 
     $msbuild = Get-Command msbuild.exe -ErrorAction SilentlyContinue
