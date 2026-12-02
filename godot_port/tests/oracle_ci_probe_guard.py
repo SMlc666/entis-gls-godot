@@ -747,6 +747,25 @@ def synthetic_project_output_parser_regression(probe):
         require(project_output_violations(mutated),
                 f'output metadata structural mutation was not rejected: {original}')
 
+    # Explicit deletions prove each required global argument and the version
+    # comparison is enforced, rather than merely rejecting alternate values.
+    removal_mutations = (
+        ("'/p:Configuration=Release', ", ''),
+        ("'/p:Platform=Win32', ", ''),
+        ("('/p:GLS3_HOME=\"{0}\"' -f $Gls3Home), ", ''),
+        (" -or [version]$versionMatch.Groups[1].Value -lt [version]'17.8'", ''),
+    )
+    for original, replacement in removal_mutations:
+        current_body = re.search(r'function Write-EvaluatedProjectOutputDiagnostics\b(?P<body>.*?)(?=\nfunction )', probe, re.S)
+        require(current_body is not None and original in current_body.group('body'),
+                f'output metadata removal mutation fixture missing: {original}')
+        changed_body = current_body.group('body').replace(original, replacement, 1)
+        require(changed_body != current_body.group('body'),
+                f'output metadata removal mutation made no change: {original}')
+        mutated = probe[:current_body.start('body')] + changed_body + probe[current_body.end('body'):]
+        require(project_output_violations(mutated),
+                f'output metadata removal mutation was not rejected: {original}')
+
     approved_gls3 = ("        @{ Id = 'GLS3_VS2005'; RelativePath = "
                      "'EntisGLS4.07.03\\Makes\\GLS4_VS2022\\GLS3_VS2005\\GLS3_VS2005.vcxproj' },\n")
     fourth_candidate = ("        @{ Id = 'UNAPPROVED'; RelativePath = "
