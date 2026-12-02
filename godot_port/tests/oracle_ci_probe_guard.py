@@ -4,6 +4,9 @@ import ast
 import json
 from pathlib import Path
 import re
+import subprocess
+import sys
+import tempfile
 
 ROOT = Path(__file__).resolve().parents[2]
 WORKFLOW = ROOT / '.github/workflows/asset-free-runtime.yml'
@@ -652,43 +655,61 @@ def project_output_violations(probe):
 
 
 def synthetic_project_output_parser_regression(probe):
-    """Synthetic JSON fixtures exercise complete/incomplete and redacted classifications."""
+    """Extract and execute the exact embedded production parser with synthetic JSON."""
     body_match = re.search(r'function Write-EvaluatedProjectOutputDiagnostics\b(?P<body>.*?)(?=\nfunction )', probe, re.S)
     require(body_match is not None, 'bounded output metadata parser function missing')
     body = body_match.group('body')
     require('ConfigurationType,TargetName,OutDir' in body and 'TargetExt' not in body,
             'output query contract must request only the three confirmed evaluated properties')
-
-    def classify(status, payload):
-        if status != 'ok':
-            return ('unavailable', 'unavailable', 'unavailable', 'unavailable')
-        try:
-            props = json.loads(payload).get('Properties')
-            if not isinstance(props, dict) or any(not isinstance(props.get(key), str) or not props[key].strip()
-                                                  for key in ('ConfigurationType', 'TargetName', 'OutDir')):
-                raise ValueError('incomplete')
-            kinds = {'Application': 'application', 'DynamicLibrary': 'dynamic-library',
-                     'StaticLibrary': 'static-library', 'Utility': 'utility', 'Makefile': 'makefile'}
-            kind = kinds.get(props['ConfigurationType'].strip(), 'other')
-            target = 'valid' if re.fullmatch(r'[A-Za-z0-9_.-]{1,80}', props['TargetName'].strip()) else 'invalid'
-            outdir = props['OutDir'].strip().replace('\\\\', '/')
-            path = ('absolute' if re.match(r'^(?:[A-Za-z]:/|/)', outdir) else
-                    'relative' if outdir and not any(ord(char) < 32 or ord(char) == 127 for char in outdir) else 'other')
-            return kind, target, 'unavailable', path
-        except Exception:
-            return ('unavailable', 'unavailable', 'unavailable', 'unavailable')
-
-    complete = json.dumps({'Properties': {'ConfigurationType': 'Application', 'TargetName': 'private.exe', 'OutDir': 'C:/runner/_temp/private/'}})
-    require(classify('ok', complete) == ('application', 'valid', 'unavailable', 'absolute'),
-            'complete metadata must emit only fixed type/name/path classifications, not values')
-    require(classify('ok', '{"Properties":{"ConfigurationType":"StaticLibrary","TargetName":"x"}}') ==
-            ('unavailable', 'unavailable', 'unavailable', 'unavailable'),
-            'missing OutDir must produce a fixed unavailable result')
-    require(classify('query-unavailable', complete) == ('unavailable', 'unavailable', 'unavailable', 'unavailable'),
-            'failed query must not emit partial positive metadata')
-    require(classify('ok', '{') == ('unavailable', 'unavailable', 'unavailable', 'unavailable'),
-            'invalid JSON must produce a fixed unavailable result')
+    parser_match = re.search(r"(?ms)^\s*@'\n(?P<script>.*?)\n'@ \| Set-Content -LiteralPath \$parserPath -Encoding utf8", body)
+    require(parser_match is not None, 'embedded production Python parser here-doc missing')
     require(not project_output_violations(probe), '; '.join(project_output_violations(probe)))
+
+    with tempfile.TemporaryDirectory(prefix='oracle-project-parser-') as temp_dir:
+        root = Path(temp_dir)
+        parser_path = root / 'production-parser.py'
+        parser_path.write_text(parser_match.group('script') + '\n', encoding='utf-8')
+        fixtures = [
+            ('ESL_NEW', 'ok', {'Properties': {'ConfigurationType': 'Application', 'TargetName': 'app.exe',
+                                                'OutDir': r'C:\runner\_temp\secret-output'}}),
+            ('GLS3_VS2005', 'ok', {'Properties': {'ConfigurationType': 'MysteryType', 'TargetName': 'lib',
+                                                   'OutDir': r'out\release'}}),
+            ('GLS4_OpenGL', 'ok', {'Properties': {'ConfigurationType': 'StaticLibrary', 'TargetName': 'bad/name',
+                                                    'OutDir': r'D:\private\path'}}),
+            ('ESL_NEW', 'ok', {'Properties': {'ConfigurationType': 'StaticLibrary', 'TargetName': 'missing-outdir'}}),
+            ('GLS3_VS2005', 'query-unavailable', {'Properties': {'ConfigurationType': 'Application',
+                                                                   'TargetName': 'secret-target', 'OutDir': 'secret-path'}}),
+            ('GLS4_OpenGL', 'ok', '{ invalid json'),
+            ('ESL_NEW', 'ok', {'oversize': 'x' * 70000}),
+        ]
+        args = ['-B', str(parser_path)]
+        expected_parts = [
+            ('ESL_NEW', 'ok', 'application', 'valid', 'unavailable', 'absolute'),
+            ('GLS3_VS2005', 'ok', 'other', 'valid', 'unavailable', 'relative'),
+            ('GLS4_OpenGL', 'ok', 'static-library', 'invalid', 'unavailable', 'absolute'),
+            ('ESL_NEW', 'incomplete', 'unavailable', 'unavailable', 'unavailable', 'unavailable'),
+            ('GLS3_VS2005', 'query-unavailable', 'unavailable', 'unavailable', 'unavailable', 'unavailable'),
+            ('GLS4_OpenGL', 'incomplete', 'unavailable', 'unavailable', 'unavailable', 'unavailable'),
+            ('ESL_NEW', 'incomplete', 'unavailable', 'unavailable', 'unavailable', 'unavailable'),
+        ]
+        for index, (project_id, status, fixture) in enumerate(fixtures):
+            fixture_path = root / f'fixture-{index}.json'
+            if isinstance(fixture, dict):
+                fixture_path.write_text(json.dumps(fixture), encoding='utf-8')
+            else:
+                fixture_path.write_text(fixture, encoding='utf-8')
+            args.extend((project_id, status, str(fixture_path)))
+        completed = subprocess.run([sys.executable, *args], capture_output=True, text=True,
+                                   timeout=5, check=False)
+        require(completed.returncode == 0, f'extracted production parser failed: {completed.stderr[:1000]}')
+        lines = completed.stdout.splitlines()
+        require(len(lines) == len(expected_parts), 'production parser must emit one bounded row per fixture')
+        for line, expected in zip(lines, expected_parts):
+            require(line == ('Project output metadata: project=%s status=%s type=%s target-name=%s extension=%s outdir=%s' % expected),
+                    f'production parser classification mismatch: {line!r}')
+        for secret in ('secret-output', 'secret-target', 'secret-path', str(root), 'app.exe', 'bad/name'):
+            require(secret not in completed.stdout, f'raw property/path leaked to parser stdout: {secret!r}')
+
     mutations = (
         ("Id = 'ESL_NEW'; RelativePath = 'EntisGLS4.07.03\\Makes\\GLS4_VS2022\\ESL_NEW\\ESL_NEW.vcxproj'",
          "Id = 'ESL_NEW'; RelativePath = 'Elsewhere\\ESL_NEW.vcxproj'"),
