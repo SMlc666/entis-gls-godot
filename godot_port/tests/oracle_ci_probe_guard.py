@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Static guards for Oracle-only dispatch isolation and cleanup boundaries."""
 import ast
+import json
 from pathlib import Path
 import re
 
@@ -614,7 +615,96 @@ def include_diagnostic_violations(probe):
     return errors
 
 
+def project_output_violations(probe):
+    errors = []
+    function = re.search(r'function Write-EvaluatedProjectOutputDiagnostics\b(?P<body>.*?)(?=\nfunction )', probe, re.S)
+    body = function.group('body') if function else ''
+    if not function:
+        return ['bounded output metadata query must use a dedicated function']
+    expected = {
+        'ESL_NEW': 'EntisGLS4.07.03\\Makes\\GLS4_VS2022\\ESL_NEW\\ESL_NEW.vcxproj',
+        'GLS3_VS2005': 'EntisGLS4.07.03\\Makes\\GLS4_VS2022\\GLS3_VS2005\\GLS3_VS2005.vcxproj',
+        'GLS4_OpenGL': 'EntisGLS4.07.03\\Makes\\GLS4_VS2022\\GLS4_OpenGL\\GLS4_OpenGL.vcxproj',
+    }
+    for project_id, path in expected.items():
+        if f"Id = '{project_id}'; RelativePath = '{path}'" not in body:
+            errors.append(f'output query must use the exact approved {project_id} project path')
+    for token in ("'-nologo', '-version'", "'/p:Configuration=Release'", "'/p:Platform=Win32'",
+                  "'-getProperty:ConfigurationType,TargetName,OutDir'", '$Gls3Home',
+                  "[version]'17.8'", 'Stopwatch]::StartNew()', '65536 - $usedBytes',
+                  '-OutputLimit $remaining', '$deadline.Elapsed.TotalSeconds -ge 30',
+                  "'application'", "'dynamic-library'", "'static-library'", "'absolute'", "'relative'",
+                  "'unavailable'", 'json.loads(', 'stream.read(65537)', 'len(raw) <= 65536'):
+        if token not in body:
+            errors.append(f'output metadata query must retain {token!r}')
+    if re.search(r'(?i)(?:^|[\'\"])(?:/t:|-t:)|-getTargetResult|Start-Process', body):
+        errors.append('output metadata query must not execute or request a target')
+    if re.search(r'Write-Status[^\n]*(?:\$props\[|\$query\.StdoutText|\$raw\b)', body, re.I):
+        errors.append('raw output properties must not be emitted')
+    if 'Write-EvaluatedProjectOutputDiagnostics -MsBuildPath $msbuildPath -ExtractionRoot $extractionRoot -Gls3Home $gls3Home' not in probe:
+        errors.append('bounded output metadata query must run with the resolved extraction root and GLS3_HOME')
+    if "-getProperty:ConfigurationType,TargetName,OutDir" in body and 'TargetExt' in body:
+        errors.append('unconfirmed TargetExt query must not be added')
+    if (not re.search(r'if \(\$parsed\.Status -ne \'exit\'.*?foreach \(\$project in \$projects\).*?status=unavailable', body, re.S)
+            or "($projectIds -join ',') -ne 'ESL_NEW,GLS3_VS2005,GLS4_OpenGL'" not in body):
+        errors.append('parser/query failure must discard partial results and validate all three unique project identifiers')
+    return errors
+
+
+def synthetic_project_output_parser_regression(probe):
+    """Synthetic JSON fixtures exercise complete/incomplete and redacted classifications."""
+    body_match = re.search(r'function Write-EvaluatedProjectOutputDiagnostics\b(?P<body>.*?)(?=\nfunction )', probe, re.S)
+    require(body_match is not None, 'bounded output metadata parser function missing')
+    body = body_match.group('body')
+    require('ConfigurationType,TargetName,OutDir' in body and 'TargetExt' not in body,
+            'output query contract must request only the three confirmed evaluated properties')
+
+    def classify(status, payload):
+        if status != 'ok':
+            return ('unavailable', 'unavailable', 'unavailable', 'unavailable')
+        try:
+            props = json.loads(payload).get('Properties')
+            if not isinstance(props, dict) or any(not isinstance(props.get(key), str) or not props[key].strip()
+                                                  for key in ('ConfigurationType', 'TargetName', 'OutDir')):
+                raise ValueError('incomplete')
+            kinds = {'Application': 'application', 'DynamicLibrary': 'dynamic-library',
+                     'StaticLibrary': 'static-library', 'Utility': 'utility', 'Makefile': 'makefile'}
+            kind = kinds.get(props['ConfigurationType'].strip(), 'other')
+            target = 'valid' if re.fullmatch(r'[A-Za-z0-9_.-]{1,80}', props['TargetName'].strip()) else 'invalid'
+            outdir = props['OutDir'].strip().replace('\\\\', '/')
+            path = ('absolute' if re.match(r'^(?:[A-Za-z]:/|/)', outdir) else
+                    'relative' if outdir and not any(ord(char) < 32 or ord(char) == 127 for char in outdir) else 'other')
+            return kind, target, 'unavailable', path
+        except Exception:
+            return ('unavailable', 'unavailable', 'unavailable', 'unavailable')
+
+    complete = json.dumps({'Properties': {'ConfigurationType': 'Application', 'TargetName': 'private.exe', 'OutDir': 'C:/runner/_temp/private/'}})
+    require(classify('ok', complete) == ('application', 'valid', 'unavailable', 'absolute'),
+            'complete metadata must emit only fixed type/name/path classifications, not values')
+    require(classify('ok', '{"Properties":{"ConfigurationType":"StaticLibrary","TargetName":"x"}}') ==
+            ('unavailable', 'unavailable', 'unavailable', 'unavailable'),
+            'missing OutDir must produce a fixed unavailable result')
+    require(classify('query-unavailable', complete) == ('unavailable', 'unavailable', 'unavailable', 'unavailable'),
+            'failed query must not emit partial positive metadata')
+    require(classify('ok', '{') == ('unavailable', 'unavailable', 'unavailable', 'unavailable'),
+            'invalid JSON must produce a fixed unavailable result')
+    require(not project_output_violations(probe), '; '.join(project_output_violations(probe)))
+    mutations = (
+        ("Id = 'ESL_NEW'; RelativePath = 'EntisGLS4.07.03\\Makes\\GLS4_VS2022\\ESL_NEW\\ESL_NEW.vcxproj'",
+         "Id = 'ESL_NEW'; RelativePath = 'Elsewhere\\ESL_NEW.vcxproj'"),
+        ('-getProperty:ConfigurationType,TargetName,OutDir', '-getProperty:ConfigurationType,TargetName'),
+        ('65536 - $usedBytes', '999999999 - $usedBytes'),
+        ("'-getProperty:ConfigurationType,TargetName,OutDir')", "'-getProperty:ConfigurationType,TargetName,OutDir', '/t:Build')"),
+    )
+    for original, replacement in mutations:
+        require(original in probe, f'output metadata mutation fixture missing: {original}')
+        mutated = probe.replace(original, replacement) if original == '65536 - $usedBytes' else probe.replace(original, replacement, 1)
+        require(project_output_violations(mutated),
+                f'output metadata structural mutation was not rejected: {original}')
+
+
 def synthetic_adjacent_xml_regression():
+
     # Synthetic-only fixture: namespaced adjacent elements exercise the same
     # local-name allowlist contract as the PowerShell XPath.
     import xml.etree.ElementTree as ET
@@ -729,7 +819,8 @@ def main():
             'loopback suite must verify bounded case-insensitive esl_object.h path discovery and counts')
     synthetic_capture_initialization_failure_regression(probe)
     synthetic_capture_finalization_regression(probe)
-    violations = (probe_violations(probe) + diagnostic_violations(probe)
+    synthetic_project_output_parser_regression(probe)
+    violations = (project_output_violations(probe) + probe_violations(probe) + diagnostic_violations(probe)
                   + capture_startup_violations(probe) + capture_finalization_violations(probe)
                   + include_diagnostic_violations(probe) + gls3_build_violations(probe))
     require(not violations, '; '.join(violations))

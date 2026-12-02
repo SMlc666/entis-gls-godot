@@ -517,6 +517,109 @@ print("OK|%d|%d|%d|%d" % (len(items), sum(v is not None for v in metadata), hit(
     } finally { $deadline.Stop() }
 }
 
+function Write-EvaluatedProjectOutputDiagnostics([string]$MsBuildPath, [string]$ExtractionRoot, [string]$Gls3Home) {
+    # Metadata-only evaluation: one version check, one shared deadline/output budget,
+    # and no requested target. Raw MSBuild JSON stays in the private temporary root.
+    $deadline = [System.Diagnostics.Stopwatch]::StartNew()
+    $projects = @(
+        @{ Id = 'ESL_NEW'; RelativePath = 'EntisGLS4.07.03\Makes\GLS4_VS2022\ESL_NEW\ESL_NEW.vcxproj' },
+        @{ Id = 'GLS3_VS2005'; RelativePath = 'EntisGLS4.07.03\Makes\GLS4_VS2022\GLS3_VS2005\GLS3_VS2005.vcxproj' },
+        @{ Id = 'GLS4_OpenGL'; RelativePath = 'EntisGLS4.07.03\Makes\GLS4_VS2022\GLS4_OpenGL\GLS4_OpenGL.vcxproj' }
+    )
+    $results = [System.Collections.Generic.List[object]]::new()
+    $usedBytes = 0
+    try {
+        $version = Invoke-BoundedMsBuildDiagnostic -FilePath $MsBuildPath -Arguments @('-nologo', '-version') -OutputPrefix 'output-msbuild-version' -Deadline $deadline -OutputLimit 65536
+        $usedBytes += $version.Bytes
+        $versionMatch = if ($version.Status -eq 'exit' -and $version.ExitCode -eq 0) {
+            [regex]::Match($version.StdoutText, '(?m)^\s*(\d+\.\d+(?:\.\d+){0,2})(?:\+[^\r\n]*)?\s*$')
+        } else { [regex]::Match('', 'x') }
+        if ($deadline.Elapsed.TotalSeconds -ge 30 -or -not $versionMatch.Success -or [version]$versionMatch.Groups[1].Value -lt [version]'17.8') {
+            $reason = if ($deadline.Elapsed.TotalSeconds -ge 30) { 'deadline' } elseif (-not $versionMatch.Success) { 'version-unavailable' } else { 'unsupported-version' }
+            foreach ($project in $projects) { $results.Add([pscustomobject]@{ Id = $project.Id; Status = $reason; Path = '' }) }
+        } else {
+            foreach ($project in $projects) {
+                if ($deadline.Elapsed.TotalSeconds -ge 30 -or $usedBytes -ge 65536) {
+                    $results.Add([pscustomobject]@{ Id = $project.Id; Status = 'budget-unavailable'; Path = '' })
+                    continue
+                }
+                $path = Join-Path $ExtractionRoot $project.RelativePath
+                if (-not (Test-Path -LiteralPath $path -PathType Leaf)) {
+                    $results.Add([pscustomobject]@{ Id = $project.Id; Status = 'project-unavailable'; Path = '' })
+                    continue
+                }
+                $remaining = 65536 - $usedBytes
+                $queryArgs = @(('"{0}"' -f $path), '-nologo', '/p:Configuration=Release', '/p:Platform=Win32', ('/p:GLS3_HOME="{0}"' -f $Gls3Home), '-getProperty:ConfigurationType,TargetName,OutDir')
+                $query = Invoke-BoundedMsBuildDiagnostic -FilePath $MsBuildPath -Arguments $queryArgs -OutputPrefix ("output-{0}" -f $project.Id) -Deadline $deadline -OutputLimit $remaining
+                $usedBytes += $query.Bytes
+                $status = if ($query.Status -ne 'exit') { 'query-unavailable' } elseif ($query.ExitCode -ne 0) { 'query-unavailable' } elseif ($deadline.Elapsed.TotalSeconds -ge 30) { 'deadline' } else { 'ok' }
+                $results.Add([pscustomobject]@{ Id = $project.Id; Status = $status; Path = $query.Stdout })
+            }
+        }
+        if ($deadline.Elapsed.TotalSeconds -ge 30) {
+            foreach ($project in $projects) { Write-Status "Project output metadata: project=$($project.Id) status=unavailable type=unavailable target-name=unavailable extension=unavailable outdir=unavailable" }
+            return
+        }
+        $python = Get-Command python -ErrorAction SilentlyContinue
+        if (-not $python) { $python = Get-Command python3 -ErrorAction SilentlyContinue }
+        $remaining = 65536 - $usedBytes
+        if (-not $python -or $remaining -le 0) {
+            foreach ($project in $projects) { Write-Status "Project output metadata: project=$($project.Id) status=unavailable type=unavailable target-name=unavailable extension=unavailable outdir=unavailable" }
+            return
+        }
+        $parserPath = Join-Path $buildRoot 'parse-project-output.py'
+        @'
+import json, re, sys
+rows = []
+for project_id, status, path in zip(sys.argv[1::3], sys.argv[2::3], sys.argv[3::3]):
+    values = ('unavailable', 'unavailable', 'unavailable', 'unavailable')
+    if status == 'ok':
+        try:
+            with open(path, 'rb') as stream: raw = stream.read(65537)
+            if len(raw) <= 65536:
+                obj = json.loads(raw.decode('utf-8-sig'))
+                props = obj.get('Properties')
+                if isinstance(props, dict) and all(isinstance(props.get(k), str) and props[k].strip() for k in ('ConfigurationType','TargetName','OutDir')):
+                    config, target, outdir = (props[k].strip() for k in ('ConfigurationType','TargetName','OutDir'))
+                    kinds = {'Application':'application','DynamicLibrary':'dynamic-library','StaticLibrary':'static-library','Utility':'utility','Makefile':'makefile'}
+                    kind = kinds.get(config, 'other')
+                    name = 'valid' if re.fullmatch(r'[A-Za-z0-9_.-]{1,80}', target) else 'invalid'
+                    normalized = outdir.replace('\\','/')
+                    path_class = 'absolute' if re.match(r'^(?:[A-Za-z]:/|/)', normalized) else 'relative' if normalized and not any(ord(c)<32 or ord(c)==127 for c in normalized) else 'other'
+                    values = (kind, name, 'unavailable', path_class)
+                else: raise ValueError('incomplete')
+            else: raise ValueError('oversize')
+        except Exception: status = 'incomplete'
+    if status != 'ok': values = ('unavailable','unavailable','unavailable','unavailable')
+    rows.append('Project output metadata: project=%s status=%s type=%s target-name=%s extension=%s outdir=%s' % (project_id,status,*values))
+for row in rows: print(row)
+'@ | Set-Content -LiteralPath $parserPath -Encoding utf8
+        $parserArgs = @('-B', ('"{0}"' -f $parserPath))
+        foreach ($result in $results) { $parserArgs += @($result.Id, $result.Status, ('"{0}"' -f $result.Path)) }
+        if ($deadline.Elapsed.TotalSeconds -ge 30) {
+            foreach ($project in $projects) { Write-Status "Project output metadata: project=$($project.Id) status=unavailable type=unavailable target-name=unavailable extension=unavailable outdir=unavailable" }
+            return
+        }
+        $parsed = Invoke-BoundedMsBuildDiagnostic -FilePath $python.Source -Arguments $parserArgs -OutputPrefix 'project-output-parser' -Deadline $deadline -OutputLimit ([Math]::Min(4096, $remaining))
+        if ($parsed.Status -ne 'exit' -or $parsed.ExitCode -ne 0 -or $deadline.Elapsed.TotalSeconds -ge 30 -or $parsed.Bytes -gt 4096) {
+            foreach ($project in $projects) { Write-Status "Project output metadata: project=$($project.Id) status=unavailable type=unavailable target-name=unavailable extension=unavailable outdir=unavailable" }
+            return
+        }
+        $lines = @($parsed.StdoutText -split "`r?`n" | Where-Object { $_ })
+        $validLines = @($lines | Where-Object { $_ -match '^Project output metadata: project=(ESL_NEW|GLS3_VS2005|GLS4_OpenGL) status=(ok|[a-z-]+) type=(application|dynamic-library|static-library|utility|makefile|other|unavailable) target-name=(valid|invalid|unavailable) extension=unavailable outdir=(absolute|relative|other|unavailable)$' })
+        $projectIds = @($validLines | ForEach-Object { [regex]::Match($_, 'project=(ESL_NEW|GLS3_VS2005|GLS4_OpenGL)').Groups[1].Value })
+        if ($lines.Count -ne 3 -or $validLines.Count -ne 3 -or ($projectIds -join ',') -ne 'ESL_NEW,GLS3_VS2005,GLS4_OpenGL') {
+            foreach ($project in $projects) { Write-Status "Project output metadata: project=$($project.Id) status=unavailable type=unavailable target-name=unavailable extension=unavailable outdir=unavailable" }
+            return
+        }
+        foreach ($line in $lines) { Write-Status $line }
+        Write-Status 'Project output metadata is evaluated project state only; it does not establish produced files, linkage, runnable entrypoints, invocation, or runtime behavior.'
+    } catch {
+        if ($script:diagnosticStartupFailed -or -not $script:processSafeToCleanup) { throw }
+        foreach ($project in $projects) { Write-Status "Project output metadata: project=$($project.Id) status=unavailable type=unavailable target-name=unavailable extension=unavailable outdir=unavailable" }
+    } finally { $deadline.Stop() }
+}
+
 function Write-StagingIncludeDiagnostics([string]$SourceDirectory) {
     $children = @(Get-ChildItem -LiteralPath $SourceDirectory -Directory -Filter 'oracle-probe-*' -ErrorAction Stop)
     if ($children.Count -ne 1) { throw 'Staging diagnostics require exactly one oracle-probe-* extraction child.' }
@@ -651,6 +754,7 @@ try {
         $targets = @($projects | Where-Object { $_.FullName -eq $eslNewProjectPath })
         if ($targets.Count -ne 1) { throw 'Build target resolution requires exactly one exact ESL_NEW.vcxproj match.' }
         Write-EvaluatedMsBuildDiagnostics -MsBuildPath $msbuildPath -ProjectPath $targets[0].FullName -Gls3Home $gls3Home
+        Write-EvaluatedProjectOutputDiagnostics -MsBuildPath $msbuildPath -ExtractionRoot $extractionRoot -Gls3Home $gls3Home
         foreach ($target in $targets) {
             $buildAttempts++
             $outDir = Join-Path $buildRoot ("out-{0}" -f $buildAttempts)
