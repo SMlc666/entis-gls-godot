@@ -12,6 +12,7 @@ ROOT = Path(__file__).resolve().parents[2]
 WORKFLOW = ROOT / '.github/workflows/asset-free-runtime.yml'
 SCOPE = ROOT / 'godot_port/tools/runtime_ci_scope.sh'
 PROBE = ROOT / 'godot_port/tools/oracle_sdk_source_build_probe.ps1'
+PRIMROSE = ROOT / 'godot_port/tools/oracle_primrose_inspect.py'
 EXPECTED_INCLUDE_XPATH = "//*[local-name()='IncludePath' or local-name()='AdditionalIncludeDirectories' or local-name()='IncludePaths']"
 EXPECTED_GLS3_PROJECT = 'EntisGLS4.07.03/Makes/GLS4_VS2022/GLS3_VS2005/GLS3_VS2005.vcxproj'
 
@@ -1108,17 +1109,19 @@ def main():
     scope = SCOPE.read_text(encoding='utf-8')
     probe = PROBE.read_text(encoding='utf-8')
     source_probe = (ROOT / 'godot_port/tools/oracle_remote_zip_probe.py').read_text(encoding='utf-8')
+    primrose = PRIMROSE.read_text(encoding='utf-8')
 
     require('("/p:OutDir=`"{0}`"" -f $outDir)' in probe,
             'MSBuild OutDir must be quoted without a trailing backslash so paths with spaces remain supported')
     require(not re.search(r'/p:OutDir=`"\{0\}\\`"', probe),
             'MSBuild OutDir must not end in a backslash immediately before its closing quote')
-    require('options: [quick-guards, full-regression, oracle-probe, oracle-runtime-inventory]' in workflow,
-            'manual choice must expose the separate Oracle runtime inventory mode')
+    require('options: [quick-guards, full-regression, oracle-probe, oracle-runtime-inventory, oracle-primrose-inspect]' in workflow,
+            'manual choice must expose distinct Oracle inventory and Primrose inspection modes')
     require("run_oracle_probe: ${{ steps.select.outputs.run_oracle_probe }}" in workflow
-            and "run_oracle_inventory: ${{ steps.select.outputs.run_oracle_inventory }}" in workflow,
-            'scope job must export both explicitly selected Oracle modes')
-    require("if: needs.scope.outputs.run_oracle_probe == 'true' || needs.scope.outputs.run_oracle_inventory == 'true'" in workflow,
+            and "run_oracle_inventory: ${{ steps.select.outputs.run_oracle_inventory }}" in workflow
+            and "run_primrose_inspect: ${{ steps.select.outputs.run_primrose_inspect }}" in workflow,
+            'scope job must export each explicitly selected Oracle mode')
+    require("if: needs.scope.outputs.run_oracle_probe == 'true' || needs.scope.outputs.run_oracle_inventory == 'true' || needs.scope.outputs.run_primrose_inspect == 'true'" in workflow,
             'shared Windows Oracle job must require one explicitly selected mode')
     oracle = re.search(r'^  oracle-probe:\n(?P<body>.*?)(?=^  result:)', workflow, re.M | re.S)
     require(oracle is not None, 'Oracle job missing')
@@ -1130,26 +1133,53 @@ def main():
     require('secrets.' not in body and 'vars.' not in body and 'actions/cache' not in body
             and 'upload-artifact' not in body and 'environment:' not in body,
             'Oracle job must not use secrets, vars, caches, artifact upload, or environment gates')
-    require('oracle-probe)' in scope and 'oracle-runtime-inventory)' in scope,
-            'both Oracle modes must be explicit and cannot be hardcoded by event path')
+    require('oracle-probe)' in scope and 'oracle-runtime-inventory)' in scope and 'oracle-primrose-inspect)' in scope,
+            'Oracle modes must be explicit and cannot be hardcoded by event path')
     dispatch = scope.split('workflow_dispatch)', 1)[1].split('pull_request)', 1)[0]
     require('oracle-probe)' in dispatch and 'run_oracle_probe=true' in dispatch
-            and 'oracle-runtime-inventory)' in dispatch and 'run_oracle_inventory=true' in dispatch,
-            'only workflow_dispatch may select either Oracle mode')
+            and 'oracle-runtime-inventory)' in dispatch and 'run_oracle_inventory=true' in dispatch
+            and 'oracle-primrose-inspect)' in dispatch and 'run_primrose_inspect=true' in dispatch,
+            'only workflow_dispatch may select Oracle modes')
     ordinary = scope.split('if [[ "$event_name" != workflow_dispatch ]]', 1)[1]
-    require(not re.search(r'^\s*run_oracle_(?:probe|inventory)=true\s*$', ordinary, re.M),
-            'push/PR changed-file logic must not select either Oracle mode')
+    require(not re.search(r'^\s*run_oracle_(?:probe|inventory)=true\s*$', ordinary, re.M)
+            and not re.search(r'^\s*run_primrose_inspect=true\s*$', ordinary, re.M),
+            'push/PR changed-file logic must not select Oracle modes')
     require('RUN_ORACLE_PROBE' in workflow and 'RUN_ORACLE_INVENTORY' in workflow
-            and 'ORACLE_PROBE_RESULT' in workflow,
-            'aggregate result must validate either selected Oracle mode')
-    require('RUN_ORACLE_INVENTORY" == true' in workflow and 'RUN_ORACLE_PROBE" == true' in workflow,
-            'aggregate result must fail the shared job when either Oracle mode is selected')
+            and 'RUN_PRIMROSE_INSPECT' in workflow and 'ORACLE_PROBE_RESULT' in workflow,
+            'aggregate result must validate selected Oracle modes')
+    require('RUN_ORACLE_INVENTORY" == true' in workflow and 'RUN_ORACLE_PROBE" == true' in workflow
+            and 'RUN_PRIMROSE_INSPECT" == true' in workflow,
+            'aggregate result must fail the shared job when any Oracle mode is selected')
     require('finally {' in probe and 'Remove-Item -LiteralPath $root -Recurse -Force' in probe,
             'extraction/build cleanup must run in finally')
     require('Never' not in probe and 'Start-Process' in probe and 'WaitForExit(480000)' in probe,
             'build must be bounded and source probe must not launch SDK executables')
     require('oracle_remote_zip_probe.py' in probe and '--destination $sourceRoot' in probe,
             'probe must use the reviewed fixed-URL range reader')
+    require('oracle_primrose_inspect_smoke.py' in workflow and 'oracle_primrose_inspect.py' in workflow,
+            'Primrose mode must run loopback tests and the inspector')
+    require('URL = "https://www.entis.jp/gls/bin/Primrose2.07.02.zip"' in primrose
+            and 'MAX_DOWNLOAD = 20 * 1024 * 1024' in primrose and 'MAX_SECONDS = 120' in primrose,
+            'Primrose downloader must use fixed URL and hard byte/time bounds')
+    require('redirect rejected' in primrose and 'truncated download' in primrose
+            and 'finally:' in primrose and 'shutil.rmtree(root' in primrose,
+            'Primrose inspection must reject redirect/truncation and clean temporary files')
+    require('safe_member(name)' in primrose and 'ambiguous Primrose2.exe candidates' in primrose
+            and 'MAX_MEMBER_UNCOMPRESSED' in primrose and 'MAX_PE_READ' in primrose,
+            'Primrose ZIP paths/candidates/extraction/PE reads must be bounded')
+    require(primrose.index('_zip_directory_bounds(archive_path)') < primrose.index('archive.infolist()')
+            and 'cdir_size > MAX_CDIR' in primrose and 'count > MAX_ENTRIES' in primrose
+            and 'len(infos) != declared_count' in primrose,
+            'Primrose ZIP count and central-directory size must be checked before infolist materialization')
+    require('unicodedata.category(ch)' in primrose and 'name.endswith("/")' in primrose
+            and 'PE_VERSIONINFO_VS_FIXEDFILEINFO' in primrose
+            and 'VS_VERSION_INFO' in primrose and 'rva_offset(data_rva, data_size)' in primrose
+            and 'stream.read(size)' in primrose,
+            'Primrose paths must reject terminal controls while PE versions must come from bounded VERSIONINFO resources')
+    primrose_tests = (ROOT / 'godot_port/tests/oracle_primrose_inspect_smoke.py').read_text(encoding='utf-8')
+    for token in ('MAX_ENTRIES + 1', 'MAX_CDIR + 1', 'fake_signature=True', '"docs/"',
+                  'bad\\\\nname.txt', 'exact extraction cap must be accepted'):
+        require(token in primrose_tests, f'Primrose synthetic regression missing {token!r}')
     require('if: needs.scope.outputs.run_oracle_inventory == \'true\'' in workflow
             and 'python -B godot_port/tools/oracle_remote_zip_probe.py --runtime-inventory' in workflow
             and 'if: needs.scope.outputs.run_oracle_probe == \'true\'' in workflow,

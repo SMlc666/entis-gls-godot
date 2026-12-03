@@ -8,9 +8,9 @@ on:
   workflow_dispatch:
     inputs:
       regression_mode:
-        description: "Run quick guards, full regression, Oracle feasibility probe, or metadata-only runtime inventory"
+        description: "Run quick guards, full regression, Oracle feasibility probe, metadata-only inventory, or bounded Primrose inspection"
         type: choice
-        options: [quick-guards, full-regression, oracle-probe, oracle-runtime-inventory]
+        options: [quick-guards, full-regression, oracle-probe, oracle-runtime-inventory, oracle-primrose-inspect]
         required: true
         default: full-regression
 
@@ -31,6 +31,7 @@ jobs:
       run_full_regression: ${{ steps.select.outputs.run_full_regression }}
       run_oracle_probe: ${{ steps.select.outputs.run_oracle_probe }}
       run_oracle_inventory: ${{ steps.select.outputs.run_oracle_inventory }}
+      run_primrose_inspect: ${{ steps.select.outputs.run_primrose_inspect }}
     steps:
       - name: Check out history for changed-file classification
         uses: actions/checkout@v4
@@ -81,6 +82,9 @@ jobs:
 
       - name: Test bounded Oracle ZIP reader with synthetic loopback fixtures
         run: python3 -B godot_port/tests/oracle_remote_zip_probe_smoke.py
+
+      - name: Test bounded Primrose inspector with synthetic loopback fixtures
+        run: python3 -B godot_port/tests/oracle_primrose_inspect_smoke.py
 
       - name: Guard Oracle CI dispatch isolation and cleanup structure
         run: python3 -B godot_port/tests/oracle_ci_probe_guard.py
@@ -168,7 +172,7 @@ jobs:
   oracle-probe:
     name: Oracle probe or metadata-only inventory (Windows; no execution)
     needs: scope
-    if: needs.scope.outputs.run_oracle_probe == 'true' || needs.scope.outputs.run_oracle_inventory == 'true'
+    if: needs.scope.outputs.run_oracle_probe == 'true' || needs.scope.outputs.run_oracle_inventory == 'true' || needs.scope.outputs.run_primrose_inspect == 'true'
     runs-on: windows-2025
     timeout-minutes: 60
     permissions:
@@ -197,6 +201,16 @@ jobs:
         shell: pwsh
         run: python -B godot_port/tools/oracle_remote_zip_probe.py --runtime-inventory
 
+      - name: Test bounded Primrose inspector with synthetic loopback fixtures
+        if: needs.scope.outputs.run_primrose_inspect == 'true'
+        shell: pwsh
+        run: python -B godot_port/tests/oracle_primrose_inspect_smoke.py
+
+      - name: Inspect fixed standalone Primrose package (never execute candidate)
+        if: needs.scope.outputs.run_primrose_inspect == 'true'
+        shell: pwsh
+        run: python -B godot_port/tools/oracle_primrose_inspect.py
+
       - name: Probe source acquisition and bounded MSBuild feasibility
         if: needs.scope.outputs.run_oracle_probe == 'true'
         shell: pwsh
@@ -215,6 +229,7 @@ jobs:
           RUN_FULL_REGRESSION: ${{ needs.scope.outputs.run_full_regression }}
           RUN_ORACLE_PROBE: ${{ needs.scope.outputs.run_oracle_probe }}
           RUN_ORACLE_INVENTORY: ${{ needs.scope.outputs.run_oracle_inventory }}
+          RUN_PRIMROSE_INSPECT: ${{ needs.scope.outputs.run_primrose_inspect }}
           QUICK_GUARDS_RESULT: ${{ needs.quick-guards.result }}
           FULL_REGRESSION_RESULT: ${{ needs.full-regression.result }}
           ORACLE_PROBE_RESULT: ${{ needs.oracle-probe.result }}
@@ -232,16 +247,18 @@ jobs:
             echo "Full runtime regression did not pass: $FULL_REGRESSION_RESULT" >&2
             exit 1
           fi
-          if [[ ( "$RUN_ORACLE_PROBE" == true || "$RUN_ORACLE_INVENTORY" == true ) && "$ORACLE_PROBE_RESULT" != success ]]; then
+          if [[ ( "$RUN_ORACLE_PROBE" == true || "$RUN_ORACLE_INVENTORY" == true || "$RUN_PRIMROSE_INSPECT" == true ) && "$ORACLE_PROBE_RESULT" != success ]]; then
             echo "Oracle probe/inventory did not pass: $ORACLE_PROBE_RESULT" >&2
             exit 1
           fi
-          if [[ "$RUN_QUICK_GUARDS" != true && "$RUN_FULL_REGRESSION" != true && "$RUN_ORACLE_PROBE" != true && "$RUN_ORACLE_INVENTORY" != true ]]; then
+          if [[ "$RUN_QUICK_GUARDS" != true && "$RUN_FULL_REGRESSION" != true && "$RUN_ORACLE_PROBE" != true && "$RUN_ORACLE_INVENTORY" != true && "$RUN_PRIMROSE_INSPECT" != true ]]; then
             echo 'Markdown-only change: heavy Runtime CI phases were intentionally skipped.'
           elif [[ "$RUN_ORACLE_PROBE" == true ]]; then
             echo 'Oracle source/build feasibility probe passed; no SDK binaries were executed and no parity is established.'
           elif [[ "$RUN_ORACLE_INVENTORY" == true ]]; then
             echo 'Oracle metadata-only inventory completed; no member payload was extracted or decompressed, and no runtime/parity is established.'
+          elif [[ "$RUN_PRIMROSE_INSPECT" == true ]]; then
+            echo 'Bounded Primrose package inspection completed; the candidate was not executed and no invocation contract or parity is established.'
           elif [[ "$RUN_FULL_REGRESSION" != true ]]; then
             echo 'Quick safety guards passed; full Runtime CI was not selected.'
           else
