@@ -22,8 +22,10 @@ MAX_DOWNLOAD = 20 * 1024 * 1024
 MAX_SECONDS = 120
 MAX_CDIR = 4 * 1024 * 1024
 MAX_ENTRIES = 2048
+MAX_CANDIDATES = 4
 MAX_MEMBER_UNCOMPRESSED = 24 * 1024 * 1024
-MAX_EXTRACTED_TOTAL = 32 * 1024 * 1024
+MAX_CANDIDATE_TOTAL = 48 * 1024 * 1024
+MAX_EXTRACTED_TOTAL = 64 * 1024 * 1024
 MAX_PE_READ = 2 * 1024 * 1024
 MAX_VERSION_RESOURCE = 1024 * 1024
 MAX_SUMMARY = 8 * 1024
@@ -225,46 +227,67 @@ def inspect_archive(payload: bytes, *, temp_root: str | None = None) -> str:
             folded = [n.casefold() for n in names]
             if len(set(folded)) != len(folded):
                 raise InspectError("duplicate ZIP member path")
-            candidates = [i for i in infos if not i.is_dir() and PurePosixPath(i.filename).name.casefold() == "primrose2.exe"]
+            candidates = sorted(
+                (i for i in infos if not i.is_dir() and PurePosixPath(i.filename).name.casefold() == "primrose2.exe"),
+                key=lambda item: (item.filename.casefold(), item.filename),
+            )
             if not candidates:
                 raise InspectError("no Primrose2.exe candidate found")
-            if len(candidates) != 1:
-                raise InspectError("ambiguous Primrose2.exe candidates")
-            candidate = candidates[0]
-            if candidate.file_size > MAX_MEMBER_UNCOMPRESSED:
+            if len(candidates) > MAX_CANDIDATES:
+                raise InspectError("candidate count limit exceeded")
+            if any(candidate.file_size > MAX_MEMBER_UNCOMPRESSED for candidate in candidates):
                 raise InspectError("candidate exceeds extraction cap")
-            if sum(i.file_size for i in infos) > MAX_EXTRACTED_TOTAL:
+            candidate_expansion = sum(candidate.file_size for candidate in candidates)
+            if candidate_expansion > MAX_CANDIDATE_TOTAL:
+                raise InspectError("candidate aggregate exceeds extraction cap")
+            if sum(item.file_size for item in infos) > MAX_EXTRACTED_TOTAL:
                 raise InspectError("archive declared expansion exceeds cap")
-            # Only this exact candidate is written, to a unique path unrelated to
-            # the archive member name. ZIP paths are never extraction targets.
+            # Inspect every basename match, one at a time, through a fixed
+            # temporary filename unrelated to the archive member paths.
             candidate_path = os.path.join(root, "candidate.exe")
-            total = 0
-            with archive.open(candidate) as source, open(candidate_path, "xb") as output:
-                while True:
-                    block = source.read(min(65536, MAX_MEMBER_UNCOMPRESSED + 1 - total))
-                    if not block:
-                        break
-                    total += len(block)
-                    if total > MAX_MEMBER_UNCOMPRESSED:
-                        raise InspectError("candidate extraction cap exceeded")
-                    output.write(block)
-            if total != candidate.file_size:
-                raise InspectError("candidate payload size mismatch")
-            if os.path.getsize(candidate_path) != total:
-                raise InspectError("candidate extraction mismatch")
-            with open(candidate_path, "rb") as stream:
-                metadata = _version_info(stream)
+            candidate_records = []
+            candidate_total = 0
+            for candidate_index, candidate in enumerate(candidates, 1):
+                total = 0
+                with archive.open(candidate) as source, open(candidate_path, "xb") as output:
+                    while True:
+                        block = source.read(min(65536, MAX_MEMBER_UNCOMPRESSED + 1 - total))
+                        if not block:
+                            break
+                        total += len(block)
+                        candidate_total += len(block)
+                        if total > MAX_MEMBER_UNCOMPRESSED:
+                            raise InspectError("candidate extraction cap exceeded")
+                        if candidate_total > MAX_CANDIDATE_TOTAL:
+                            raise InspectError(f"candidate aggregate extraction cap exceeded at candidate[{candidate_index}]")
+                        output.write(block)
+                if total != candidate.file_size:
+                    raise InspectError("candidate payload size mismatch")
+                if os.path.getsize(candidate_path) != total:
+                    raise InspectError("candidate extraction mismatch")
+                with open(candidate_path, "rb") as stream:
+                    metadata = _version_info(stream)
+                candidate_records.append((candidate.filename, candidate.file_size, metadata))
+                os.remove(candidate_path)
+            candidate_names = {name for name, _, _ in candidate_records}
             paths = []
             for item in infos:
                 low = item.filename.casefold()
-                if item is candidate or low.endswith((".txt", ".md", ".html", ".htm", ".ini", ".dll", ".manifest")):
+                if item.filename in candidate_names or low.endswith((".txt", ".md", ".html", ".htm", ".ini", ".dll", ".manifest")):
                     paths.append(item.filename)
             paths = sorted(paths, key=lambda x: (x.casefold(), x))
             selected_count = len(paths)
-            lines = ["Primrose standalone inspection (candidate not executed)",
+            candidate_lines = []
+            for index, (name, size, metadata) in enumerate(candidate_records, 1):
+                candidate_lines.append(
+                    f"candidate[{index}]={bounded_path(name)} size={size} "
+                    f"pe-machine={metadata['machine']} architecture={metadata['architecture']} "
+                    f"file-version={metadata['file_version']} version-evidence={metadata['version_evidence']}"
+                )
+            lines = ["Primrose standalone inspection (candidates not executed)",
                      "page-label=Primrose 2.07.03; linked-archive=Primrose2.07.02.zip; mismatch=version-label/link-filename",
-                     f"candidate={bounded_path(candidate.filename)}",
-                     f"pe-machine={metadata['machine']} architecture={metadata['architecture']} file-version={metadata['file_version']} version-evidence={metadata['version_evidence']}",
+                     f"candidate-count={len(candidate_records)}",
+                     *candidate_lines,
                      "selected-paths:"]
             shown_paths = []
             for path in paths[:MAX_PATHS]:

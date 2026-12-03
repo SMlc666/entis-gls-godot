@@ -102,7 +102,7 @@ def main():
         with tempfile.TemporaryDirectory() as tmp:
             summary = probe.inspect_archive(fixture, temp_root=tmp)
             check("architecture=x86" in summary and "file-version=2.7.2.0" in summary, "PE/version evidence")
-            check("mismatch=version-label/link-filename" in summary and "candidate not executed" in summary, "version mismatch disclosure")
+            check("mismatch=version-label/link-filename" in summary and "candidates not executed" in summary, "version mismatch disclosure")
             check(summary == probe.inspect_archive(fixture, temp_root=tmp), "deterministic summary")
             check(not list(Path(tmp).iterdir()), "successful cleanup")
             try: probe.inspect_archive(fixture[:-7], temp_root=tmp)
@@ -137,7 +137,6 @@ def main():
             for entries, expected in [
                 ([ ("../Primrose2.exe", pe()) ], "unsafe"),
                 ([ ("a/Primrose2.exe", pe()), ("a/primrose2.exe", pe()) ], "duplicate"),
-                ([ ("a/Primrose2.exe", pe()), ("b/Primrose2.exe", pe()) ], "ambiguous"),
                 ([ ("Primrose2.exe", b"x" * (probe.MAX_MEMBER_UNCOMPRESSED + 1)) ], "cap"),
                 ([ ("Primrose2.exe", b"MZ" + b"x" * 90) ], "pe"),
             ]:
@@ -155,7 +154,46 @@ def main():
             check(len(long_summary.encode("utf-8")) <= probe.MAX_SUMMARY and "...[path-truncated]" in long_summary, "oversized safe path is rendered within byte cap")
             long_candidate = "candidate/" + "c" * (probe.MAX_SUMMARY + 200) + "/Primrose2.exe"
             candidate_summary = probe.inspect_archive(zipped([(long_candidate, pe())]), temp_root=tmp)
-            check(len(candidate_summary.encode("utf-8")) <= probe.MAX_SUMMARY and "candidate=candidate/" in candidate_summary and "...[path-truncated]" in candidate_summary, "candidate metadata path is deterministically byte-bounded")
+            check(len(candidate_summary.encode("utf-8")) <= probe.MAX_SUMMARY and "candidate[1]=candidate/" in candidate_summary and "...[path-truncated]" in candidate_summary, "candidate metadata path is deterministically byte-bounded")
+            architecture_candidates = [
+                ("Cotopha/bin/Primrose2/x86/Primrose2.exe", pe(machine=0x14c)),
+                ("Cotopha/bin/Primrose2/x86_64/Primrose2.exe", pe(machine=0x8664)),
+            ]
+            candidate_fixture = zipped(architecture_candidates)
+            multiple_summary = probe.inspect_archive(candidate_fixture, temp_root=tmp)
+            check("candidate-count=2" in multiple_summary and "candidate[1]=Cotopha/bin/Primrose2/x86/Primrose2.exe" in multiple_summary and "candidate[2]=Cotopha/bin/Primrose2/x86_64/Primrose2.exe" in multiple_summary, "all architecture candidates are inspected in deterministic path order")
+            check("architecture=x86 " in multiple_summary and "architecture=x64 " in multiple_summary and "candidates not executed" in multiple_summary, "per-candidate PE metadata is reported without execution")
+            check(not list(Path(tmp).iterdir()), "multi-candidate cleanup")
+            saved_candidate_count = probe.MAX_CANDIDATES
+            try:
+                probe.MAX_CANDIDATES = 1
+                try: probe.inspect_archive(candidate_fixture, temp_root=tmp)
+                except probe.InspectError as exc: check("candidate count" in str(exc), f"candidate-count bound not checked: {exc}")
+                else: raise AssertionError("candidate-count overflow accepted")
+            finally:
+                probe.MAX_CANDIDATES = saved_candidate_count
+            check(not list(Path(tmp).iterdir()), "candidate-count failure cleanup")
+            saved_candidate_total = probe.MAX_CANDIDATE_TOTAL
+            try:
+                probe.MAX_CANDIDATE_TOTAL = sum(len(body) for _, body in architecture_candidates)
+                exact_candidate_total = probe.inspect_archive(candidate_fixture, temp_root=tmp)
+                check("candidate-count=2" in exact_candidate_total, "exact aggregate candidate cap must be accepted")
+                probe.MAX_CANDIDATE_TOTAL -= 1
+                try: probe.inspect_archive(candidate_fixture, temp_root=tmp)
+                except probe.InspectError as exc: check("candidate aggregate" in str(exc), f"candidate aggregate bound not checked: {exc}")
+                else: raise AssertionError("candidate aggregate overflow accepted")
+            finally:
+                probe.MAX_CANDIDATE_TOTAL = saved_candidate_total
+            check(not list(Path(tmp).iterdir()), "candidate aggregate failure cleanup")
+            saved_archive_total = probe.MAX_EXTRACTED_TOTAL
+            try:
+                probe.MAX_EXTRACTED_TOTAL = 1
+                try: probe.inspect_archive(candidate_fixture, temp_root=tmp)
+                except probe.InspectError as exc: check("archive declared expansion" in str(exc), f"archive expansion bound not checked: {exc}")
+                else: raise AssertionError("archive expansion overflow accepted")
+            finally:
+                probe.MAX_EXTRACTED_TOTAL = saved_archive_total
+            check(not list(Path(tmp).iterdir()), "archive expansion failure cleanup")
             near_cap = [(f"docs/{i}/" + "z" * 460 + ".txt", b"doc") for i in range(30)] + [("Primrose2.exe", pe())]
             marker_summary = probe.inspect_archive(zipped(near_cap), temp_root=tmp)
             marker = next((line for line in marker_summary.splitlines() if line.startswith("paths-truncated=")), "")

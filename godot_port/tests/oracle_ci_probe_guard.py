@@ -1164,9 +1164,16 @@ def main():
     require('redirect rejected' in primrose and 'truncated download' in primrose
             and 'finally:' in primrose and 'shutil.rmtree(root' in primrose,
             'Primrose inspection must reject redirect/truncation and clean temporary files')
-    require('safe_member(name)' in primrose and 'ambiguous Primrose2.exe candidates' in primrose
-            and 'MAX_MEMBER_UNCOMPRESSED' in primrose and 'MAX_PE_READ' in primrose,
-            'Primrose ZIP paths/candidates/extraction/PE reads must be bounded')
+    require('safe_member(name)' in primrose and 'MAX_CANDIDATES = 4' in primrose
+            and 'MAX_MEMBER_UNCOMPRESSED = 24 * 1024 * 1024' in primrose
+            and 'MAX_CANDIDATE_TOTAL = 48 * 1024 * 1024' in primrose
+            and 'MAX_EXTRACTED_TOTAL = 64 * 1024 * 1024' in primrose
+            and 'MAX_PE_READ' in primrose
+            and 'for candidate_index, candidate in enumerate(candidates, 1)' in primrose
+            and 'candidate_total += len(block)' in primrose
+            and 'candidate_total > MAX_CANDIDATE_TOTAL' in primrose
+            and 'candidates[0]' not in primrose and 'subprocess' not in primrose,
+            'Primrose ZIP paths/candidates/extraction/PE reads must be bounded and every candidate inspected without execution')
     require(primrose.index('_zip_directory_bounds(archive_path)') < primrose.index('archive.infolist()')
             and 'cdir_size > MAX_CDIR' in primrose and 'count > MAX_ENTRIES' in primrose
             and 'len(infos) != declared_count' in primrose,
@@ -1178,7 +1185,9 @@ def main():
             'Primrose paths must reject terminal controls while PE versions must come from bounded VERSIONINFO resources')
     primrose_tests = (ROOT / 'godot_port/tests/oracle_primrose_inspect_smoke.py').read_text(encoding='utf-8')
     for token in ('MAX_ENTRIES + 1', 'MAX_CDIR + 1', 'fake_signature=True', '"docs/"',
-                  'bad\\\\nname.txt', 'exact extraction cap must be accepted'):
+                  'bad\\\\nname.txt', 'exact extraction cap must be accepted',
+                  'x86_64/Primrose2.exe', 'MAX_CANDIDATE_TOTAL', 'candidate aggregate',
+                  'candidate count', 'shown + omitted == len(near_cap)'):
         require(token in primrose_tests, f'Primrose synthetic regression missing {token!r}')
     require('if: needs.scope.outputs.run_oracle_inventory == \'true\'' in workflow
             and 'python -B godot_port/tools/oracle_remote_zip_probe.py --runtime-inventory' in workflow
