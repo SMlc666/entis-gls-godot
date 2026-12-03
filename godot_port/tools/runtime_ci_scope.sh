@@ -9,6 +9,7 @@ regression_mode="${REGRESSION_MODE:-full-regression}"
 run_quick_guards=false
 run_full_regression=false
 run_oracle_probe=false
+run_oracle_inventory=false
 
 select_quick_only() {
   run_quick_guards=true
@@ -27,6 +28,9 @@ case "$event_name" in
       full-regression) select_full ;;
       oracle-probe)
         run_oracle_probe=true
+        ;;
+      oracle-runtime-inventory)
+        run_oracle_inventory=true
         ;;
       *)
         echo "Unsupported workflow_dispatch regression_mode: $regression_mode" >&2
@@ -81,8 +85,10 @@ fi
 printf 'run_quick_guards=%s\n' "$run_quick_guards"
 printf 'run_full_regression=%s\n' "$run_full_regression"
 printf 'run_oracle_probe=%s\n' "$run_oracle_probe"
+printf 'run_oracle_inventory=%s\n' "$run_oracle_inventory"
 if [[ -n "${GITHUB_OUTPUT:-}" ]]; then
   printf 'run_quick_guards=%s\n' "$run_quick_guards" >> "$GITHUB_OUTPUT"
   printf 'run_full_regression=%s\n' "$run_full_regression" >> "$GITHUB_OUTPUT"
   printf 'run_oracle_probe=%s\n' "$run_oracle_probe" >> "$GITHUB_OUTPUT"
+  printf 'run_oracle_inventory=%s\n' "$run_oracle_inventory" >> "$GITHUB_OUTPUT"
 fi

@@ -8,9 +8,9 @@ on:
   workflow_dispatch:
     inputs:
       regression_mode:
-        description: "Run quick guards, full regression, or the CI-only Oracle feasibility probe"
+        description: "Run quick guards, full regression, Oracle feasibility probe, or metadata-only runtime inventory"
         type: choice
-        options: [quick-guards, full-regression, oracle-probe]
+        options: [quick-guards, full-regression, oracle-probe, oracle-runtime-inventory]
         required: true
         default: full-regression
 
@@ -30,6 +30,7 @@ jobs:
       run_quick_guards: ${{ steps.select.outputs.run_quick_guards }}
       run_full_regression: ${{ steps.select.outputs.run_full_regression }}
       run_oracle_probe: ${{ steps.select.outputs.run_oracle_probe }}
+      run_oracle_inventory: ${{ steps.select.outputs.run_oracle_inventory }}
     steps:
       - name: Check out history for changed-file classification
         uses: actions/checkout@v4
@@ -165,9 +166,9 @@ jobs:
         run: ./godot_port/tests/run_tone_pixel_ci.sh
 
   oracle-probe:
-    name: Oracle source/build feasibility (Windows; no execution)
+    name: Oracle probe or metadata-only inventory (Windows; no execution)
     needs: scope
-    if: needs.scope.outputs.run_oracle_probe == 'true'
+    if: needs.scope.outputs.run_oracle_probe == 'true' || needs.scope.outputs.run_oracle_inventory == 'true'
     runs-on: windows-2025
     timeout-minutes: 60
     permissions:
@@ -184,13 +185,20 @@ jobs:
         run: python -B godot_port/tests/oracle_remote_zip_probe_smoke.py
 
       - name: Document Oracle probe execution boundary
+        if: needs.scope.outputs.run_oracle_probe == 'true'
         shell: pwsh
         run: |
           @'
           This feasibility probe launches no prebuilt SDK/runtime executable. MSBuild may execute project-defined build tasks only on this disposable hosted runner; the job has no secrets and uploads no outputs.
           '@ >> $env:GITHUB_STEP_SUMMARY
 
+      - name: List bounded runtime binary metadata (no extraction or MSBuild)
+        if: needs.scope.outputs.run_oracle_inventory == 'true'
+        shell: pwsh
+        run: python -B godot_port/tools/oracle_remote_zip_probe.py --runtime-inventory
+
       - name: Probe source acquisition and bounded MSBuild feasibility
+        if: needs.scope.outputs.run_oracle_probe == 'true'
         shell: pwsh
         run: ./godot_port/tools/oracle_sdk_source_build_probe.ps1
 
@@ -206,6 +214,7 @@ jobs:
           RUN_QUICK_GUARDS: ${{ needs.scope.outputs.run_quick_guards }}
           RUN_FULL_REGRESSION: ${{ needs.scope.outputs.run_full_regression }}
           RUN_ORACLE_PROBE: ${{ needs.scope.outputs.run_oracle_probe }}
+          RUN_ORACLE_INVENTORY: ${{ needs.scope.outputs.run_oracle_inventory }}
           QUICK_GUARDS_RESULT: ${{ needs.quick-guards.result }}
           FULL_REGRESSION_RESULT: ${{ needs.full-regression.result }}
           ORACLE_PROBE_RESULT: ${{ needs.oracle-probe.result }}
@@ -223,14 +232,16 @@ jobs:
             echo "Full runtime regression did not pass: $FULL_REGRESSION_RESULT" >&2
             exit 1
           fi
-          if [[ "$RUN_ORACLE_PROBE" == true && "$ORACLE_PROBE_RESULT" != success ]]; then
-            echo "Oracle feasibility probe did not pass: $ORACLE_PROBE_RESULT" >&2
+          if [[ ( "$RUN_ORACLE_PROBE" == true || "$RUN_ORACLE_INVENTORY" == true ) && "$ORACLE_PROBE_RESULT" != success ]]; then
+            echo "Oracle probe/inventory did not pass: $ORACLE_PROBE_RESULT" >&2
             exit 1
           fi
-          if [[ "$RUN_QUICK_GUARDS" != true && "$RUN_FULL_REGRESSION" != true && "$RUN_ORACLE_PROBE" != true ]]; then
+          if [[ "$RUN_QUICK_GUARDS" != true && "$RUN_FULL_REGRESSION" != true && "$RUN_ORACLE_PROBE" != true && "$RUN_ORACLE_INVENTORY" != true ]]; then
             echo 'Markdown-only change: heavy Runtime CI phases were intentionally skipped.'
           elif [[ "$RUN_ORACLE_PROBE" == true ]]; then
             echo 'Oracle source/build feasibility probe passed; no SDK binaries were executed and no parity is established.'
+          elif [[ "$RUN_ORACLE_INVENTORY" == true ]]; then
+            echo 'Oracle metadata-only inventory completed; no member payload was extracted or decompressed, and no runtime/parity is established.'
           elif [[ "$RUN_FULL_REGRESSION" != true ]]; then
             echo 'Quick safety guards passed; full Runtime CI was not selected.'
           else

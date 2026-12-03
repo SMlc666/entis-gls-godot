@@ -43,6 +43,8 @@ EXACT_DEPENDENCY_MEMBERS = frozenset((
 ))
 MAX_DEPENDENCY_CANDIDATE_PATHS = 16
 MAX_DEPENDENCY_CANDIDATE_OUTPUT = 4 * 1024
+MAX_RUNTIME_CANDIDATES = 32
+MAX_RUNTIME_CANDIDATE_OUTPUT = 8 * 1024
 PROJECT_SUFFIXES = {".sln", ".slnx", ".vcxproj"}
 PREFIXES = ("EntisGLS4.07.03/EntisGLS3/GLS3/", "EntisGLS4.07.03/EntisGLS3/ESL/", "EntisGLS4.07.03/Cotopha/Include/")
 SUFFIXES = {".sln", ".slnx", ".vcxproj", ".props", ".targets", ".filters", ".rc", ".c", ".cc", ".cpp", ".cxx", ".h", ".hh", ".hpp", ".hxx", ".asm", ".idl"}
@@ -371,6 +373,21 @@ class RemoteZip:
             raise ProbeError("central directory count mismatch")
         return cd_off, cd_size
 
+    def runtime_inventory(self):
+        """Summarize executable/library names and ZIP sizes without opening members."""
+        try:
+            self.head()
+            self.directory()
+            with zipfile.ZipFile(_RangeFile(self), "r") as zf:
+                entries = zf.infolist()
+                if len(entries) > MAX_ENTRIES:
+                    raise ProbeError("entry cap exceeded")
+                summary = _runtime_candidates(entries)
+            summary.update({"requests": self.requests, "received_bytes": self.received})
+            return summary
+        finally:
+            self.close()
+
     def extract(self, destination=None):
         temp = None
         try:
@@ -551,6 +568,55 @@ def _dependency_candidates(entries):
             "esl_object.h": counts["esl_object.h"], "lines": lines}
 
 
+def _is_directory(info):
+    """Recognize ZIP directory entries by name and Unix/DOS attributes."""
+    import stat
+    mode = (info.external_attr >> 16) & 0xffff
+    dos_attributes = info.external_attr & 0xffff
+    return info.is_dir() or stat.S_ISDIR(mode) or bool(dos_attributes & 0x10)
+
+
+def _runtime_candidates(entries):
+    """Bounded central-directory-only .exe/.dll inventory (never reads payloads)."""
+    counts = {".dll": 0, ".exe": 0}
+    candidates = []
+    total = 0
+    for info in entries:
+        if _is_directory(info):
+            continue
+        suffix = PurePosixPath(info.filename.replace("\\", "/")).suffix.lower()
+        if suffix not in counts:
+            continue
+        total += 1
+        counts[suffix] += 1
+        if len(candidates) < MAX_RUNTIME_CANDIDATES:
+            try:
+                normalized, _ = _safe_member(info)
+            except ProbeError:
+                continue
+            candidates.append((normalized, int(info.file_size), int(info.compress_size), suffix))
+
+    shown = list(candidates)
+    truncated = total > len(shown)
+    marker = "runtime_candidates_truncated=true"
+    while True:
+        header = (f"runtime_candidates total={total} exe={counts['.exe']} dll={counts['.dll']} "
+                  f"shown={len(shown)} truncated={str(truncated).lower()}")
+        lines = [header, *(f"runtime_candidate suffix={suffix} size={size} compressed_size={compressed} path={path}"
+                            for path, size, compressed, suffix in shown)]
+        if truncated:
+            lines.append(marker)
+        rendered = "\n".join(lines) + "\n"
+        if len(rendered.encode("utf-8")) <= MAX_RUNTIME_CANDIDATE_OUTPUT:
+            break
+        if not shown:
+            raise ProbeError("runtime candidate output bound exceeded")
+        shown.pop()
+        truncated = True
+    return {"count": total, "exe": counts[".exe"], "dll": counts[".dll"],
+            "shown": len(shown), "truncated": truncated, "lines": lines}
+
+
 def _safe_member(info):
     import stat
     mode = (info.external_attr >> 16) & 0xffff
@@ -619,9 +685,18 @@ class _RangeFile:
 def main(argv=None):
     parser = argparse.ArgumentParser()
     parser.add_argument("--destination")
+    parser.add_argument("--runtime-inventory", action="store_true",
+                        help="list bounded .exe/.dll paths and ZIP sizes without extracting members")
     args = parser.parse_args(argv)
     remote = RemoteZip()
     try:
+        if args.runtime_inventory:
+            summary = remote.runtime_inventory()
+            print(f"metadata_only=true requests={summary['requests']} received_bytes={summary['received_bytes']}")
+            print("range reads are block-aligned; received bytes may include adjacent member payload bytes")
+            for line in summary["lines"]:
+                print(line)
+            return 0
         root, summary = remote.extract(args.destination)
         print(f"members={summary['members']} bytes={summary['bytes']} requests={summary['requests']} received_bytes={summary['received_bytes']}")
         for line in summary["project_candidates"]["lines"]:

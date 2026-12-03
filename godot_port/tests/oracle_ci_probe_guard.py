@@ -1113,12 +1113,13 @@ def main():
             'MSBuild OutDir must be quoted without a trailing backslash so paths with spaces remain supported')
     require(not re.search(r'/p:OutDir=`"\{0\}\\`"', probe),
             'MSBuild OutDir must not end in a backslash immediately before its closing quote')
-    require('options: [quick-guards, full-regression, oracle-probe]' in workflow,
-            'manual choice must expose oracle-probe')
-    require("run_oracle_probe: ${{ steps.select.outputs.run_oracle_probe }}" in workflow,
-            'scope job must export Oracle selection')
-    require("if: needs.scope.outputs.run_oracle_probe == 'true'" in workflow,
-            'Oracle job must require explicit selected scope')
+    require('options: [quick-guards, full-regression, oracle-probe, oracle-runtime-inventory]' in workflow,
+            'manual choice must expose the separate Oracle runtime inventory mode')
+    require("run_oracle_probe: ${{ steps.select.outputs.run_oracle_probe }}" in workflow
+            and "run_oracle_inventory: ${{ steps.select.outputs.run_oracle_inventory }}" in workflow,
+            'scope job must export both explicitly selected Oracle modes')
+    require("if: needs.scope.outputs.run_oracle_probe == 'true' || needs.scope.outputs.run_oracle_inventory == 'true'" in workflow,
+            'shared Windows Oracle job must require one explicitly selected mode')
     oracle = re.search(r'^  oracle-probe:\n(?P<body>.*?)(?=^  result:)', workflow, re.M | re.S)
     require(oracle is not None, 'Oracle job missing')
     body = oracle.group('body')
@@ -1129,24 +1130,47 @@ def main():
     require('secrets.' not in body and 'vars.' not in body and 'actions/cache' not in body
             and 'upload-artifact' not in body and 'environment:' not in body,
             'Oracle job must not use secrets, vars, caches, artifact upload, or environment gates')
-    require('oracle-probe)' in scope,
-            'oracle mode must be explicit and cannot be hardcoded by event path')
+    require('oracle-probe)' in scope and 'oracle-runtime-inventory)' in scope,
+            'both Oracle modes must be explicit and cannot be hardcoded by event path')
     dispatch = scope.split('workflow_dispatch)', 1)[1].split('pull_request)', 1)[0]
-    require('oracle-probe)' in dispatch and 'run_oracle_probe=true' in dispatch,
-            'only workflow_dispatch may select Oracle probe')
+    require('oracle-probe)' in dispatch and 'run_oracle_probe=true' in dispatch
+            and 'oracle-runtime-inventory)' in dispatch and 'run_oracle_inventory=true' in dispatch,
+            'only workflow_dispatch may select either Oracle mode')
     ordinary = scope.split('if [[ "$event_name" != workflow_dispatch ]]', 1)[1]
-    require(not re.search(r'^\s*run_oracle_probe=true\s*$', ordinary, re.M),
-            'push/PR changed-file logic must not select Oracle')
-    require('RUN_ORACLE_PROBE' in workflow and 'ORACLE_PROBE_RESULT' in workflow,
-            'aggregate result must validate Oracle-only phase')
-    require('if [[ "$RUN_ORACLE_PROBE" == true && "$ORACLE_PROBE_RESULT" != success ]]' in workflow,
-            'aggregate result must fail a selected failed Oracle job')
+    require(not re.search(r'^\s*run_oracle_(?:probe|inventory)=true\s*$', ordinary, re.M),
+            'push/PR changed-file logic must not select either Oracle mode')
+    require('RUN_ORACLE_PROBE' in workflow and 'RUN_ORACLE_INVENTORY' in workflow
+            and 'ORACLE_PROBE_RESULT' in workflow,
+            'aggregate result must validate either selected Oracle mode')
+    require('RUN_ORACLE_INVENTORY" == true' in workflow and 'RUN_ORACLE_PROBE" == true' in workflow,
+            'aggregate result must fail the shared job when either Oracle mode is selected')
     require('finally {' in probe and 'Remove-Item -LiteralPath $root -Recurse -Force' in probe,
             'extraction/build cleanup must run in finally')
     require('Never' not in probe and 'Start-Process' in probe and 'WaitForExit(480000)' in probe,
             'build must be bounded and source probe must not launch SDK executables')
     require('oracle_remote_zip_probe.py' in probe and '--destination $sourceRoot' in probe,
             'probe must use the reviewed fixed-URL range reader')
+    require('if: needs.scope.outputs.run_oracle_inventory == \'true\'' in workflow
+            and 'python -B godot_port/tools/oracle_remote_zip_probe.py --runtime-inventory' in workflow
+            and 'if: needs.scope.outputs.run_oracle_probe == \'true\'' in workflow,
+            'inventory must run the metadata-only listing and gate the source/MSBuild probe to oracle-probe only')
+    runtime_scan = re.search(r'def _runtime_candidates\(entries\):(?P<body>.*?)(?=\ndef _safe_member)', source_probe, re.S)
+    require(runtime_scan is not None and '_safe_member(info)' in runtime_scan.group('body')
+            and 'MAX_RUNTIME_CANDIDATES' in runtime_scan.group('body')
+            and 'MAX_RUNTIME_CANDIDATE_OUTPUT' in runtime_scan.group('body')
+            and "'.exe'" in runtime_scan.group('body') and "'.dll'" in runtime_scan.group('body'),
+            'runtime inventory must safely filter and bound suffix candidates')
+    require(not any(token in runtime_scan.group('body') for token in ('zf.open(', '.open(', 'extract(')),
+            'runtime inventory candidate summary must never open or extract member payloads')
+    inventory_method = re.search(r'def runtime_inventory\(self\):(?P<body>.*?)(?=\n    def extract\()', source_probe, re.S)
+    require(inventory_method is not None and 'infolist()' in inventory_method.group('body')
+            and 'ZipFile(_RangeFile(self)' in inventory_method.group('body')
+            and 'received_bytes' in inventory_method.group('body')
+            and 'extract(' not in inventory_method.group('body'),
+            'inventory operation must parse bounded central-directory metadata and report transfer totals only')
+    require('metadata-only parsing/no member extraction' in (ROOT / 'godot_port/docs/oracle-ci-probe.md').read_text(encoding='utf-8')
+            and 'may include physically transferred payload bytes' in (ROOT / 'godot_port/docs/oracle-ci-probe.md').read_text(encoding='utf-8'),
+            'Oracle docs must state inventory limits and permit aligned-range payload overfetch')
     require('MAX_CANDIDATE_PATHS = 32' in source_probe and 'MAX_CANDIDATE_OUTPUT = 8 * 1024' in source_probe,
             'archive-index project inventory must retain strict path-count/output-byte bounds')
     require('BUILD_METADATA_PREFIX = "EntisGLS4.07.03/Makes/GLS4_VS2022/"' in source_probe

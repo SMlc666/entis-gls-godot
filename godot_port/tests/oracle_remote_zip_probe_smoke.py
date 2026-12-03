@@ -218,6 +218,137 @@ class RangeZipTests(unittest.TestCase):
             if root is not None:
                 import shutil; shutil.rmtree(root, ignore_errors=True)
 
+    def test_metadata_only_runtime_inventory_is_safe_bounded_and_non_extracting(self):
+        names = [
+            ("Bin/Runtime.EXE", b"runtime payload must not be opened", 0o100644),
+            ("Bin/codec.DlL", b"library payload must not be opened", 0o100644),
+            ("Setup/installer.exe", b"installer false candidate", 0o100644),
+            ("Tools/compiler.exe", b"tool false candidate", 0o100644),
+            ("Examples/demo.dll", b"example false candidate", 0o100644),
+            ("../unsafe/escape.exe", b"unsafe path must not be displayed", 0o100644),
+            ("directory.exe/", b"directory ignored", 0o40755),
+            # ZIP external attributes can mark a no-trailing-slash filename as a directory.
+            ("directory-attribute.exe", b"directory attribute false candidate", 0o040755),
+            ("documentation/readme.txt", b"not a candidate", 0o100644),
+        ]
+        archive = make_zip(names, junk=False)
+        self.server.close(); self.server = Server(archive)
+        client = self.client()
+        try:
+            with mock.patch.object(zipfile.ZipFile, "open", side_effect=AssertionError("member opened")), \
+                    mock.patch.object(probe.RemoteZip, "extract", side_effect=AssertionError("archive extraction invoked")):
+                summary = client.runtime_inventory()
+            rendered = "\n".join(summary["lines"])
+            self.assertEqual((summary["count"], summary["exe"], summary["dll"]), (6, 4, 2))
+            self.assertEqual(summary["shown"], 5)
+            self.assertTrue(summary["truncated"])
+            self.assertIn("size=", rendered)
+            self.assertIn("compressed_size=", rendered)
+            for path in ("Bin/Runtime.EXE", "Bin/codec.DlL", "Setup/installer.exe",
+                         "Tools/compiler.exe", "Examples/demo.dll"):
+                self.assertIn(path, rendered)
+            self.assertNotIn("unsafe/escape", rendered)
+            self.assertNotIn("payload", rendered)
+            self.assertIn("runtime_candidates_truncated=true", rendered)
+            self.assertLessEqual(len((rendered + "\n").encode("utf-8")), probe.MAX_RUNTIME_CANDIDATE_OUTPUT)
+            self.assertLessEqual(summary["requests"], probe.MAX_REQUESTS)
+            self.assertLessEqual(summary["received_bytes"], probe.MAX_RECEIVED)
+            self.assertEqual(sum(end - start + 1 for start, end in self.server.ranges),
+                             summary["received_bytes"])
+            # The bounded range reader may physically overfetch adjacent payload; only metadata
+            # parsing/no member open or decompression is asserted here.
+        finally:
+            client.close()
+
+    def test_metadata_only_runtime_inventory_reports_exact_zip_declared_sizes(self):
+        data = io.BytesIO()
+        with zipfile.ZipFile(data, "w") as archive:
+            archive.writestr("Bin/repeated.exe", b"A" * 128, compress_type=zipfile.ZIP_DEFLATED)
+            archive.writestr("Bin/incompressible.dll", bytes(range(64)), compress_type=zipfile.ZIP_DEFLATED)
+        self.server.close(); self.server = Server(data.getvalue())
+        client = self.client()
+        try:
+            with mock.patch.object(zipfile.ZipFile, "open", side_effect=AssertionError("member opened")), \
+                    mock.patch.object(probe.RemoteZip, "extract", side_effect=AssertionError("archive extraction invoked")):
+                summary = client.runtime_inventory()
+            rows = [line for line in summary["lines"] if line.startswith("runtime_candidate ")]
+            self.assertEqual((summary["count"], summary["exe"], summary["dll"], summary["shown"]), (2, 1, 1, 2))
+            self.assertEqual(rows, [
+                "runtime_candidate suffix=.exe size=128 compressed_size=6 path=Bin/repeated.exe",
+                "runtime_candidate suffix=.dll size=64 compressed_size=66 path=Bin/incompressible.dll",
+            ])
+        finally:
+            client.close()
+
+    def test_runtime_inventory_count_cap_is_independent_of_byte_cap(self):
+        total = probe.MAX_RUNTIME_CANDIDATES + 7
+        infos = []
+        for index in range(total):
+            suffix = ".exe" if index % 2 == 0 else ".dll"
+            info = zipfile.ZipInfo(f"c{index:03d}{suffix}")
+            info.file_size = index + 1
+            info.compress_size = index + 2
+            info.external_attr = 0o100644 << 16
+            infos.append(info)
+
+        # Demonstrate that the fixture would fit under the output cap even if
+        # every short safe candidate were rendered; only the count cap can trim it.
+        exe_count = sum(index % 2 == 0 for index in range(total))
+        dll_count = total - exe_count
+        all_lines = [f"runtime_candidates total={total} exe={exe_count} dll={dll_count} "
+                     f"shown={total} truncated=false"]
+        all_lines.extend(
+            f"runtime_candidate suffix={'.exe' if index % 2 == 0 else '.dll'} "
+            f"size={index + 1} compressed_size={index + 2} path=c{index:03d}{'.exe' if index % 2 == 0 else '.dll'}"
+            for index in range(total)
+        )
+        self.assertLessEqual(len(("\n".join(all_lines) + "\n").encode("utf-8")),
+                             probe.MAX_RUNTIME_CANDIDATE_OUTPUT)
+
+        summary = probe._runtime_candidates(infos)
+        again = probe._runtime_candidates(infos)
+        self.assertEqual(summary, again)
+        self.assertEqual((summary["count"], summary["exe"], summary["dll"]), (total, exe_count, dll_count))
+        self.assertEqual(summary["shown"], probe.MAX_RUNTIME_CANDIDATES)
+        self.assertTrue(summary["truncated"])
+        self.assertEqual(summary["lines"][0],
+                         f"runtime_candidates total={total} exe={exe_count} dll={dll_count} "
+                         f"shown={probe.MAX_RUNTIME_CANDIDATES} truncated=true")
+        self.assertEqual(summary["lines"][-1], "runtime_candidates_truncated=true")
+        rendered_rows = summary["lines"][1:-1]
+        self.assertEqual(len(rendered_rows), probe.MAX_RUNTIME_CANDIDATES)
+        self.assertEqual([row.rsplit("path=", 1)[1] for row in rendered_rows],
+                         [info.filename for info in infos[:probe.MAX_RUNTIME_CANDIDATES]])
+
+    def test_runtime_inventory_skips_dos_directory_attribute(self):
+        info = zipfile.ZipInfo("dos-directory.dll")
+        info.file_size = info.compress_size = 0
+        info.external_attr = 0x10  # DOS directory attribute, no trailing slash
+        summary = probe._runtime_candidates([info])
+        self.assertEqual((summary["count"], summary["dll"], summary["shown"]), (0, 0, 0))
+
+    def test_runtime_inventory_candidate_and_byte_caps_truncate_deterministically(self):
+        entries = [(f"{'nested/' * 14}candidate-{index:03d}-{'x' * 90}.EXE", b"x", 0o100644)
+                   for index in range(probe.MAX_RUNTIME_CANDIDATES + 10)]
+        # Build metadata-bearing ZipInfo entries without reading member payloads.
+        infos = []
+        for name, payload, mode in entries:
+            info = zipfile.ZipInfo(name)
+            info.file_size = len(payload)
+            info.compress_size = len(payload)
+            info.external_attr = mode << 16
+            infos.append(info)
+        summary = probe._runtime_candidates(infos)
+        self.assertEqual(summary["count"], probe.MAX_RUNTIME_CANDIDATES + 10)
+        self.assertEqual(summary["exe"], summary["count"])
+        self.assertLess(summary["shown"], probe.MAX_RUNTIME_CANDIDATES)
+        rendered = "\n".join(summary["lines"]) + "\n"
+        self.assertLessEqual(len(rendered.encode("utf-8")), probe.MAX_RUNTIME_CANDIDATE_OUTPUT)
+        self.assertTrue(summary["truncated"])
+        self.assertIn("runtime_candidates_truncated=true", summary["lines"])
+        again = probe._runtime_candidates(infos)
+        self.assertEqual(summary, again)
+
     def test_only_exact_ci_confirmed_dependency_members_are_extracted(self):
         include = "EntisGLS4.07.03/EntisGLS3/erisalib/Include/"
         eritypes = include + "eritypes.h"
