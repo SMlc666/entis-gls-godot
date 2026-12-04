@@ -16,6 +16,7 @@
 #include "algo/locale.h"
 #include "algo/str.h"
 #include "dec/entis/common/erisan_decoder.h"
+#include "codec/erisan_literal_encoder.h"
 #include "dec/entis/audio/common.h"
 #include "dec/entis/common/sections.h"
 #include "dec/entis/eri_image_decoder.h"
@@ -1153,6 +1154,7 @@ protected:
 
 public:
     Dictionary decode_erisan(const PackedByteArray &input, int64_t expected_size) const;
+    Dictionary encode_native_context(const PackedByteArray &input) const;
     Dictionary decode_native_context(const PackedByteArray &input, int64_t expected_size) const;
     Dictionary decode_eri(const PackedByteArray &input) const;
     Dictionary decode_mio(const PackedByteArray &input) const;
@@ -1170,6 +1172,7 @@ public:
 
 void YzkCodec::_bind_methods() {
     ClassDB::bind_method(D_METHOD("decode_erisan", "input", "expected_size"), &YzkCodec::decode_erisan);
+    ClassDB::bind_method(D_METHOD("encode_native_context", "input"), &YzkCodec::encode_native_context);
     ClassDB::bind_method(D_METHOD("decode_native_context", "input", "expected_size"), &YzkCodec::decode_native_context);
     ClassDB::bind_method(D_METHOD("decode_eri", "input"), &YzkCodec::decode_eri);
     ClassDB::bind_method(D_METHOD("decode_mio", "input"), &YzkCodec::decode_mio);
@@ -1243,6 +1246,23 @@ Array YzkCodec::build_shading_levels(const PackedByteArray &rgba, int64_t width,
         image.resize(static_cast<int64_t>(current.size()));
         std::memcpy(image.ptrw(), current.data(), current.size());
         result.push_back(image);
+    }
+    return result;
+}
+
+Dictionary YzkCodec::encode_native_context(const PackedByteArray &input) const {
+    Dictionary result;
+    try {
+        const auto encoded = yzk::encode_erisan_literals(input.ptr(), static_cast<size_t>(input.size()));
+        PackedByteArray output;
+        if (output.resize(static_cast<int64_t>(encoded.size())) != OK)
+            throw std::runtime_error("cannot allocate native context output");
+        std::memcpy(output.ptrw(), encoded.data(), encoded.size());
+        result["ok"] = true;
+        result["data"] = output;
+    } catch (...) {
+        result["ok"] = false;
+        result["error"] = "Native context ERISA-N encoding failed or input exceeds its bound.";
     }
     return result;
 }

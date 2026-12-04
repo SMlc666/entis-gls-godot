@@ -26,6 +26,7 @@ list(FILTER AU_ENTIS_SOURCES EXCLUDE REGEX "/noa_archive_decoder\\.cc$")
 
 add_library(yzk_codec SHARED
   "${CMAKE_CURRENT_LIST_DIR}/../yzk_codec.cc"
+  "${CMAKE_CURRENT_LIST_DIR}/erisan_literal_encoder.cc"
   "${AU_SOURCE_DIR}/src/types.cc"
   "${AU_SOURCE_DIR}/src/err.cc"
   "${AU_SOURCE_DIR}/src/algo/format.cc"

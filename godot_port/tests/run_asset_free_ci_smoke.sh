@@ -31,6 +31,7 @@ case "$mode" in
       native_alpha_mask_contract
       native_input_cancel
       native_save_context
+      native_save_writer
       native_message_rendering
       native_sprite_error_contract
       native_bitmap_compositor
@@ -59,7 +60,7 @@ case "$mode" in
     )
     ;;
   --native-codec)
-    tests=(native_codec native_shading_filter)
+    tests=(native_codec native_shading_filter native_save_writer)
     ;;
   *)
     usage >&2
