@@ -77,6 +77,9 @@ jobs:
       - name: Test runtime CI scope selection with synthetic Git histories
         run: ./godot_port/tests/runtime_ci_scope_smoke.sh
 
+      - name: Test Linux launcher argument and Godot selection contracts
+        run: ./godot_port/tests/play_launcher_smoke.sh
+
   full-regression:
     name: Full runtime regression (Godot 4.7, no game resources)
     needs: [scope, quick-guards]

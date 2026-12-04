@@ -3,19 +3,7 @@
 
 set -e
 
-SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-GODOT_BIN="$(command -v godot 2>/dev/null || echo "/usr/local/bin/godot")"
-
-if [ ! -x "$GODOT_BIN" ]; then
-    echo "❌ 错误：未找到 Godot 可执行程序！"
-    echo "请确认系统已安装 Godot 4 (>= 4.4) 并加入 PATH。"
-    exit 1
-fi
-
-GAME_DIR="${YOSUGA_GAME_DIR:-$SCRIPT_DIR/缘之空（全cg步兵版）}"
-PROJECT_DIR="$SCRIPT_DIR/godot_port"
-
-if [ "$1" == "--help" ] || [ "$1" == "-h" ]; then
+if [[ "${1:-}" == --help || "${1:-}" == -h ]]; then
     echo "🌸 《缘之空》Godot 原生移植版启动器"
     echo ""
     echo "用法:"
@@ -24,16 +12,39 @@ if [ "$1" == "--help" ] || [ "$1" == "-h" ]; then
     echo "  ./play.sh --scenario <名> 直接指定运行剧本（如 00_A020、00_Z005 等）"
     echo "  ./play.sh --inspector     打开归档资源与字节码检测器（Archive Inspector）"
     echo "  ./play.sh --editor        在 Godot 编辑器中打开本项目"
+    echo "  GODOT_BIN=/path/to/godot  指定 Godot 4.7 或更新版本的可执行文件"
     echo ""
     exit 0
 fi
 
-if [ "$1" == "--editor" ]; then
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
+GAME_DIR="${YOSUGA_GAME_DIR:-$SCRIPT_DIR/缘之空（全cg步兵版）}"
+PROJECT_DIR="$SCRIPT_DIR/godot_port"
+
+godot_candidate="${GODOT_BIN:-godot}"
+if [[ -z "${GODOT_BIN:-}" ]] && ! command -v godot >/dev/null 2>&1; then
+    godot_candidate=/usr/local/bin/godot
+fi
+if ! GODOT_BIN="$(command -v -- "$godot_candidate")" || [[ ! -f "$GODOT_BIN" || ! -x "$GODOT_BIN" ]]; then
+    printf '找不到 Godot 可执行文件：%s\n请安装 Godot 4.7 或更新版本，并加入 PATH 或设置 GODOT_BIN。\n' "$godot_candidate" >&2
+    exit 1
+fi
+if ! godot_version="$("$GODOT_BIN" --version 2>&1)"; then
+    printf '无法读取 Godot 版本：%s\n%s\n' "$GODOT_BIN" "$godot_version" >&2
+    exit 1
+fi
+if [[ ! "$godot_version" =~ ^([0-9]+)\.([0-9]+)(\.|$) ]] || \
+   ((10#${BASH_REMATCH[1]} < 4 || (10#${BASH_REMATCH[1]} == 4 && 10#${BASH_REMATCH[2]} < 7))); then
+    printf '需要 Godot 4.7 或更新版本；当前版本：%s\n' "$godot_version" >&2
+    exit 1
+fi
+
+if [[ "${1:-}" == --editor ]]; then
     echo "🚀 正在打开 Godot 编辑器..."
     exec "$GODOT_BIN" -e --path "$PROJECT_DIR"
 fi
 
-if [ "$1" == "--inspector" ]; then
+if [[ "${1:-}" == --inspector ]]; then
     echo "🔍 正在启动资源检测器 (Archive Inspector)..."
     exec "$GODOT_BIN" --path "$PROJECT_DIR" res://scenes/archive_inspector.tscn -- "$GAME_DIR"
 fi
