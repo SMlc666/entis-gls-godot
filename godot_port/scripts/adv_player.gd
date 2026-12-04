@@ -3986,22 +3986,71 @@ func _on_host_sprite_button_pressed(sprite: CsxHostClass.HostSprite) -> void:
 			# Read the physical pointer directly. CsxHost.get_cursor_position()
 			# may still hold a one-shot point from the previous CSX GetCommand.
 			cursor_position = _get_host_cursor_position()
-		var queued := host.push_command(
-			sprite.btn_id,
-			sprite.full_btn_id,
-			0,
-			0,
-			cursor_position,
-			sprite.get_root_window(),
-			host.current_command_scope(),
-			"",
-			sprite
-		)
-		if queued and not sprite.apply_form_button_activation():
-			# Keep the established project-owned Page/Rec selection path for
-			# scripts that never initialized an authored CheckButton group.
-			if not sprite.full_btn_id.is_empty() or sprite.btn_id in ["ID_REC", "ID_PAGE1", "ID_PAGE2", "ID_TAG"]:
-				sprite.set_button_state("pushed")
+		_queue_host_sprite_command(sprite, cursor_position)
+
+
+func _queue_host_sprite_command(sprite: CsxHostClass.HostSprite, cursor: Vector2i) -> bool:
+	var queued := host.push_command(
+		sprite.btn_id, sprite.full_btn_id, 0, 0, cursor,
+		sprite.get_root_window(), host.current_command_scope(), "", sprite
+	)
+	if queued and not sprite.apply_form_button_activation():
+		# Preserve programmatic selection for older pages without checked groups.
+		if not sprite.full_btn_id.is_empty() or sprite.btn_id in ["ID_REC", "ID_PAGE1", "ID_PAGE2", "ID_TAG"]:
+			sprite.set_button_state("pushed")
+	return queued
+
+
+func _native_story_menu_modal_active() -> bool:
+	return not is_title_mode and (_native_stack_contains("ConfigWindow::run") or _native_stack_contains("LoadSaveWindow::run"))
+
+
+## True means the native path owns the request, even if an in-flight command
+## or a disabled native control blocks a second activation.
+func _try_open_native_story_menu(command_id: String) -> bool:
+	if is_title_mode or not story_window_compositor_active or host == null or vm == null or _is_story_paused():
+		return false
+	if vm.data_vars.size() <= 4 or not _native_stack_contains("AdvScreen::hitret"):
+		return false
+	var window := vm.data_vars[4].get("value", null) as CsxHostClass.HostWindow
+	if window == null:
+		return false
+	var window_id := window.get_instance_id()
+	if host.has_pending_commands_for_window(window_id) or host.is_native_command_dispatch_pending(window_id):
+		return true
+	if not host.is_waiting_input:
+		return false
+
+	var targets: Array[CsxHostClass.HostSprite] = []
+	_collect_native_story_menu_targets(window.root_sprites, command_id, targets)
+	if targets.is_empty():
+		return false
+	# Leave ambiguous, hidden, or disabled requests to the original UI. A
+	# Godot overlay must not bypass a restriction of the native control.
+	if targets.size() != 1:
+		return true
+	var sprite := targets[0]
+	var wrapper := host_sprite_controls.get(sprite.get_instance_id(), null) as Control
+	var button := wrapper.get_node_or_null("NativeButton") as TextureButton if is_instance_valid(wrapper) else null
+	if (sprite.get_root_window() == window and sprite.is_enabled and button != null
+			and not button.disabled and button.is_visible_in_tree()
+			and button.mouse_filter != Control.MOUSE_FILTER_IGNORE):
+		# Match the projected button's input eligibility, not a parent
+		# transition alpha. The original Story menu can be interactive while
+		# an ancestor is fading. An alternate entry uses the target's position.
+		_queue_host_sprite_command(sprite, _host_sprite_logical_center(sprite))
+	return true
+
+
+func _collect_native_story_menu_targets(sprites: Array, command_id: String, targets: Array[CsxHostClass.HostSprite], inside_menu: bool = false) -> void:
+	for sprite: CsxHostClass.HostSprite in sprites:
+		var is_menu_branch: bool = inside_menu or sprite.fields.get("form_page_id") == "ID_PAGE_ADV_MENU"
+		if is_menu_branch and sprite.is_button and sprite.btn_id == command_id:
+			targets.append(sprite)
+		if targets.size() < 2:
+			_collect_native_story_menu_targets(sprite.children, command_id, targets, is_menu_branch)
+		if targets.size() >= 2:
+			return
 
 
 func _host_sprite_logical_center(sprite: CsxHostClass.HostSprite) -> Vector2i:
@@ -4625,12 +4674,10 @@ func _disconnect_host_callback(signal_name: String, method_name: String) -> void
 func _open_config_modal() -> void:
 	if config_panel == null:
 		return
-	# The native modal owns its own input and persists on exit. Do not layer
-	# a second writer on top of it when Escape is pressed.
-	if vm != null:
-		for frame in vm.call_stack:
-			if frame.name == "ConfigWindow::run":
-				return
+	# Prefer the original Story menu when it is ready. Never stack this
+	# fallback writer over an active native Config or Save/Load window.
+	if _native_story_menu_modal_active() or _native_stack_contains("ConfigWindow::run") or _try_open_native_story_menu("ID_CONFIG"):
+		return
 	_sync_fallback_audio_from_native()
 	_apply_config_state()
 	is_config_open = true
@@ -5106,6 +5153,8 @@ func _apply_appreciation_skin() -> void:
 
 
 func _open_save_load_modal(mode: String = "load") -> void:
+	if _native_story_menu_modal_active() or _try_open_native_story_menu("ID_SAVE" if mode == "save" else "ID_LOAD"):
+		return
 	if is_title_mode and mode == "save":
 		mode = "load"
 	save_load_mode = mode
