@@ -412,7 +412,7 @@ fi
 
 tests=(native_title_player native_story_compositor native_story_selection native_story_config native_adv_screen_sprite mei_fullstream bustup)
 if [[ "$UI_MATRIX" == true ]]; then
-  tests=(native_modal_focus native_story_config story_window_frame_batch ui_route_config ui_route_save ui_route_load ui_route_history native_story_surface_contract)
+  tests=(native_modal_focus native_story_config story_window_frame_batch ui_route_config ui_route_save ui_route_load ui_route_history native_story_surface_contract native_runtime_replay)
 fi
 status=0
 for name in "${tests[@]}"; do
