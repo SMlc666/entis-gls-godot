@@ -1,5 +1,5 @@
 extends RefCounted
-## Read-only conversion of the supported authored Story graph into Cotomi.
+## Read-only conversion of supported authored object graphs into Cotomi.
 ## This does not select slots, mutate a profile, or own any gameplay policy.
 
 const Context = preload("res://scripts/native_save_context.gd")
@@ -13,13 +13,23 @@ static func encode_quick_save(payload: Variant) -> Dictionary:
 	var step: Variant = fields.get("hitretCount")
 	if not scenario is String or scenario.is_empty() or scenario.length() > 128 or not step is Dictionary or step.get("__type__") != "Integer" or not PayloadWriter._is_int32_string(step.get("value")) or int(step["value"]) < 0:
 		return _fail("QuickSave export requires a valid Story cursor.")
+	return _encode_context(payload)
+
+
+static func encode_system_save(payload: Variant) -> Dictionary:
+	if not payload is Dictionary or payload.get("__type__") != "CsxInstance" or payload.get("class_name") != "SystemObject" or not payload.get("fields") is Dictionary:
+		return _fail("System export requires the serialized SystemObject.")
+	return _encode_context(payload)
+
+
+static func _encode_context(payload: Dictionary) -> Dictionary:
 	var packed := pack_payload(payload)
 	if not packed.get("ok", false):
 		return packed
 	var raw: PackedByteArray = packed["data"]
 	var codec: Object = ClassDB.instantiate("YzkCodec") if ClassDB.class_exists("YzkCodec") else null
 	if codec == null or not codec.has_method("encode_native_context"):
-		return _fail("QuickSave export requires the rebuilt native codec.")
+		return _fail("Native context export requires the rebuilt native codec.")
 	var result: Dictionary = codec.encode_native_context(raw)
 	if not result.get("ok", false):
 		return result
@@ -27,7 +37,7 @@ static func encode_quick_save(payload: Variant) -> Dictionary:
 	# An independent decoder checks the assembled bitstream before writing.
 	var roundtrip: Dictionary = codec.decode_native_context(compressed, raw.size())
 	if not roundtrip.get("ok", false) or roundtrip.get("data") != raw:
-		return _fail("QuickSave export verification failed: the codec changed the payload.")
+		return _fail("Native context export verification failed: the codec changed the payload.")
 	var out := PackedByteArray()
 	out.resize(64)
 	var signature := "Entis".to_ascii_buffer()
@@ -46,7 +56,7 @@ static func encode_quick_save(payload: Variant) -> Dictionary:
 	out.encode_u32(56, out.size() - 64)
 	var verified := Context.inspect_container(out)
 	if not verified.get("ok", false):
-		return _fail("QuickSave export verification failed: invalid envelope.")
+		return _fail("Native context export verification failed: invalid envelope.")
 	return {"ok": true, "data": out, "expanded_bytes": raw.size(), "node_count": packed["node_count"]}
 
 
@@ -57,7 +67,7 @@ static func pack_payload(payload: Variant) -> Dictionary:
 		return _fail(writer.error)
 	var parsed := Context.parse_payload(writer.bytes)
 	if not parsed.get("ok", false) or parsed.get("node_count") != writer.nodes:
-		return _fail("QuickSave export verification failed: the object grammar did not round-trip.")
+		return _fail("Native context export verification failed: the object grammar did not round-trip.")
 	return {"ok": true, "data": writer.bytes, "node_count": writer.nodes}
 
 
@@ -90,13 +100,13 @@ class PayloadWriter extends RefCounted:
 
 	func _string(text: Variant, units_limit: int, allow_empty: bool = true) -> void:
 		if not text is String or text.length() > units_limit or (not allow_empty and text.is_empty()):
-			error = "QuickSave contains a missing or oversized string."
+			error = "Native context contains a missing or oversized string."
 			return
 		var raw: PackedByteArray = text.to_utf16_buffer()
 		@warning_ignore("integer_division")
 		var units := raw.size() / 2
 		if units > units_limit or raw.size() + 4 > MAX_RAW_BYTES - bytes.size():
-			error = "QuickSave string exceeds the native payload budget."
+			error = "Native context string exceeds the native payload budget."
 			return
 		_put_u32(bytes, units)
 		bytes.append_array(raw)
@@ -104,7 +114,7 @@ class PayloadWriter extends RefCounted:
 	func put_value(value: Variant, depth: int) -> void:
 		nodes += 1
 		if nodes > Context.MAX_NODES or depth > Context.MAX_DEPTH or bytes.size() > MAX_RAW_BYTES - 16:
-			error = "QuickSave exceeds the native payload, node or depth budget."
+			error = "Native context exceeds the native payload, node or depth budget."
 			return
 		if value is String:
 			bytes.append(6)
@@ -116,19 +126,19 @@ class PayloadWriter extends RefCounted:
 			bytes.encode_double(offset, value)
 		elif value is Dictionary:
 			if value.has("__ref__"):
-				error = "QuickSave contains shared or cyclic objects; native identity records are not supported."
+				error = "Native context contains shared or cyclic objects; native identity records are not supported."
 				return
 			match value.get("__type__"):
 				"Integer":
 					if not _is_int32_string(value.get("value")):
-						error = "QuickSave contains an integer outside native signed 32-bit bounds."
+						error = "Native context contains an integer outside native signed 32-bit bounds."
 						return
 					bytes.append(4)
 					_put_u32(bytes, int(value["value"]) & 0xffffffff)
 				"Array":
 					var items: Variant = value.get("items")
 					if not items is Array or items.size() > Context.MAX_NODES - nodes:
-						error = "QuickSave contains an invalid native array."
+						error = "Native context contains an invalid native array."
 						return
 					bytes.append(2)
 					_put_u32(bytes, items.size())
@@ -139,7 +149,7 @@ class PayloadWriter extends RefCounted:
 				"CsxInstance":
 					var fields: Variant = value.get("fields")
 					if not fields is Dictionary or fields.size() > mini(4096, Context.MAX_NODES - nodes):
-						error = "QuickSave contains an invalid native class record."
+						error = "Native context contains an invalid native class record."
 						return
 					bytes.append(0)
 					_string(value.get("class_name"), 256, false)
@@ -149,7 +159,7 @@ class PayloadWriter extends RefCounted:
 					var keys: Array = fields.keys()
 					for key: Variant in keys:
 						if not key is String:
-							error = "QuickSave contains a non-text field name."
+							error = "Native context contains a non-text field name."
 							return
 					keys.sort() # The original enumerates fields in name order.
 					for key: String in keys:
@@ -165,10 +175,10 @@ class PayloadWriter extends RefCounted:
 						if not error.is_empty():
 							return
 					if bytes.size() >= MAX_RAW_BYTES:
-						error = "QuickSave exceeds the native payload budget."
+						error = "Native context exceeds the native payload budget."
 						return
 					bytes.append(255)
 				_:
-					error = "QuickSave contains an unsupported project object type."
+					error = "Native context contains an unsupported project object type."
 		else:
-			error = "QuickSave contains nil, boolean, non-finite or unsupported scalar data."
+			error = "Native context contains nil, boolean, non-finite or unsupported scalar data."
