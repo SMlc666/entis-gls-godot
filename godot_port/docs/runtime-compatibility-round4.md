@@ -42,6 +42,16 @@ form (three paired runs) saw duplicate projection ticks 41/41 versus 0/46;
 projection CPU median per run 3.874→3.104 ms. Whole-callback median did not
 consistently improve, and CPU measurements are not desktop FPS or GPU proof.
 
+On original assets with Escape enabled, the previous runtime started the
+300 ms closing activation and detached the sprite in the same frame, at 0 ms
+elapsed. Only the verified owned Voice Details detach is now deferred until
+that one-shot closing fade completes. Both outgoing and parent controls
+remain non-interactive until detach; the parent then resumes normally.
+The real regression exercises three open/close cycles, monotonically
+decreasing projected opacity, one projection per callback, and no surviving
+detached wrapper. This verifies projected Control opacity, not native GPU
+pixel equality or physical keyboard behavior.
+
 ## Save routes remain separate
 
 Read-only parsing and an opt-in importer accept the prepared original
