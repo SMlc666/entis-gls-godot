@@ -1990,7 +1990,7 @@ class HostSprite extends RefCounted:
 		fields["scroll_%s_ranges" % axis] = ranges
 		return set_scroll_position(get_scroll_position(item_id, axis), item_id, axis)
 
-	func is_hit_at(x: int, y: int) -> bool:
+	func _allows_sprite_hit() -> bool:
 		if not is_enabled:
 			return false
 		var ancestor: HostSprite = self
@@ -1998,6 +1998,13 @@ class HostSprite extends RefCounted:
 			if not ancestor.is_visible or ancestor.transparency >= 256:
 				return false
 			ancestor = ancestor.parent_sprite
+		return true
+
+	func is_hit_at(x: int, y: int) -> bool:
+		# Original CSX IsHitSprite uses GetRectangle -> IsHitRect. Its
+		# logical rectangle is independent of how Godot picks GUI buttons.
+		if not _allows_sprite_hit():
+			return false
 		var render_size := get_render_size()
 		if render_size.x <= 0 or render_size.y <= 0:
 			return false
@@ -2006,6 +2013,24 @@ class HostSprite extends RefCounted:
 			return false
 		var local_point := local_to_host.affine_inverse() * Vector2(x, y)
 		return Rect2(Vector2.ZERO, Vector2(render_size)).has_point(local_point)
+
+	func accepts_projected_button_pointer(point: Vector2, bounds: Vector2) -> bool:
+		if not is_button or btn_state == "disabled" or not _allows_sprite_hit() or not Rect2(Vector2.ZERO, bounds).has_point(point):
+			return false
+		if bool(fields.get("hit_transparency", false)):
+			return true
+		# Use normal artwork for a stable hit shape: hover/pressed/focus
+		# artwork can differ. Never read back the GPU texture on pointer move.
+		var hit_image := btn_normal_img
+		if hit_image == null and btn_normal_tex == null:
+			hit_image = image
+		if hit_image == null or hit_image.is_empty() or hit_image.is_compressed():
+			return true
+		var width := hit_image.get_width()
+		var height := hit_image.get_height()
+		var x := clampi(floori(point.x * width / bounds.x), 0, width - 1)
+		var y := clampi(floori(point.y * height / bounds.y), 0, height - 1)
+		return hit_image.get_pixel(x, y).a > 0.0
 
 	func get_sprite_to_host_transform() -> Transform2D:
 		var chain: Array[HostSprite] = []

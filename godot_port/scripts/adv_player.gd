@@ -16,6 +16,16 @@ const MEI_MAX_ADVANCES_PER_TICK := 8
 const MEI_SOFT_TICK_BUDGET_USEC := 6_000
 const SAVE_LOAD_SYNC_STEP_BUDGET := 1_000_000
 
+# Participate in GUI picking, not just the pressed handler, so a miss on
+# a transparent pixel allows an underlying control to receive the pointer.
+class NativeSpriteButton extends TextureButton:
+	var sprite_ref: WeakRef
+
+	func _has_point(point: Vector2) -> bool:
+		var sprite := sprite_ref.get_ref() as CsxHostClass.HostSprite if sprite_ref != null else null
+		return sprite != null and sprite.accepts_projected_button_pointer(point, size)
+
+
 const CG_CATEGORIES: Array[Dictionary] = [
 	{"id": "EA", "name": "春日野 穹", "sub": "Kasugano Sora"},
 	{"id": "EB", "name": "依媛 奈绪", "sub": "Yorihime Nao"},
@@ -3663,7 +3673,8 @@ func _sync_host_sprite_surface(wrapper: Control, sprite: CsxHostClass.HostSprite
 	var surface: Control
 	match kind:
 		&"button":
-			var button := TextureButton.new()
+			var button := NativeSpriteButton.new()
+			button.sprite_ref = weakref(sprite)
 			button.name = "NativeButton"
 			button.ignore_texture_size = true
 			button.stretch_mode = TextureButton.STRETCH_SCALE
