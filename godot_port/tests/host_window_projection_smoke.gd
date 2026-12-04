@@ -99,6 +99,36 @@ func _run() -> void:
 	_expect(new_texture != null and new_texture.texture == sprite.texture and wrapper.get_node_or_null("NativeScroll") == null, "Slider-to-image must leave only the current visual")
 	_expect(player.host_sprite_controls[sprite.get_instance_id()] == wrapper, "HostSprite projection identity must remain stable across all transitions")
 
+	# Model the mutations made between pre- and post-VM-batch projection.
+	var adv := VM.CsxInstance.new("AdvScreen")
+	vm.globals_by_name["adv"] = adv
+	var temp := _sprite(host)
+	temp.texture = sprite.texture
+	var temp_id := temp.get_instance_id()
+	adv.set_field("sprTemp", {"transition": temp})
+	player._sync_host_window_canvas()
+	var first_fallback: TextureRect = player.adv_temp_controls.get(temp_id, null)
+	_expect(first_fallback != null and first_fallback.is_visible_in_tree(), "A new detached temp sprite must get a fallback in the same projection")
+	# On the old player, installing the fallback explicitly also reproduces
+	# simultaneous ownership once a later batch attaches the same sprite.
+	if first_fallback == null:
+		player._sync_adv_temp_sprites(adv)
+		first_fallback = player.adv_temp_controls.get(temp_id, null)
+	window.add_sprite(123, temp)
+	player._sync_host_window_canvas()
+	var temp_wrapper: Control = player.host_sprite_controls.get(temp_id, null)
+	var temp_surface: TextureRect = temp_wrapper.get_node_or_null("NativeTexture") if temp_wrapper != null else null
+	_expect(temp_surface != null and temp_surface.is_visible_in_tree() and not player.adv_temp_controls.has(temp_id), "HostWindow attach must advance ownership in the same projection")
+	if first_fallback != null:
+		_expect(first_fallback.texture == null and first_fallback.material == null and first_fallback.get_parent() == null, "Outgoing temp fallback releases references immediately")
+	window.detach_sprite(temp)
+	player._sync_host_window_canvas()
+	var detached_fallback: TextureRect = player.adv_temp_controls.get(temp_id, null)
+	_expect(detached_fallback != null and detached_fallback.is_visible_in_tree() and not player.host_sprite_controls.has(temp_id), "Temp detach must restore the fallback in the same projection")
+	adv.set_field("sprTemp", {})
+	player._sync_host_window_canvas()
+	_expect(not player.adv_temp_controls.has(temp_id) and not player.adv_temp_materials.has(temp_id), "Removing temp from Adv must retire its fallback in the same projection")
+
 	player.is_title_mode = true
 	player.scan_count = 0
 	player._sync_host_window_canvas()

@@ -1089,7 +1089,6 @@ func _update_bustups() -> void:
 	var adv = vm.globals_by_name.get("adv", null)
 	if not (adv is CsxVMReader.CsxInstance):
 		return
-	_sync_adv_temp_sprites(adv)
 	var base_sprite: Variant = adv.get_field("sprAdvBase")
 	_sync_adv_cg_sprite(adv.get_field("sprCg"))
 	var viewport_size := get_viewport_rect().size
@@ -1159,15 +1158,19 @@ func _host_tree_contains_sprite(sprite: CsxHostClass.HostSprite, target: CsxHost
 	return false
 
 
-func _sync_adv_temp_sprites(adv: CsxVMReader.CsxInstance) -> void:
+func _sync_adv_temp_sprites(adv: CsxVMReader.CsxInstance, projected_sprites: Variant = null) -> void:
 	if adv_temp_canvas == null:
 		return
 	adv_temp_layer.visible = not is_title_mode
+	var temp_value: Variant = adv.get_field("sprTemp")
+	if not (temp_value is Dictionary) or temp_value.is_empty():
+		if not adv_temp_controls.is_empty() or not adv_temp_materials.is_empty():
+			_release_adv_temp_renderer_refs()
+		return
 	var viewport_size := get_viewport_rect().size
 	var scale_factor := minf(viewport_size.x / 800.0, viewport_size.y / 600.0)
 	adv_temp_canvas.scale = Vector2.ONE * scale_factor
 	adv_temp_canvas.position = (viewport_size - Vector2(800, 600) * scale_factor) * 0.5
-	var temp_value: Variant = adv.get_field("sprTemp")
 	var seen: Dictionary = {}
 	if temp_value is Dictionary:
 		var sprites: Array[CsxHostClass.HostSprite] = []
@@ -1180,9 +1183,11 @@ func _sync_adv_temp_sprites(adv: CsxVMReader.CsxInstance) -> void:
 			seen[id] = true
 			# HostWindow is the sole renderer when the original tree owns this
 			# sprite. Keep this fallback only for sprites outside that tree.
-			if not is_title_mode and _host_window_contains_sprite(sprite):
-				_release_adv_temp_renderer_entry(id)
-				continue
+			if not is_title_mode:
+				var owned_by_host_window: bool = projected_sprites.has(id) if projected_sprites is Dictionary else _host_window_contains_sprite(sprite)
+				if owned_by_host_window:
+					_release_adv_temp_renderer_entry(id)
+					continue
 			var node: TextureRect = adv_temp_controls.get(id, null)
 			if node == null or not is_instance_valid(node):
 				node = TextureRect.new()
@@ -2847,7 +2852,7 @@ func _sync_host_window_canvas() -> bool:
 	if host_window_canvas == null or vm == null or vm.data_vars.size() <= 4:
 		_set_story_window_compositor_active(false)
 		_remove_stale_host_sprite_wrappers({})
-		_sync_current_adv_cg_sprite()
+		_sync_current_adv_surfaces({})
 		_sync_story_background_visibility()
 		return false
 	var viewport_size := get_viewport_rect().size
@@ -2861,7 +2866,7 @@ func _sync_host_window_canvas() -> bool:
 	if not (window_value is CsxHostClass.HostWindow):
 		_set_story_window_compositor_active(false)
 		_remove_stale_host_sprite_wrappers({})
-		_sync_current_adv_cg_sprite()
+		_sync_current_adv_surfaces({})
 		_sync_story_background_visibility()
 		return false
 	var window: CsxHostClass.HostWindow = window_value as CsxHostClass.HostWindow
@@ -2889,9 +2894,9 @@ func _sync_host_window_canvas() -> bool:
 		if current_focus != null and host_window_canvas.is_ancestor_of(current_focus):
 			current_focus.release_focus()
 	_remove_stale_host_sprite_wrappers(seen)
-	# Both owner candidates are reconciled after the HostWindow projection and
-	# stale-wrapper retirement, so a tree attach/detach is atomic for this frame.
-	_sync_current_adv_cg_sprite()
+	# Reconcile fallback owners against this projection, including mutations
+	# made during a VM batch. Outgoing wrappers have already retired.
+	_sync_current_adv_surfaces(seen)
 	_sync_story_background_visibility()
 	return true
 
@@ -3068,16 +3073,17 @@ func _host_window_wrapper_renders_sprite(sprite: CsxHostClass.HostSprite) -> boo
 	return false
 
 
-func _sync_current_adv_cg_sprite() -> void:
-	if vm == null:
-		if adv_cg_layer != null:
-			adv_cg_layer.visible = false
-		_release_adv_cg_renderer_refs()
-		return
-	var adv: Variant = vm.globals_by_name.get("adv", null)
+func _sync_current_adv_surfaces(projected_sprites: Dictionary) -> void:
+	var adv: Variant = vm.globals_by_name.get("adv", null) if vm != null else null
 	if adv is CsxVMReader.CsxInstance:
+		if not is_title_mode:
+			_sync_adv_temp_sprites(adv, projected_sprites)
+		elif adv_temp_layer != null:
+			adv_temp_layer.hide()
 		_sync_adv_cg_sprite(adv.get_field("sprCg"))
 	else:
+		if not adv_temp_controls.is_empty() or not adv_temp_materials.is_empty():
+			_release_adv_temp_renderer_refs()
 		if adv_cg_layer != null:
 			adv_cg_layer.visible = false
 		_release_adv_cg_renderer_refs()

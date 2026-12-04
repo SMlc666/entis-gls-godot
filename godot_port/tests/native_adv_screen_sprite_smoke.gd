@@ -329,6 +329,9 @@ func _run() -> void:
 		return
 	retained_effect_material = null
 	synthetic_mask = null
+	if not _exercise_temp_owner_handoff(player, story_window):
+		await _finish(player, save_dir, 1, "Adv transition sprite must have one owner after each HostWindow attach/detach projection")
+		return
 	if not await _exercise_stale_temp_renderer_cleanup(player):
 		await _finish(player, save_dir, 1, "A stale Adv temporary renderer must immediately release its texture/material ownership")
 		return
@@ -439,6 +442,50 @@ func _finish(player: Variant, save_dir: String, exit_status: int, message: Strin
 	else:
 		printerr("FAIL ", message)
 	quit(exit_status)
+
+
+func _exercise_temp_owner_handoff(player: Variant, window: Host.HostWindow) -> bool:
+	var adv: CsxVM.CsxInstance = player.vm.globals_by_name.get("adv", null)
+	if adv == null:
+		return false
+	var old_temps: Variant = adv.get_field("sprTemp")
+	var temp := Host.HostSprite.new(0, player.host)
+	var image := Image.create(4, 4, false, Image.FORMAT_RGBA8)
+	image.fill(Color.WHITE)
+	temp.texture = ImageTexture.create_from_image(image)
+	temp.size = image.get_size()
+	temp.is_visible = true
+	var id := temp.get_instance_id()
+	adv.set_field("sprTemp", {"same_projection_handoff": temp})
+	player._sync_host_window_canvas()
+	var fallback: TextureRect = player.adv_temp_controls.get(id, null)
+	var before: bool = fallback != null and fallback.is_visible_in_tree() and fallback.texture == temp.texture
+
+	window.add_sprite(123, temp)
+	player._sync_host_window_canvas()
+	var wrapper: Control = player.host_sprite_controls.get(id, null)
+	var host_texture: TextureRect = wrapper.get_node_or_null("NativeTexture") if wrapper != null else null
+	var attached: bool = (
+		host_texture != null and host_texture.is_visible_in_tree() and host_texture.texture == temp.texture
+		and not player.adv_temp_controls.has(id) and not player.adv_temp_materials.has(id)
+		and fallback != null and fallback.get_parent() == null and fallback.texture == null and fallback.material == null
+	)
+
+	window.detach_sprite(temp)
+	player._sync_host_window_canvas()
+	var new_fallback: TextureRect = player.adv_temp_controls.get(id, null)
+	var detached: bool = (
+		new_fallback != null and new_fallback.is_visible_in_tree() and new_fallback.texture == temp.texture
+		and not player.host_sprite_controls.has(id) and host_texture != null and host_texture.texture == null
+	)
+	adv.set_field("sprTemp", old_temps)
+	player._sync_host_window_canvas()
+	var removed: bool = not player.adv_temp_controls.has(id) and not player.adv_temp_materials.has(id)
+	if before and attached and detached and removed:
+		print("TEMP_OWNERSHIP fallback=1 HostWindow=1 restore_fallback=1 outgoing_refs_cleared=true same_projection=true")
+		return true
+	printerr("FAIL Adv temp ownership before=%s attached=%s detached=%s removed=%s" % [str(before), str(attached), str(detached), str(removed)])
+	return false
 
 
 func _exercise_stale_temp_renderer_cleanup(player: Variant) -> bool:
