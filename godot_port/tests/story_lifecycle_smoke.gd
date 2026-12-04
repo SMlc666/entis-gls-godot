@@ -24,6 +24,7 @@ func _run() -> void:
 		return
 	var csx_path := game_dir.path_join("system/yosuga.csx")
 	var noa_path := game_dir.path_join("data1.noa")
+	_profile_snapshot("baseline", 0)
 	var original_hashes := [FileAccess.get_sha256(csx_path), FileAccess.get_sha256(noa_path)]
 	var metric_samples: Array[Dictionary] = []
 	for session_index in range(session_count):
@@ -31,6 +32,7 @@ func _run() -> void:
 			quit(1)
 			return
 		var metrics := _performance_snapshot()
+		_profile_snapshot("drained", session_index + 1)
 		metric_samples.append(metrics)
 		print("LIFECYCLE_METRICS session=%d objects=%d resources=%d nodes=%d static_memory_bytes=%d" % [session_index + 1, metrics.objects, metrics.resources, metrics.nodes, metrics.static_memory_bytes])
 		print("Completed and drained Story session %d/%d" % [session_index + 1, session_count])
@@ -42,6 +44,7 @@ func _run() -> void:
 		var first: Dictionary = metric_samples[0]
 		var last: Dictionary = metric_samples[metric_samples.size() - 1]
 		print("LIFECYCLE_METRIC_DRIFT sessions=%d objects=%d resources=%d nodes=%d static_memory_bytes=%d (diagnostic; not a leak verdict)" % [session_count, int(last.objects) - int(first.objects), int(last.resources) - int(first.resources), int(last.nodes) - int(first.nodes), int(last.static_memory_bytes) - int(first.static_memory_bytes)])
+	_profile_snapshot("final", session_count)
 	print("PASS %d original-CSX Story sessions initialized, waited for input, released host/VM roots, and shut down cleanly; source hashes unchanged" % session_count)
 	quit(0)
 
@@ -62,6 +65,17 @@ func _performance_snapshot() -> Dictionary:
 		"nodes": int(Performance.get_monitor(Performance.OBJECT_NODE_COUNT)),
 		"static_memory_bytes": int(Performance.get_monitor(Performance.MEMORY_STATIC)),
 	}
+
+func _profile_snapshot(stage: String, session: int) -> void:
+	if OS.get_environment("Y2K_STORY_LIFECYCLE_PROFILE") != "1":
+		return
+	var metrics := _performance_snapshot()
+	var static_high_water := int(Performance.get_monitor(Performance.MEMORY_STATIC_MAX))
+	print("LIFECYCLE_PROFILE stage=%s session=%d objects=%d resources=%d nodes=%d static_memory_bytes=%d static_memory_hwm_bytes=%d" % [
+		stage, session, metrics.objects, metrics.resources, metrics.nodes,
+		metrics.static_memory_bytes, static_high_water,
+	])
+
 
 
 func _run_story_session(game_dir: String, session_index: int) -> bool:
@@ -100,6 +114,7 @@ func _run_story_session(game_dir: String, session_index: int) -> bool:
 		printerr("FAIL Story session %d reached input wait without a Host/VM owner" % session_index)
 		await _dispose_player(player, save_dir)
 		return false
+	_profile_snapshot("active", session_index + 1)
 	var host_ref: WeakRef = weakref(host)
 	var vm_ref: WeakRef = weakref(vm)
 	await _dispose_player(player, save_dir)

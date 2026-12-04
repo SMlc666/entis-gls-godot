@@ -3,11 +3,13 @@ set -euo pipefail
 
 usage() {
   cat <<'EOF'
-Usage: run_native_real_resource_smokes.sh <original-game-directory>
+Usage: run_native_real_resource_smokes.sh [--profile-lifecycle] <original-game-directory>
 
 Runs the fixed real-resource native runtime smoke allowlist against an isolated,
 read-only staged copy of the game and Godot project. The original game directory
 is used only to validate/copy resources and compare before/after manifests.
+With --profile-lifecycle, replace the normal allowlist with bounded Story
+lifecycle rounds and report Godot memory counters plus Linux RSS/PSS samples.
 
 Set GODOT_BIN to select Godot 4.7. Run roots default to disk-backed /home;
 Y2K_RUN_PARENT can explicitly select a writable, allowlisted disk directory
@@ -16,6 +18,11 @@ the unprivileged child when run as root; Y2K_KEEP_TEST_ARTIFACTS=1 retains artif
 EOF
 }
 
+PROFILE_LIFECYCLE=false
+if [[ "${1:-}" == --profile-lifecycle ]]; then
+  PROFILE_LIFECYCLE=true
+  shift
+fi
 if (($# != 1)); then
   usage >&2
   exit 2
@@ -362,6 +369,30 @@ if [[ "$RUN_AS_UNPRIVILEGED" -eq 1 ]]; then
 else
   printf 'RUNNER_SECURITY child_user=%s staged_game_readonly_by_mode=true staged_project_source_readonly_by_mode=true staged_godot_cache_writable=true source_metadata_guard=true; same-owner chmod is possible\n' "$(id -un)"
 fi
+if [[ "$PROFILE_LIFECYCLE" == true ]]; then
+  if ! command -v python3 >/dev/null 2>&1; then
+    echo "FAIL Python 3 is required for the lifecycle profiler" >&2
+    exit 2
+  fi
+  profile_report="$RUN_ROOT/reports/story-lifecycle-profile.log"
+  if run_as_test_user bash -c 'cd -- "$1" || exit 125; shift; exec "$@"' _ "$PROJECT_COPY" \
+      env HOME="$RUN_ROOT/home" TMPDIR="$RUN_ROOT/tmp" \
+      XDG_CONFIG_HOME="$RUN_ROOT/xdg-config" XDG_DATA_HOME="$RUN_ROOT/xdg-data" \
+      XDG_CACHE_HOME="$RUN_ROOT/xdg-cache" XDG_STATE_HOME="$RUN_ROOT/xdg-state" \
+      YOSUGA_GAME_DIR="$GAME_COPY" GODOT_SILENCE_ROOT_WARNING=1 PYTHONDONTWRITEBYTECODE=1 \
+      timeout --signal=TERM --kill-after=10s 300s \
+      python3 tests/profile_story_lifecycle.py "$GODOT_BIN" "$GAME_COPY" > "$profile_report" 2>&1; then
+    cat -- "$profile_report"
+    printf 'PASS isolated Story lifecycle profiling rounds.\n' >> "$RUN_ROOT/reports/summary.txt"
+    exit 0
+  else
+    profile_status=$?
+    cat -- "$profile_report" >&2
+    printf 'FAIL Story lifecycle profiler exited %d; report: %s\n' "$profile_status" "$profile_report" >&2
+    exit 1
+  fi
+fi
+
 tests=(native_title_player native_story_compositor native_story_selection native_story_config native_adv_screen_sprite mei_fullstream bustup)
 status=0
 for name in "${tests[@]}"; do
