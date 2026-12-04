@@ -29,6 +29,7 @@ case "$mode" in
       mei_catchup_budget
       native_alpha_mask_contract
       native_input_cancel
+      native_save_context
       native_message_rendering
       native_sprite_error_contract
       native_sprite_methods
