@@ -28,8 +28,10 @@ case "$mode" in
       host_window_projection
       mei_catchup_budget
       native_alpha_mask_contract
+      native_message_rendering
       native_sprite_error_contract
       native_sprite_methods
+      native_sprite_pointer_hit
       native_video_fallback_shutdown
       portable_format_fixture
       resource_lifecycle
