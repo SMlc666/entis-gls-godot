@@ -107,6 +107,13 @@ var csx_script_path: String = ""
 var host: CsxHostClass = null
 var vm: CsxVMReader = null
 var settings_state = PlayerSettingsState.new()
+var native_config_needs_save := false
+const NATIVE_CONFIG_AUDIO := {
+	"bgm": ["volBgm", "SetBgmVolume"],
+	"se": ["volSe", "SetSeVolume"],
+	"system": ["volSysSe", "SetSysSeVolume"],
+	"voice": ["volVoice", "SetVoiceVolume"],
+}
 var runtime_shutdown: bool = false
 
 # UI Nodes
@@ -808,7 +815,7 @@ func _start_engine() -> void:
 	host.voice_player = voice_player
 	host.audio_right_players = audio_right_players
 	_restore_player_settings()
-	_apply_config_state()
+	_apply_config_state(false)
 
 	host.dialogue_updated.connect(_on_dialogue_updated)
 	host.message_output.connect(_on_message_output)
@@ -856,8 +863,8 @@ func _start_engine() -> void:
 		message_label.text = "[color=#e06c75]SetupAdvScreen() 失败: %s[/color]" % setup_res.get("error", "")
 		return
 
-	# Native Initialize() may set Entis category master volumes. Restore the
-	# user's persisted settings after it has finished, before script playback.
+	# Shared volumes come from native config; project mute is a separate mixer overlay.
+	_sync_fallback_audio_from_native()
 	_apply_config_state()
 	is_initialized = true
 
@@ -4165,22 +4172,22 @@ func _apply_config_skin() -> void:
 
 
 func _on_cfg_bgm_vol_changed(val: float) -> void:
-	settings_state.set_audio_volume("bgm", val)
+	_set_fallback_audio_volume("bgm", val)
 	_apply_audio_channel("BGM", bgm_player)
 
 
 func _on_cfg_se_vol_changed(val: float) -> void:
-	settings_state.set_audio_volume("se", val)
+	_set_fallback_audio_volume("se", val)
 	_apply_audio_channel("SE", se_player)
 
 
 func _on_cfg_system_vol_changed(val: float) -> void:
-	settings_state.set_audio_volume("system", val)
+	_set_fallback_audio_volume("system", val)
 	_apply_audio_channel("SYSTEM", system_player)
 
 
 func _on_cfg_voice_vol_changed(val: float) -> void:
-	settings_state.set_audio_volume("voice", val)
+	_set_fallback_audio_volume("voice", val)
 	_apply_audio_channel("VOICE", voice_player)
 
 
@@ -4194,6 +4201,50 @@ func _on_cfg_auto_delay_changed(val: float) -> void:
 	auto_timer = 0.0
 
 
+func _native_audio_config(channel: String) -> CsxVMReader.CsxInstance:
+	if vm == null or not NATIVE_CONFIG_AUDIO.has(channel) or not vm.has_function("SaveConfigData"):
+		return null
+	var names: Array = NATIVE_CONFIG_AUDIO[channel]
+	if not vm.has_function(names[1]):
+		return null
+	var config: Variant = vm.globals_by_name.get("cnfObj")
+	if not config is CsxVMReader.CsxInstance:
+		return null
+	var v: Variant = config.get_field(names[0])
+	if not (v is int or v is float) or not is_finite(float(v)) or float(v) < 0.0 or float(v) > 1.0:
+		return null
+	return config
+
+
+func _sync_fallback_audio_from_native() -> void:
+	for channel: String in NATIVE_CONFIG_AUDIO:
+		var config := _native_audio_config(channel)
+		if config != null:
+			settings_state.set_audio_volume(channel, float(config.get_field(NATIVE_CONFIG_AUDIO[channel][0])))
+
+
+func _set_fallback_audio_volume(channel: String, value: float) -> void:
+	if not is_finite(value):
+		return
+	var config := _native_audio_config(channel)
+	if config == null:
+		settings_state.set_audio_volume(channel, value)
+		return
+	var names: Array = NATIVE_CONFIG_AUDIO[channel]
+	var before := float(config.get_field(names[0]))
+	var desired := roundf(clampf(value, 0.0, 1.0) * 256.0) / 256.0
+	if not is_equal_approx(before, desired):
+		var result := vm.call_function_sync(names[1], [desired], 100_000)
+		var observed: Variant = config.get_field(names[0])
+		if not result.get("ok", false) or not (observed is int or observed is float) or not is_equal_approx(float(observed), desired):
+			push_warning("Native volume update failed for %s: %s" % [channel, result.get("error", "value not applied")])
+			_apply_config_state(false)
+			return
+		native_config_needs_save = true
+	settings_state.set_audio_volume(channel, desired)
+	_apply_config_state(false)
+
+
 func _apply_audio_channel(channel: String, fallback_player: AudioStreamPlayer) -> void:
 	var volume := settings_state.audio_volume(channel)
 	var muted := settings_state.is_muted(channel)
@@ -4201,6 +4252,9 @@ func _apply_audio_channel(channel: String, fallback_player: AudioStreamPlayer) -
 	if host != null and host.has_method("set_audio_total_volume"):
 		var effective_volume := 0.0 if muted else volume
 		var play_type := int({"BGM": CsxHostClass.AUDIO_PLAY_TYPE_MUSIC, "SE": CsxHostClass.AUDIO_PLAY_TYPE_SOUND, "VOICE": CsxHostClass.AUDIO_PLAY_TYPE_VOICE, "SYSTEM": CsxHostClass.AUDIO_PLAY_TYPE_SYSTEM}.get(channel.to_upper(), CsxHostClass.AUDIO_PLAY_TYPE_NONE))
+		if _native_audio_config(channel.to_lower()) != null:
+			host.set_project_audio_muted(play_type, muted)
+			return
 		handled_by_host = bool(host.call("set_audio_total_volume", play_type, effective_volume))
 	if handled_by_host:
 		return
@@ -4211,24 +4265,29 @@ func _apply_audio_channel(channel: String, fallback_player: AudioStreamPlayer) -
 		env_se_player.volume_db = volume_db
 
 
-func _apply_config_state() -> void:
+func _apply_config_state(apply_audio: bool = true) -> void:
 	steps_per_frame = settings_state.message_speed()
 	if cfg_slider_bgm != null:
+		cfg_slider_bgm.step = (1.0 / 256.0) if _native_audio_config("bgm") != null else 0.02
 		cfg_slider_bgm.set_value_no_signal(settings_state.audio_volume("bgm"))
 	if cfg_slider_se != null:
+		cfg_slider_se.step = (1.0 / 256.0) if _native_audio_config("se") != null else 0.02
 		cfg_slider_se.set_value_no_signal(settings_state.audio_volume("se"))
 	if cfg_slider_system != null:
+		cfg_slider_system.step = (1.0 / 256.0) if _native_audio_config("system") != null else 0.02
 		cfg_slider_system.set_value_no_signal(settings_state.audio_volume("system"))
 	if cfg_slider_voice != null:
+		cfg_slider_voice.step = (1.0 / 256.0) if _native_audio_config("voice") != null else 0.02
 		cfg_slider_voice.set_value_no_signal(settings_state.audio_volume("voice"))
 	if cfg_slider_speed != null:
 		cfg_slider_speed.set_value_no_signal(float(settings_state.message_speed()))
 	if cfg_slider_auto_speed != null:
 		cfg_slider_auto_speed.set_value_no_signal(settings_state.auto_delay_seconds())
-	_apply_audio_channel("BGM", bgm_player)
-	_apply_audio_channel("SE", se_player)
-	_apply_audio_channel("SYSTEM", system_player)
-	_apply_audio_channel("VOICE", voice_player)
+	if apply_audio:
+		_apply_audio_channel("BGM", bgm_player)
+		_apply_audio_channel("SE", se_player)
+		_apply_audio_channel("SYSTEM", system_player)
+		_apply_audio_channel("VOICE", voice_player)
 	_refresh_mute_indicators()
 
 
@@ -4269,6 +4328,8 @@ func _toggle_voice_mute() -> void:
 
 func _on_config_default_pressed() -> void:
 	settings_state.reset_defaults()
+	for channel: String in NATIVE_CONFIG_AUDIO:
+		_set_fallback_audio_volume(channel, settings_state.audio_volume(channel))
 	_apply_config_state()
 
 
@@ -4288,6 +4349,14 @@ func _restore_player_settings() -> void:
 func _persist_player_settings() -> void:
 	if host == null:
 		return
+	if native_config_needs_save and vm != null:
+		var config: Variant = vm.globals_by_name.get("cnfObj")
+		# SaveConfigData uses the same host SaveObject route. Check the actual
+		# persistence result rather than assuming the CSX wrapper returned it.
+		if config is CsxVMReader.CsxInstance and host.save_object_file("config.dat", config):
+			native_config_needs_save = false
+		else:
+			push_warning("Native config could not be persisted: " + host.last_error)
 	var values := settings_state.to_dictionary()
 	values["voice_char_mutes"] = voice_char_mutes
 	host.write_save_atomically(host.get_save_path("player-settings.json"), JSON.stringify(values))
@@ -4386,6 +4455,14 @@ func _disconnect_host_callback(signal_name: String, method_name: String) -> void
 func _open_config_modal() -> void:
 	if config_panel == null:
 		return
+	# The native modal owns its own input and persists on exit. Do not layer
+	# a second writer on top of it when Escape is pressed.
+	if vm != null:
+		for frame in vm.call_stack:
+			if frame.name == "ConfigWindow::run":
+				return
+	_sync_fallback_audio_from_native()
+	_apply_config_state()
 	is_config_open = true
 	config_panel.visible = true
 	print("[AdvPlayer] Opened project-owned Config fallback modal.")
@@ -5663,6 +5740,7 @@ func _open_appreciation_modal() -> void:
 	if is_title_mode:
 		host_window_layer.hide()
 
+	_sync_fallback_audio_from_native()
 	bgm_vol_slider.set_value_no_signal(settings_state.audio_volume("bgm") * 100.0)
 	bgm_vol_label.text = "%d%%" % roundi(bgm_vol_slider.value)
 	_switch_app_mode(app_mode)

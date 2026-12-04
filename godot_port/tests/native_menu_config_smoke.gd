@@ -133,11 +133,16 @@ func _init() -> void:
 	expect(player.skip_mode == false, "skip_mode must be false")
 	print("  Auto and Skip toggle interactions verified.")
 
+	# Native setter is the same one invoked by ConfigWindow slider events.
+	var native_config: Variant = player.vm.globals_by_name.get("cnfObj")
+	expect(player.vm.call_function_sync("SetBgmVolume", [0.625], 100_000).get("ok", false), "Native script must accept the BGM change")
+	player.host.set_audio_total_volume(CsxHostClass.AUDIO_PLAY_TYPE_MUSIC, 0.75)
 	# Test Config Window
 	player.config_button.emit_signal("pressed")
 	expect(player.is_config_open == true, "is_config_open must be true")
 	expect(player.config_panel.visible == true, "config_panel must be visible")
 	expect(player._is_story_paused(), "Opening Config must pause story execution")
+	expect(is_equal_approx(player.cfg_slider_bgm.value, 0.625), "Fallback slider must mirror native volume on open")
 
 	var cfg_win_box: Control = player.config_panel.find_child("ConfigWindowBox", true, false)
 	expect(cfg_win_box != null, "ConfigWindowBox must exist")
@@ -155,24 +160,30 @@ func _init() -> void:
 
 	# Test BGM volume slider
 	player.cfg_slider_bgm.value = 0.5
-	expect(is_equal_approx(player.host.get_audio_total_volume(CsxHostClass.AUDIO_PLAY_TYPE_MUSIC), 0.5), "BGM slider must update the SDK Music master volume")
-	player.cfg_slider_system.value = 0.36
-	expect(is_equal_approx(player.settings_state.audio_volume("system"), 0.36), "System slider must update settings state")
-	expect(is_equal_approx(player.host.get_audio_total_volume(CsxHostClass.AUDIO_PLAY_TYPE_SYSTEM), 0.36), "System slider must update the SDK System master volume")
+	expect(is_equal_approx(float(native_config.get_field("volBgm")), 0.5), "Fallback BGM slider must update native cnfObj through its setter")
+	expect(is_equal_approx(player.host.get_audio_total_volume(CsxHostClass.AUDIO_PLAY_TYPE_MUSIC), 0.75), "Fallback must preserve a separate native BGM master gain")
+	player.cfg_slider_system.value = 0.375
+	expect(is_equal_approx(player.settings_state.audio_volume("system"), 0.375), "System slider must update settings state")
+	expect(is_equal_approx(float(native_config.get_field("volSysSe")), 0.375), "System slider must update native system volume")
+	player.cfg_slider_se.value = 0.4375
+	expect(is_equal_approx(float(native_config.get_field("volSe")), 0.4375), "Fallback slider must update native SE volume")
+	player.cfg_slider_voice.value = 0.5625
+	expect(is_equal_approx(float(native_config.get_field("volVoice")), 0.5625), "Fallback slider must update native voice volume")
 	player.cfg_slider_auto_speed.value = 4.2
 	expect(is_equal_approx(player.settings_state.auto_delay_seconds(), 4.2), "Auto delay slider must update the active delay")
 
 	# Reset while system audio is muted to verify the state is applied before UI values.
 	player.cfg_check_system.emit_signal("pressed")
 	expect(player.settings_state.is_muted("system"), "System mute toggle must update settings state")
-	expect(is_zero_approx(player.host.get_audio_total_volume(CsxHostClass.AUDIO_PLAY_TYPE_SYSTEM)), "System mute toggle must silence the SDK System category")
+	player.host.set_audio_total_volume(CsxHostClass.AUDIO_PLAY_TYPE_SYSTEM, 0.42)
+	expect(is_zero_approx(player.host._effective_audio_category_gain(CsxHostClass.AUDIO_PLAY_TYPE_SYSTEM)), "Project mute must hold even if native code updates master gain")
 	var default_button: TextureButton = cfg_win_box.find_child("ID_DEFAULT", true, false)
 	expect(default_button != null, "ID_DEFAULT button must exist in ConfigWindowBox")
 	default_button.emit_signal("pressed")
 	expect(not player.settings_state.is_muted("system"), "Default settings must clear system mute")
-	expect(is_equal_approx(player.settings_state.audio_volume("system"), 0.8), "Default system volume must be restored")
-	expect(is_equal_approx(player.host.get_audio_total_volume(CsxHostClass.AUDIO_PLAY_TYPE_SYSTEM), 0.8), "Default action must restore the SDK System master volume")
-	expect(is_equal_approx(player.cfg_slider_system.value, 0.8), "Default action must restore system slider")
+	expect(is_equal_approx(player.settings_state.audio_volume("system"), 205.0 / 256.0), "Default system volume must be restored")
+	expect(is_equal_approx(player.host._effective_audio_category_gain(CsxHostClass.AUDIO_PLAY_TYPE_SYSTEM), 0.42), "Unmuting must restore the native system master gain")
+	expect(is_equal_approx(player.cfg_slider_system.value, 205.0 / 256.0), "Default action must restore system slider")
 	expect(is_equal_approx(player.settings_state.auto_delay_seconds(), 2.0), "Default auto delay must be restored")
 	expect(is_equal_approx(player.cfg_slider_auto_speed.value, 2.0), "Default action must restore auto delay slider")
 
@@ -190,11 +201,15 @@ func _init() -> void:
 	print("  Native Config Modal verified: (532x552), sliders, mute toggles, open/close.")
 
 	player._open_config_modal()
-	player.cfg_slider_bgm.value = 0.32
+	player.cfg_slider_bgm.value = 0.3125
 	player.cfg_slider_auto_speed.value = 4.2
 	player.cfg_check_system.emit_signal("pressed")
 	player._toggle_character_voice("ID_SORA")
 	btn_end.emit_signal("pressed")
+	var json_path: String = player.host.get_save_path("player-settings.json")
+	var json_snapshot: Dictionary = player.host.read_save_snapshot(json_path, false, true).get("payload", {})
+	json_snapshot["bgm_volume"] = 0.9375
+	expect(player.host.write_save_atomically(json_path, JSON.stringify(json_snapshot)), "Deliberately stale JSON fixture must be written")
 	player.free()
 	var restarted = scene_res.instantiate()
 	restarted.game_dir = game_dir
@@ -205,9 +220,10 @@ func _init() -> void:
 		await process_frame
 		frames += 1
 	expect(restarted.is_initialized, "Player must initialize again from the same save directory")
-	expect(is_equal_approx(restarted.cfg_slider_bgm.value, 0.32), "BGM slider must restore after restarting")
+	expect(is_equal_approx(restarted.cfg_slider_bgm.value, 0.3125), "BGM slider must restore after restarting")
 	expect(is_equal_approx(restarted.cfg_slider_auto_speed.value, 4.2), "Auto delay must restore after restarting")
-	expect(is_zero_approx(restarted.host.get_audio_total_volume(CsxHostClass.AUDIO_PLAY_TYPE_SYSTEM)), "System mute must restore after restarting")
+	expect(is_equal_approx(float(restarted.vm.globals_by_name["cnfObj"].get_field("volBgm")), 0.3125), "Fallback change must persist in native config.dat independently of JSON")
+	expect(is_zero_approx(restarted.host._effective_audio_category_gain(CsxHostClass.AUDIO_PLAY_TYPE_SYSTEM)), "Project system mute must restore after restarting")
 	expect(restarted.host != null and restarted.host.voice_char_mutes.get("ID_SORA", false), "Character mute must restore after restarting")
 	restarted.free()
 

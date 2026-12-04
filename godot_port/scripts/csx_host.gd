@@ -64,6 +64,7 @@ var cached_media_budget_bytes := DEFAULT_CACHED_MEDIA_BUDGET_BYTES
 var audio_players: Dictionary = {}
 var audio_right_players: Dictionary = {}
 var audio_total_volumes: Dictionary = {0: 1.0, 1: 1.0, 2: 1.0, 3: 1.0}
+var project_audio_mutes: Dictionary = {}
 var bgm_player: AudioStreamPlayer = null
 var env_se_player: AudioStreamPlayer = null
 var se_player: AudioStreamPlayer = null
@@ -3890,7 +3891,7 @@ func _default_audio_play_type(channel: String) -> int:
 func set_resource_audio_volume(channel: String, resource_volume: float, resource_volume_right: float = -1.0, play_type: int = -2, resource_name: String = "") -> bool:
 	if play_type == -2:
 		play_type = _default_audio_play_type(channel)
-	var factor := float(audio_total_volumes.get(play_type, 1.0)) if play_type in [0, 1, 2, 3] else 1.0
+	var factor := _effective_audio_category_gain(play_type)
 	var player := _audio_player_for_channel(channel)
 	if player == null:
 		return false
@@ -3962,7 +3963,7 @@ func ensure_dual_channel_playback(channel: String) -> bool:
 		right_player.play(float(position) / source.mix_rate)
 		player.stream_paused = was_paused
 		right_player.stream_paused = was_paused
-	var factor := float(audio_total_volumes.get(play_type, 1.0)) if play_type in [0, 1, 2, 3] else 1.0
+	var factor := _effective_audio_category_gain(play_type)
 	_set_audio_player_volume(player, left_volume * factor)
 	_set_audio_player_volume(right_player, right_volume * factor)
 	return true
@@ -3988,13 +3989,31 @@ func set_audio_total_volume(play_type: int, linear_volume: float) -> bool:
 	if play_type not in [0, 1, 2, 3]:
 		return true # Entis treats unknown total-volume selectors as unity/no-op.
 	audio_total_volumes[play_type] = volume
+	_refresh_audio_category_gain(play_type)
+	return true
+
+
+func set_project_audio_muted(play_type: int, muted: bool) -> void:
+	if play_type not in [0, 1, 2, 3] or bool(project_audio_mutes.get(play_type, false)) == muted:
+		return
+	if muted:
+		project_audio_mutes[play_type] = true
+	else:
+		project_audio_mutes.erase(play_type)
+	_refresh_audio_category_gain(play_type)
+
+
+func _effective_audio_category_gain(play_type: int) -> float:
+	return 0.0 if bool(project_audio_mutes.get(play_type, false)) else float(audio_total_volumes.get(play_type, 1.0))
+
+
+func _refresh_audio_category_gain(play_type: int) -> void:
 	for channel in ["bgm", "env_se", "se", "voice", "system"]:
 		var player := _audio_player_for_channel(channel)
 		if player != null and player.stream != null and int(player.get_meta("csx_play_type", -1)) == play_type:
 			var resource_volume_left := float(player.get_meta("csx_resource_volume_left", player.get_meta("csx_resource_volume", 1.0)))
 			var resource_volume_right := float(player.get_meta("csx_resource_volume_right", resource_volume_left))
 			set_resource_audio_volume(channel, resource_volume_left, resource_volume_right, play_type, str(player.get_meta("csx_audio_name", "")))
-	return true
 
 
 func get_audio_channel_volume(channel: String) -> float:

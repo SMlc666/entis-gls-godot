@@ -113,6 +113,11 @@ func _run() -> void:
 		await _fail_after_cleanup(player, save_dir, original_hashes, "Story ID_CONFIG must use the original CSX ConfigWindow, not the title or project-owned fallback state")
 		return
 
+	player._open_config_modal()
+	if player.is_config_open or player.config_panel.visible:
+		await _fail_after_cleanup(player, save_dir, original_hashes, "Project fallback must not open over the active native ConfigWindow")
+		return
+
 	var bgm_slider_sprite := _find_form_item(config_page.children, "ID_VOL_BGM")
 	var bgm_slider_wrapper: Control = player.host_sprite_controls.get(bgm_slider_sprite.get_instance_id(), null) if bgm_slider_sprite != null else null
 	var bgm_slider: Range = bgm_slider_wrapper.get_node_or_null("NativeScroll") as Range if bgm_slider_wrapper != null else null
