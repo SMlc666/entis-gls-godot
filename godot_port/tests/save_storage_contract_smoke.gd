@@ -206,6 +206,7 @@ func _run() -> void:
 	source_sprite.is_visible = true
 	source_sprite.transparency = 12
 	source_sprite.fields = {"checked": true, "page": 3, "metadata": {"label": "fixture"}}
+	source_sprite.fields["extra_button_image_sources"] = {"pushed_focus": source_sprite.button_image_sources["focus"].duplicate(true)}
 	var source_sprite_child = CsxHostClass.HostSprite.new(8, host)
 	source_sprite_child.filename = "child.fixture"
 	source_sprite_child.position = Vector2i(5, 9)
@@ -273,6 +274,8 @@ func _run() -> void:
 		expect(restored_sprite.tone_filter is CsxHostClass.HostToneFilter and restored_sprite.tone_filter.filter_type == "CUSTOM" and restored_sprite.tone_filter.tone.is_equal_approx(Color(0.25, 0.5, 0.75, 1.0)), "HostSprite tone filter parameters must round-trip")
 		expect(restored_sprite.tone_filter.red_table == source_tone_filter.red_table and restored_sprite.tone_filter.green_table == source_tone_filter.green_table and restored_sprite.tone_filter.blue_table == source_tone_filter.blue_table and restored_sprite.tone_filter.alpha_table == source_tone_filter.alpha_table, "Tone filter LUTs must round-trip exactly")
 		expect(restored_sprite.btn_normal_tex != null and restored_sprite.btn_focus_tex != null and restored_sprite.btn_pushed_tex != null and restored_sprite.btn_disabled_tex != null and restored_sprite.texture == restored_sprite.btn_focus_tex, "Button states must rebuild textures from resource descriptors and restore selected state")
+		expect(restored_sprite.button_image_sources.size() == 4 and restored_sprite.button_extra_textures.get("pushed_focus") is Texture2D,
+			"Extra authored art must round-trip using optional sprite fields without expanding the legacy four-state descriptor table")
 		expect(restored_sprite.is_visible and restored_sprite.transparency == 12, "HostSprite visibility state must round-trip")
 		expect(restored_sprite.children.size() == 1 and restored_sprite.children[0].parent_sprite == restored_sprite and restored_sprite.children[0].position == Vector2i(5, 9), "HostSprite child hierarchy must round-trip with repaired weak parent links")
 		expect(is_same(restored_sprite.children, restored_sprite.fields.get("children_alias")), "HostSprite child array identity must survive restoration when another field aliases it")
