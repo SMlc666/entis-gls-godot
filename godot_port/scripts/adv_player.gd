@@ -921,7 +921,6 @@ func _process(delta: float) -> void:
 	host.advance_sprite_animations(delta)
 	_update_native_dialogue_transform()
 	_update_bustups(false)
-	_sync_host_window_canvas()
 
 	# Handle blinking advance indicator
 	indicator_timer += delta * 4.0
@@ -961,7 +960,10 @@ func _process(delta: float) -> void:
 		if is_recollect_mode and not recollect_exit_failed and (vm.is_halted or not is_running):
 			_end_scene_recollection()
 			return
-		_sync_host_window_canvas()
+	# Animation and any synchronous CSX mutations are ready to present.
+	# Project the final tree once, not the pre- and post-command trees
+	# inside the same Godot callback.
+	_sync_host_window_canvas()
 
 
 func _is_story_paused() -> bool:
