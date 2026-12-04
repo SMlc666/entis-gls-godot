@@ -1228,7 +1228,9 @@ class HostResourceManager extends RefCounted:
 					continue
 				var art := _resolve_skin_image(spec)
 				if not art.is_empty():
-					btn_spr.button_image_sources[state_name] = _skin_image_descriptor(spec)
+					var extras: Dictionary = btn_spr.fields.get("extra_button_image_sources", {})
+					extras[state_name] = _skin_image_descriptor(spec)
+					btn_spr.fields["extra_button_image_sources"] = extras
 					btn_spr.button_extra_textures[state_name] = art["texture"]
 
 			btn_spr.is_visible = true
@@ -5473,7 +5475,7 @@ func _validate_encoded_button_sources(value: Variant, state: Dictionary) -> bool
 	if not sources is Dictionary:
 		return false
 	for state_name in sources.keys():
-		if state_name not in ["normal", "focus", "pushed", "disabled"] and state_name not in HostSprite.EXTRA_BUTTON_ART:
+		if state_name not in ["normal", "focus", "pushed", "disabled"]:
 			return false
 		var descriptor: Variant = sources[state_name]
 		if descriptor is Dictionary and descriptor.get("__type__") == "Dictionary":
@@ -6444,14 +6446,15 @@ static func _set_restore_error(context: Dictionary, message: String) -> void:
 
 
 static func _restore_sprite_button_images(sprite: HostSprite, context: Dictionary) -> void:
-	if sprite.button_image_sources.is_empty():
+	var extra: Variant = sprite.fields.get("extra_button_image_sources", {})
+	if sprite.button_image_sources.is_empty() and (not extra is Dictionary or extra.is_empty()):
 		return
 	if sprite.host == null:
 		if context.get("strict_resources", false):
 			_set_restore_error(context, "无法恢复 HostSprite 按钮图像：VM 未绑定 Host。")
 		return
 	for state_name in ["normal", "focus", "pushed", "disabled"] + HostSprite.EXTRA_BUTTON_ART:
-		var descriptor: Variant = sprite.button_image_sources.get(state_name, {})
+		var descriptor: Variant = sprite.button_image_sources.get(state_name, {}) if state_name not in HostSprite.EXTRA_BUTTON_ART else (extra.get(state_name, {}) if extra is Dictionary else {})
 		if not descriptor is Dictionary or descriptor.is_empty():
 			continue
 		var filename := str(descriptor.get("filename", ""))
