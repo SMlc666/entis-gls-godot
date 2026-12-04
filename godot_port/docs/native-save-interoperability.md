@@ -32,3 +32,19 @@ interop, capture a fresh known-position slot from the original engine, check
 original-to-port continuation and equivalent state, then verify the reverse
 direction separately. Keep legacy project slots readable and do not rewrite
 existing files in place.
+
+## Story slot write protection
+
+A subsequently supplied native Story slot established that the context may
+begin after a complete BMP thumbnail, rather than at byte zero. The write
+guard checks the declared BMP file size as the context offset, bounds that
+offset against the pixel and file boundaries, and reads only the signature
+there. It protects the primary, backup and both temporary save components,
+even if the identified Cotomi body is not parseable. It does not scan for
+signatures at arbitrary offsets.
+
+This guard is not a Story importer or exporter. A read-only probe separately
+confirmed that the sampled ScenarioObject can be structurally decoded when
+finite little-endian double-precision fields are allowed. That probe does not
+change production load behavior and proves neither a resumed scene nor
+native writable interoperability.
