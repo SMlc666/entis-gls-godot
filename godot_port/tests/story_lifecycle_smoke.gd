@@ -17,6 +17,9 @@ func _run() -> void:
 		printerr("FAIL Y2K_STORY_LIFECYCLE_SESSIONS must be an integer from 1 to %d" % MAX_SESSION_COUNT)
 		quit(2)
 		return
+	if OS.get_environment("Y2K_STORY_LIFECYCLE_PROFILE") == "1" and OS.get_environment("Y2K_STORY_LIFECYCLE_CONTROL") == "scene-only":
+		await _run_scene_only_control(session_count)
+		return
 	var game_dir := TestSupport.resolve_game_dir(OS.get_cmdline_user_args())
 	if game_dir.is_empty():
 		printerr("FAIL Pass the original game directory after --")
@@ -78,12 +81,41 @@ func _profile_snapshot(stage: String, session: int) -> void:
 
 
 
+func _run_scene_only_control(session_count: int) -> void:
+	# Same production scene and process startup, but never attach it to the
+	# SceneTree. No _ready(), script scenario, original assets, or active audio.
+	_profile_snapshot("baseline", 0)
+	for session in range(1, session_count + 1):
+		var scene := load("res://scenes/adv_player.tscn") as PackedScene
+		if scene == null:
+			printerr("FAIL ADV scene failed to load in the no-runtime control")
+			quit(1)
+			return
+		_profile_snapshot("scene_loaded", session)
+		var player := scene.instantiate()
+		if player == null:
+			printerr("FAIL ADV scene failed to instantiate in the no-runtime control")
+			quit(1)
+			return
+		_profile_snapshot("instantiated", session)
+		player.free()
+		scene = null
+		await process_frame
+		await create_timer(0.25).timeout
+		_profile_snapshot("drained", session)
+	_profile_snapshot("final", session_count)
+	print("PASS %d scene-only lifecycle controls" % session_count)
+	quit(0)
+
+
 func _run_story_session(game_dir: String, session_index: int) -> bool:
 	var scene := load("res://scenes/adv_player.tscn") as PackedScene
 	if scene == null:
 		printerr("FAIL ADV scene failed to load")
 		return false
+	_profile_snapshot("scene_loaded", session_index + 1)
 	var player: Variant = scene.instantiate()
+	_profile_snapshot("instantiated", session_index + 1)
 	var save_dir: String = TestSupport.configure_player_saves(player, "story_lifecycle_%d" % session_index)
 	player.set("game_dir", game_dir)
 	player.set("start_in_title", false)

@@ -52,7 +52,7 @@ class LifecycleProfileTest(unittest.TestCase):
             log = Path(folder) / "child.log"
             stages = [("baseline", 0)]
             for i in range(1, profiler.SESSIONS + 1):
-                stages.extend((("active", i), ("drained", i)))
+                stages.extend((("scene_loaded", i), ("instantiated", i), ("active", i), ("drained", i)))
             stages.append(("final", profiler.SESSIONS))
             lines = [
                 f"LIFECYCLE_PROFILE stage={stage} session={session} "
@@ -66,6 +66,10 @@ class LifecycleProfileTest(unittest.TestCase):
             self.assertFalse(profiler.read_lifecycle_evidence(log)[1])
             log.write_text("".join(lines) + success + "FAIL injected cleanup\n", encoding="utf-8")
             self.assertFalse(profiler.read_lifecycle_evidence(log)[1])
+            control_only = "".join(line for line in lines if "stage=active" not in line)
+            log.write_text(control_only + f"PASS {profiler.SESSIONS} scene-only lifecycle controls\\n", encoding="utf-8")
+            self.assertTrue(profiler.read_lifecycle_evidence(log, "scene-only")[1])
+            self.assertFalse(profiler.read_lifecycle_evidence(log, "story")[1])
 
 
 if __name__ == "__main__":

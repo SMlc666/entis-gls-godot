@@ -20,12 +20,13 @@ MIB = 1024 * 1024
 SESSIONS = 3
 ROUNDS = 3
 WALL_SECONDS = 90.0
+CONTROL_WALL_SECONDS = 20.0
 RSS_STOP_KIB = 512 * 1024
 ADDRESS_LIMIT_BYTES = 3 * 1024 * MIB
 LOG_LIMIT_BYTES = 16 * MIB
 KIB_LINE = re.compile(r"^(VmRSS|VmHWM|Pss):\s+(\d+)\s+kB$", re.MULTILINE)
 PROFILE_LINE = re.compile(
-    r"^LIFECYCLE_PROFILE stage=(baseline|active|drained|final) session=(\d+) "
+    r"^LIFECYCLE_PROFILE stage=(baseline|scene_loaded|instantiated|active|drained|final) session=(\d+) "
     r"objects=(\d+) resources=(\d+) nodes=(\d+) static_memory_bytes=(\d+) "
     r"static_memory_hwm_bytes=(\d+)$"
 )
@@ -133,10 +134,14 @@ def summarize_host(samples):
     }
 
 
-def read_lifecycle_evidence(log_path):
+def read_lifecycle_evidence(log_path, mode="story"):
     metrics = []
     completed = False
     failed = False
+    completion_prefix = (
+        f"PASS {SESSIONS} original-CSX Story sessions " if mode == "story"
+        else f"PASS {SESSIONS} scene-only lifecycle controls"
+    )
     with log_path.open(encoding="utf-8", errors="replace") as log:
         for line in log:
             row = PROFILE_LINE.fullmatch(line.rstrip("\n"))
@@ -146,12 +151,15 @@ def read_lifecycle_evidence(log_path):
                 metrics.append({"stage": stage, **dict(zip(keys, map(int, values)))})
             elif line.startswith("FAIL "):
                 failed = True
-            elif line.startswith(f"PASS {SESSIONS} original-CSX Story sessions "):
+            elif line.startswith(completion_prefix):
                 completed = True
 
     expected = [("baseline", 0)]
     for number in range(1, SESSIONS + 1):
-        expected.extend((("active", number), ("drained", number)))
+        expected.extend((("scene_loaded", number), ("instantiated", number)))
+        if mode == "story":
+            expected.append(("active", number))
+        expected.append(("drained", number))
     expected.append(("final", SESSIONS))
     actual = [(row["stage"], row["session"]) for row in metrics]
     return metrics, completed and not failed and actual == expected
@@ -175,13 +183,15 @@ def main():
     if not scratch or not Path(scratch).is_dir():
         parser.error("run through the real-resource smoke runner in its isolated TMPDIR")
     print(json.dumps({
-        "planned_rounds": ROUNDS, "sessions_per_round": SESSIONS,
+        "planned_story_rounds": ROUNDS, "planned_scene_only_controls": 1, "sessions_per_round": SESSIONS,
+        "deadline_seconds_control": CONTROL_WALL_SECONDS,
         "deadline_seconds_per_round": WALL_SECONDS, "rss_stop_kib": RSS_STOP_KIB,
         "address_space_limit_bytes": ADDRESS_LIMIT_BYTES, "stdout_limit_bytes": LOG_LIMIT_BYTES,
         "scope": "Godot headless; no native/GPU attribution, no leak verdict",
     }), flush=True)
 
-    for index in range(1, ROUNDS + 1):
+    for index in range(ROUNDS + 1):
+        mode = "scene-only" if index == 0 else "story"
         with tempfile.TemporaryDirectory(prefix="story-profile-", dir=scratch) as folder:
             base = Path(folder)
             env = os.environ.copy()
@@ -191,21 +201,25 @@ def main():
                 env[name] = str(directory)
             env["Y2K_STORY_LIFECYCLE_SESSIONS"] = str(SESSIONS)
             env["Y2K_STORY_LIFECYCLE_PROFILE"] = "1"
+            env["Y2K_STORY_LIFECYCLE_CONTROL"] = mode
             log_path = base / "child.log"
             command = [
                 args.godot_bin, "--headless", "--audio-driver", "Dummy", "--path", ".",
                 "--script", "res://tests/story_lifecycle_smoke.gd", "--", args.staged_game,
             ]
-            pid, exit_code, reason, samples = measure(command, env, log_path)
-            metrics, valid = read_lifecycle_evidence(log_path)
+            pid, exit_code, reason, samples = measure(
+                command, env, log_path,
+                wall_seconds=CONTROL_WALL_SECONDS if mode == "scene-only" else WALL_SECONDS,
+            )
+            metrics, valid = read_lifecycle_evidence(log_path, mode)
             print(json.dumps({
-                "round": index, "pid": pid, "returncode": exit_code, "stop": reason,
+                "round": index, "mode": mode, "pid": pid, "returncode": exit_code, "stop": reason,
                 "godot": metrics, "host": summarize_host(samples),
             }), flush=True)
             if reason or exit_code != 0 or not valid or not samples:
                 print(f"FAIL Story lifecycle profile round {index} stopped or lacked required evidence", file=sys.stderr)
                 return 1
-    print(f"PASS bounded Story lifecycle profile ({ROUNDS} independent processes x {SESSIONS} sessions)")
+    print(f"PASS bounded Story lifecycle profile (one scene-only control + {ROUNDS} x {SESSIONS} Story sessions)")
     return 0
 
 

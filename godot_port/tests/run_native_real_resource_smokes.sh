@@ -380,7 +380,7 @@ if [[ "$PROFILE_LIFECYCLE" == true ]]; then
       XDG_CONFIG_HOME="$RUN_ROOT/xdg-config" XDG_DATA_HOME="$RUN_ROOT/xdg-data" \
       XDG_CACHE_HOME="$RUN_ROOT/xdg-cache" XDG_STATE_HOME="$RUN_ROOT/xdg-state" \
       YOSUGA_GAME_DIR="$GAME_COPY" GODOT_SILENCE_ROOT_WARNING=1 PYTHONDONTWRITEBYTECODE=1 \
-      timeout --signal=TERM --kill-after=10s 300s \
+      timeout --signal=TERM --kill-after=10s 330s \
       python3 tests/profile_story_lifecycle.py "$GODOT_BIN" "$GAME_COPY" > "$profile_report" 2>&1; then
     cat -- "$profile_report"
     printf 'PASS isolated Story lifecycle profiling rounds.\n' >> "$RUN_ROOT/reports/summary.txt"
