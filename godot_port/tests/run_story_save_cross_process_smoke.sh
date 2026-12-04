@@ -1,8 +1,13 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-if [[ $# -lt 1 ]]; then
-  echo "Usage: $0 <original-game-directory>" >&2
+MODE=smoke
+if [[ ${1:-} == --release-route ]]; then
+  MODE=route
+  shift
+fi
+if [[ $# -ne 1 ]]; then
+  echo "Usage: $0 [--release-route] <original-game-directory>" >&2
   echo "Y2K_STORY_CHILD_TIMEOUT_SECONDS bounds each child (1-900 seconds; default 900)." >&2
   exit 2
 fi
@@ -278,6 +283,9 @@ fi
 GAME_COPY="$RUN_ROOT/game"
 PROJECT_COPY="$RUN_ROOT/project"
 SCRIPT_COPY="$PROJECT_COPY/tests/native_story_save_cross_process_smoke.gd"
+if [[ "$MODE" == route ]]; then
+  SCRIPT_COPY="$PROJECT_COPY/tests/native_story_release_route.gd"
+fi
 
 # Ordinary/reflink copies prevent any test-side operation (including chmod)
 # from changing source files or their inode metadata.
@@ -374,7 +382,11 @@ fail_with_log() {
   local log_path="$2"
   echo "FAIL $label; log: $log_path" >&2
   if [[ -f "$log_path" ]]; then
-    cat "$log_path" >&2
+    if [[ "$MODE" == route ]]; then
+      grep -E '^(FAIL route:|PASS STORY_|ROUTE_|SCRIPT ERROR:)' "$log_path" >&2 || true
+    else
+      cat "$log_path" >&2
+    fi
   fi
   exit 1
 }
@@ -439,6 +451,12 @@ if [[ "$CHILD1_REPORTED_PID" == "$CHILD2_REPORTED_PID" ]]; then
   fail_with_log "Story restore did not use a distinct Godot process" "$CHILD2_LOG"
 fi
 
+if [[ "$MODE" == route ]]; then
+  if ! grep -q '^PASS ROUTE_TERMINAL ' "$CHILD2_LOG"; then
+    fail_with_log "Release route did not return normally to Title" "$CHILD2_LOG"
+  fi
+  grep -E '^(ROUTE_SCENE|ROUTE_CHOICE|PASS STORY_SAVE_CHILD route_checkpoint|PASS ROUTE_TERMINAL) ' "$CHILD1_LOG" "$CHILD2_LOG" | sed 's|^[^:]*:||'
+fi
 printf 'PASS Story save/restore crossed distinct Godot processes (%s -> %s); child 1 exited before child 2 launched.\n' \
   "$CHILD1_REPORTED_PID" "$CHILD2_REPORTED_PID"
 printf 'PASS Save003.dat, manifest-referenced thumbnail, system.dat and restored ScenarioLoop state verified.\n'

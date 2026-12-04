@@ -1,0 +1,195 @@
+extends "res://tests/native_story_save_cross_process_smoke.gd"
+## Experimental release route gate. Story text, audio and frames are not
+## evidence here: the assertions use script cursors and normal menu returns.
+const CHECKPOINT_WAITS := 210
+const FRAME_LIMIT := 180000
+const ADVANCE_MS := 50
+
+var clock_us := 1_000_000
+var waits := 0
+var choices := 0
+var previous_wait: Array = []
+var scenes: Array[String] = []
+var choice_latched := false
+var milestone: Dictionary = {}
+var movie_latched := false
+
+
+func _run_original_story_save_ui() -> void:
+	var player: Node = await _start_player(true)
+	if player == null or not bool(player.get("is_initialized")) or not TestSupport.uses_isolated_saves(player.host, _save_dir):
+		await _reject("new session did not initialize with isolated saves")
+		return
+	player.set_process(false)
+	var started := false
+	for frame in range(800):
+		_tick(player)
+		if _press_named(player, "ID_START"):
+			started = true
+			break
+		if frame % 4 == 0:
+			await process_frame
+	if not started:
+		await _reject("original Title Start never became interactable")
+		return
+	var state := await _drive(player, true)
+	if not state.get("ok", false):
+		await _reject(str(state.get("error", "route checkpoint was not reached")))
+		return
+	var save: Dictionary = player.vm.call_function_sync("NormalSave", [SAVE_SLOT, [], []], 1_000_000)
+	var path := player.host.get_save_path("Save003.dat") as String
+	var image := _inspect_committed_thumbnail(path)
+	var entry: Dictionary = player.get_slot_info(SAVE_SLOT)
+	if not save.get("ok", false) or save.get("result") != 0 or not image.get("ok", false) or not entry.get("exists", false):
+		await _reject("authored NormalSave did not commit the mid-route checkpoint")
+		return
+	var fields := {
+		"save_slot": SAVE_SLOT,
+		"scenario_call": state["scene"],
+		"hitret_count": state["cursor"],
+		"save_comment": str(entry.get("comment", "")),
+		"save_sha256": FileAccess.get_sha256(path),
+		"system_sha256": FileAccess.get_sha256(player.host.get_save_path("system.dat")),
+		"thumbnail_file": image["file"],
+		"thumbnail_sha256": image["sha256"],
+		"thumbnail_byte_size": image["byte_size"],
+		"thumbnail_width": image["width"],
+		"thumbnail_height": image["height"],
+		"child1_pid": OS.get_process_id(),
+		"waits": waits,
+		"choices": choices,
+		"scenes": scenes,
+	}
+	var receipt := FileAccess.open(_expected_path, FileAccess.WRITE)
+	if receipt == null:
+		await _reject("cannot write the cross-process checkpoint receipt")
+		return
+	receipt.store_string(JSON.stringify(fields, "", true, true))
+	receipt.close()
+	print("CHILD1_SAVE_ABS=%s" % ProjectSettings.globalize_path(_save_dir))
+	print("CHILD1_EXPECTED=%s" % ProjectSettings.globalize_path(_expected_path))
+	print("PASS STORY_SAVE_CHILD route_checkpoint=true waits=%d choices=%d scene=%s cursor=%d" % [waits, choices, state["scene"], state["cursor"]])
+	await _finish(0)
+
+
+func _run_cold_title_restore() -> void:
+	var receipt: Variant = JSON.parse_string(FileAccess.get_file_as_string(_expected_path))
+	if not receipt is Dictionary or not receipt.has("hitret_count") or int(receipt.get("child1_pid", 0)) == OS.get_process_id():
+		await _reject("missing checkpoint or cold process discriminator")
+		return
+	milestone = receipt
+	# The established UI path verifies the file, thumbnail, Continue, slot
+	# button and original confirmation before calling the hook below.
+	await super._run_cold_title_restore()
+
+
+func _wait_for_distinct_story_waits(player: Node, _max_frames: int) -> bool:
+	var restored: Variant = player.vm.globals_by_name.get("scObj")
+	if not restored is VM.CsxInstance or restored.get_field("hitretCount") != int(milestone["hitret_count"]):
+		printerr("FAIL route: cold title did not restore the exact saved wait cursor")
+		return false
+	player.set_process(false)
+	waits = int(milestone["waits"])
+	choices = int(milestone["choices"])
+	scenes.assign(milestone["scenes"])
+	previous_wait = [milestone["scenario_call"], int(milestone["hitret_count"])]
+	clock_us = maxi(Time.get_ticks_usec(), 1_000_000)
+	var ended := await _drive(player, false)
+	if not ended.get("ok", false):
+		printerr("FAIL route: ", ended.get("error", "terminal not reached"))
+		return false
+	print("PASS ROUTE_TERMINAL authored_return_to_title=true waits=%d choices=%d scenes=%d" % [waits, choices, scenes.size()])
+	return true
+
+
+func _drive(player: Node, stop_for_save: bool) -> Dictionary:
+	var start_waits := waits
+	var seen_story := not bool(player.is_title_mode)
+	for frame in range(FRAME_LIMIT):
+		_tick(player)
+		if frame % 16 == 0:
+			await process_frame
+		if frame % 2000 == 0:
+			print("ROUTE_TICK frames=%d waits=%d choices=%d ip=0x%X waiting=%s stack=%s" % [frame, waits, choices, player.vm.ip, player.host.is_waiting_input, _stack(player.vm.call_stack)])
+		if not player.is_running or not player.vm.last_error.is_empty():
+			return {"error": "VM stopped at 0x%X stack=%s" % [player.vm.ip, _stack(player.vm.call_stack)]}
+		if player.is_title_mode:
+			if seen_story:
+				if stop_for_save or waits - start_waits < 2 or choices < 1 or scenes.size() < 2:
+					return {"error": "Title returned before enough authored route progress"}
+				return {"ok": true}
+			continue
+		seen_story = true
+		var story: Variant = player.vm.globals_by_name.get("scObj")
+		if not story is VM.CsxInstance:
+			continue
+		var id: Variant = story.get_field("scenarioCall")
+		if not id is String or id.is_empty():
+			continue
+		if scenes.is_empty() or scenes.back() != id:
+			scenes.append(id)
+			print("ROUTE_SCENE ordinal=%d id=%s waits=%d" % [scenes.size(), id, waits])
+		if _stack_contains(player.vm.call_stack, "AdvScreen::startSelect"):
+			if not choice_latched:
+				var choices_here: Array[Host.HostSprite] = []
+				var win := _active_window(player)
+				if win != null:
+					_collect_choices(win.root_sprites, choices_here)
+				if not choices_here.is_empty() and _press(player, win, choices_here[0]):
+					choice_latched = true
+					choices += 1
+					print("ROUTE_CHOICE ordinal=%d selected=1 options=%d" % [choices, choices_here.size()])
+			continue
+		choice_latched = false
+		if not player.host.is_waiting_input:
+			continue
+		var cursor: Variant = story.get_field("hitretCount")
+		if cursor is int and [id, cursor] != previous_wait:
+			previous_wait = [id, cursor]
+			waits += 1
+			if stop_for_save and waits >= CHECKPOINT_WAITS and scenes.size() >= 2:
+				return {"ok": true, "scene": id, "cursor": cursor}
+		player._advance_line()
+	return {"error": "bounded route did not terminate; scenes=%d waits=%d choices=%d stack=%s" % [scenes.size(), waits, choices, _stack(player.vm.call_stack)]}
+
+
+func _tick(player: Node) -> void:
+	clock_us += ADVANCE_MS * 1000
+	# For isolation the route gate uses the video frame clock in a Dummy
+	# audio run, not realtime speaker playback. Every movie still advances
+	# via the ordinary decoder and natural end condition.
+	if player.mei_movie_active:
+		if not movie_latched:
+			print("ROUTE_MOVIE exact_frame_decode=true dummy_audio_clock=true")
+		movie_latched = true
+		if player.mei_audio_player != null and player.mei_audio_player.playing:
+			player.mei_audio_player.stop()
+	else:
+		movie_latched = false
+	player.run_runtime_frame(float(ADVANCE_MS) / 1000.0, clock_us)
+
+
+func _press_named(player: Node, id: String) -> bool:
+	var win := _active_window(player)
+	return win != null and _press(player, win, _find_button(win.root_sprites, id))
+
+
+func _press(player: Node, win: Host.HostWindow, sprite: Host.HostSprite) -> bool:
+	var button := _native_button(player, sprite)
+	if button == null or button.disabled or not button.is_visible_in_tree():
+		return false
+	win.focus_sprite(sprite)
+	button.pressed.emit()
+	return true
+
+
+func _collect_choices(items: Array, out: Array[Host.HostSprite]) -> void:
+	for sprite: Host.HostSprite in items:
+		if sprite.is_button and sprite.btn_id == "ID_SELECT":
+			out.append(sprite)
+		_collect_choices(sprite.children, out)
+
+
+func _reject(message: String) -> void:
+	printerr("FAIL route: ", message)
+	await _finish(1)

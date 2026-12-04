@@ -174,6 +174,7 @@ class HostResource extends RefCounted:
 	var payload_offset: int = 0
 	var host: CsxHost = null
 	var is_playing: bool = false
+	var _playback_bound := false
 	var is_repeating: bool = false
 	var use_channel_default_loop: bool = false
 	var current_position: int = 0 # PCM frames
@@ -350,9 +351,10 @@ class HostResource extends RefCounted:
 			return 0
 		if audio_stream == null and load_sound(name) != 1:
 			return 0
-		play_type = next_play_type
-		if not host.play_audio_stream(audio_stream, name, audio_channel, start_frame, repeat, channel_default_loop, end_frame, rewind_frame, play_type, volume_left, volume_right):
+		if not host.play_audio_stream(audio_stream, name, audio_channel, start_frame, repeat, channel_default_loop, end_frame, rewind_frame, next_play_type, volume_left, volume_right, get_instance_id()):
 			return 0
+		play_type = next_play_type
+		_playback_bound = true
 		is_playing = true
 		current_position = start_frame
 		is_repeating = repeat
@@ -362,9 +364,18 @@ class HostResource extends RefCounted:
 		playback_rewind_frame = start_frame if rewind_frame == -1 else rewind_frame
 		return 1
 
+	func is_playback_active() -> bool:
+		return _playback_bound and host != null and host.is_owned_audio_playing(name, audio_channel, get_instance_id())
+
+	func playback_state_for_snapshot() -> bool:
+		# Hydrated playback intent does not acquire a device lane until the
+		# script actually plays it. Bound resources snapshot the device state.
+		return is_playback_active() if _playback_bound else is_playing
+
 	func stop() -> int:
-		var stopped := host.stop_audio(name, audio_channel) if host != null else false
+		var stopped := host.stop_audio(name, audio_channel, get_instance_id()) if host != null and _playback_bound else false
 		cancel_volume_envelope()
+		_playback_bound = false
 		is_playing = false
 		current_position = 0
 		play_type = AUDIO_PLAY_TYPE_NONE
@@ -373,8 +384,8 @@ class HostResource extends RefCounted:
 	func pause() -> int:
 		if host == null:
 			return 0
-		var position := host.get_audio_position_frames(name, audio_channel)
-		var paused := host.pause_audio(name, audio_channel)
+		var position := host.get_audio_position_frames(name, audio_channel, get_instance_id())
+		var paused := _playback_bound and host.pause_audio(name, audio_channel, get_instance_id())
 		if paused:
 			current_position = position
 			is_playing = false
@@ -383,7 +394,7 @@ class HostResource extends RefCounted:
 	func restart() -> int:
 		if host == null:
 			return 0
-		var resumed := host.resume_audio(name, audio_channel)
+		var resumed := _playback_bound and host.resume_audio(name, audio_channel, get_instance_id())
 		if not resumed:
 			return _play_at(current_position, is_repeating, use_channel_default_loop, playback_end_frame, playback_rewind_frame, play_type)
 		is_playing = true
@@ -391,6 +402,7 @@ class HostResource extends RefCounted:
 
 	func release() -> int:
 		cancel_volume_envelope()
+		_playback_bound = false
 		is_playing = false
 		is_repeating = false
 		use_channel_default_loop = false
@@ -3977,7 +3989,7 @@ func _make_audio_lane_stream(source: AudioStreamWAV, lane: int) -> AudioStreamWA
 	return result
 
 
-func play_audio_stream(stream: AudioStreamWAV, name: String, channel_hint: String = "", start_frame: int = 0, repeat: bool = false, channel_default_loop: bool = true, end_frame: int = -1, rewind_frame: int = -1, play_type: int = -2, resource_volume: float = 1.0, resource_volume_right: float = -1.0) -> bool:
+func play_audio_stream(stream: AudioStreamWAV, name: String, channel_hint: String = "", start_frame: int = 0, repeat: bool = false, channel_default_loop: bool = true, end_frame: int = -1, rewind_frame: int = -1, play_type: int = -2, resource_volume: float = 1.0, resource_volume_right: float = -1.0, owner_id: int = 0) -> bool:
 	if stream == null:
 		_audio_error("音频流为空: %s" % name)
 		return false
@@ -4038,6 +4050,7 @@ func play_audio_stream(stream: AudioStreamWAV, name: String, channel_hint: Strin
 			right_player.stream = null
 	player.stream_paused = false
 	player.set_meta("csx_audio_name", name.to_lower())
+	player.set_meta("csx_audio_owner", owner_id)
 	if play_type == -2:
 		play_type = _default_audio_play_type(channel)
 	player.set_meta("csx_play_type", play_type)
@@ -4154,9 +4167,26 @@ func _stop_channel_players(channel: String) -> void:
 		right_player.set_meta("csx_dual_channel", false)
 
 
-func stop_audio(name: String, channel_hint: String = "") -> bool:
+func _owned_audio_player(name: String, channel_hint: String, owner_id: int) -> AudioStreamPlayer:
 	var channel := channel_hint.strip_edges().to_lower() if not channel_hint.strip_edges().is_empty() else resolve_audio_channel(name)
 	var player := _audio_player_for_channel(channel)
+	if player == null or int(player.get_meta("csx_audio_owner", 0)) != owner_id or player.get_meta("csx_audio_name", "") != name.to_lower():
+		return null
+	return player
+
+
+func is_owned_audio_playing(name: String, channel_hint: String, owner_id: int) -> bool:
+	if owner_id == 0 or runtime_shutdown:
+		return false
+	var player := _owned_audio_player(name, channel_hint, owner_id)
+	return player != null and player.playing and not player.stream_paused
+
+
+func stop_audio(name: String, channel_hint: String = "", owner_id: int = 0) -> bool:
+	var channel := channel_hint.strip_edges().to_lower() if not channel_hint.strip_edges().is_empty() else resolve_audio_channel(name)
+	var player := _audio_player_for_channel(channel) if owner_id == 0 else _owned_audio_player(name, channel_hint, owner_id)
+	if player == null and owner_id != 0:
+		return false
 	if player == null:
 		_audio_error("无法停止未知音频声道 '%s' (resource: %s)" % [channel, name])
 		return false
@@ -4179,9 +4209,9 @@ func stop_audio(name: String, channel_hint: String = "") -> bool:
 	return true
 
 
-func pause_audio(name: String, channel_hint: String = "") -> bool:
+func pause_audio(name: String, channel_hint: String = "", owner_id: int = 0) -> bool:
 	var channel := channel_hint.strip_edges().to_lower() if not channel_hint.strip_edges().is_empty() else resolve_audio_channel(name)
-	var player := _audio_player_for_channel(channel)
+	var player := _audio_player_for_channel(channel) if owner_id == 0 else _owned_audio_player(name, channel_hint, owner_id)
 	if player == null or not player.playing or player.get_meta("csx_audio_name", "") != name.to_lower():
 		last_error = "无法暂停当前未播放的音频声道: %s (%s)" % [channel, name]
 		return false
@@ -4192,9 +4222,9 @@ func pause_audio(name: String, channel_hint: String = "") -> bool:
 	return true
 
 
-func resume_audio(name: String, channel_hint: String = "") -> bool:
+func resume_audio(name: String, channel_hint: String = "", owner_id: int = 0) -> bool:
 	var channel := channel_hint.strip_edges().to_lower() if not channel_hint.strip_edges().is_empty() else resolve_audio_channel(name)
-	var player := _audio_player_for_channel(channel)
+	var player := _audio_player_for_channel(channel) if owner_id == 0 else _owned_audio_player(name, channel_hint, owner_id)
 	if player == null or player.stream == null or player.get_meta("csx_audio_name", "") != name.to_lower():
 		last_error = "无法恢复未初始化的音频声道: %s (%s)" % [channel, name]
 		return false
@@ -4207,9 +4237,9 @@ func resume_audio(name: String, channel_hint: String = "") -> bool:
 	return false
 
 
-func get_audio_position_frames(name: String, channel_hint: String = "") -> int:
+func get_audio_position_frames(name: String, channel_hint: String = "", owner_id: int = 0) -> int:
 	var channel := channel_hint.strip_edges().to_lower() if not channel_hint.strip_edges().is_empty() else resolve_audio_channel(name)
-	var player := _audio_player_for_channel(channel)
+	var player := _audio_player_for_channel(channel) if owner_id == 0 else _owned_audio_player(name, channel_hint, owner_id)
 	if player == null or not player.playing or not player.stream is AudioStreamWAV or player.get_meta("csx_audio_name", "") != name.to_lower():
 		return -1
 	return roundi(player.get_playback_position() * player.stream.mix_rate)
@@ -5113,6 +5143,7 @@ func _commit_staged_root(target: Variant, staged: Variant) -> bool:
 		destination.entry_index = source.entry_index
 		destination.unpacked_size = source.unpacked_size
 		destination.payload_offset = source.payload_offset
+		destination._playback_bound = false
 		destination.is_playing = source.is_playing
 		destination.current_position = source.current_position
 		destination.playback_end_frame = source.playback_end_frame
@@ -5903,7 +5934,7 @@ static func _serialize_value_checked(val: Variant, active_stack: Array, depth: i
 				"entry_index": resource.entry_index,
 				"unpacked_size": resource.unpacked_size,
 				"payload_offset": resource.payload_offset,
-				"is_playing": resource.is_playing,
+				"is_playing": resource.playback_state_for_snapshot(),
 				"position_frames": resource.get_playing_position(),
 				"playback_end_frame": resource.playback_end_frame,
 				"playback_rewind_frame": resource.playback_rewind_frame,

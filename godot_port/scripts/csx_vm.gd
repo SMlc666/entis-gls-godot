@@ -2390,7 +2390,7 @@ func _dispatch_resource_method(res: CsxHostClass.HostResource, method: String, a
 		"IsPendingEnvelope":
 			return res.is_volume_envelope_pending()
 		"IsPlaying":
-			return -1 if res.is_playing else 0
+			return -1 if res.is_playback_active() else 0
 		"GetPlayingPosition":
 			return res.get_playing_position()
 		"GetPixel":
