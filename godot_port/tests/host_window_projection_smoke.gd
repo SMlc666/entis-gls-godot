@@ -7,6 +7,11 @@ const VM = preload("res://scripts/csx_vm.gd")
 class ProbePlayer extends Player:
 	var scan_count := 0
 	var canvas_sync_count := 0
+	var applied_sprite_count := 0
+
+	func _sync_host_sprite_surface(wrapper: Control, sprite: Host.HostSprite) -> void:
+		applied_sprite_count += 1
+		super._sync_host_sprite_surface(wrapper, sprite)
 
 	func _sync_host_window_canvas() -> bool:
 		canvas_sync_count += 1
@@ -53,6 +58,8 @@ func _run() -> void:
 	var retired_texture := wrapper.get_node_or_null("NativeTexture") as TextureRect
 	_expect(retired_texture != null and retired_texture.texture == sprite.texture, "Initial image needs exactly one texture control")
 	_expect(player.scan_count == 0, "Story projection must not search title-only confirmation or save trees")
+
+	_exercise_idle_projection_mutations(player, host, window, sprite, child, wrapper, child_wrapper)
 
 	# Exercise the actual in-place commit used by staged save restoration.
 	var staged_button := _sprite(host)
@@ -188,6 +195,70 @@ func _run() -> void:
 		return
 	print("PASS stable HostWindow wrappers retype, preserve focus/ownership, and avoid Story-only title scanning")
 	quit(0)
+
+
+func _exercise_idle_projection_mutations(
+	player: ProbePlayer,
+	host: Host,
+	window: Host.HostWindow,
+	sprite: Host.HostSprite,
+	child: Host.HostSprite,
+	wrapper: Control,
+	child_wrapper: Control
+) -> void:
+	player.applied_sprite_count = 0
+	player._sync_host_window_canvas()
+	_expect(player.applied_sprite_count == 0, "Unchanged plain Story sprites must skip their local view writes")
+
+	sprite.position = Vector2i(26, 33)
+	sprite.transparency = 32
+	player.applied_sprite_count = 0
+	player._sync_host_window_canvas()
+	_expect(player.applied_sprite_count == 1 and wrapper.position == Vector2(26, 33) and is_equal_approx(wrapper.modulate.a, 0.875), "Direct geometry/opacity mutation must project only the affected sprite")
+
+	var label := wrapper.get_node("NativeText") as RichTextLabel
+	sprite.is_message_sprite = true
+	sprite.message_style = {"font": {"size": 17}, "text": {"color": "00FFFFFFH"}}
+	sprite.set_default_message_speed(50, 0, 256)
+	sprite.output_message("abcdef")
+	player._sync_host_window_canvas()
+	_expect(label.visible and label.visible_characters == 0 and label.get_theme_font_size("normal_font_size") == 17, "New message/style must project on the next pass")
+	host.advance_sprite_animations(0.056)
+	sprite.message_style["font"]["size"] = 24
+	player._sync_host_window_canvas()
+	_expect(label.visible_characters == 2 and label.get_theme_font_size("normal_font_size") == 24, "Animated reveal and in-place nested style edits must invalidate the idle snapshot")
+	sprite.flush_message()
+	player._sync_host_window_canvas()
+	_expect(label.visible_characters == 6, "Flushing a message must update the projected reveal state")
+	sprite.is_message_sprite = false
+	sprite.text_content = ""
+	sprite.message_style = {}
+
+	sprite.fields["effect_type"] = "FilterWhite"
+	sprite.blending = 45
+	player._sync_host_window_canvas()
+	var image_control := wrapper.get_node("NativeTexture") as TextureRect
+	var material := image_control.material as ShaderMaterial
+	_expect(material != null and material.get_shader_parameter("blend_degree") == 45, "Entering an effect must bypass the simple sprite cache")
+	sprite.blending = 101
+	player._sync_host_window_canvas()
+	_expect(material != null and material.get_shader_parameter("blend_degree") == 101, "An active shader effect must see new blend values every pass")
+	sprite.fields.erase("effect_type")
+	sprite.blending = 0
+	player._sync_host_window_canvas()
+	_expect(image_control.material == null, "Leaving an effect must restore the simple control state")
+
+	var alternate_parent := _sprite(host)
+	alternate_parent.position = Vector2i(141, 190)
+	window.add_sprite(3, alternate_parent)
+	child.position = Vector2i(8, 12)
+	player._sync_host_window_canvas()
+	alternate_parent.add_sprite(2, child)
+	player._sync_host_window_canvas()
+	_expect(child_wrapper.get_parent() == player.host_sprite_controls[alternate_parent.get_instance_id()] and child_wrapper.position == Vector2(8, 12), "Reparented wrapper must apply local coordinates even when sprite state is unchanged")
+	sprite.add_sprite(2, child)
+	window.detach_sprite(alternate_parent)
+	player._sync_host_window_canvas()
 
 
 func _sleeping_title() -> PackedByteArray:

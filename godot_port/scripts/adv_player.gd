@@ -3237,8 +3237,10 @@ func _get_host_cursor_position() -> Vector2i:
 
 func _sync_host_sprite_children(sprites: Array, parent: Control, seen: Dictionary, filter_title_depth: bool) -> void:
 	# Keep painting and mouse hit order consistent with the source depth.
-	var ordered := sprites.duplicate()
-	ordered.sort_custom(func(a: CsxHostClass.HostSprite, b: CsxHostClass.HostSprite): return a.z_order > b.z_order)
+	var ordered := sprites
+	if sprites.size() > 1:
+		ordered = sprites.duplicate()
+		ordered.sort_custom(func(a: CsxHostClass.HostSprite, b: CsxHostClass.HostSprite): return a.z_order > b.z_order)
 	var next_index := parent.get_child_count()
 	for child in parent.get_children():
 		if child.has_meta("native_sprite_id"):
@@ -3292,6 +3294,55 @@ func _sync_host_sprite(sprite: CsxHostClass.HostSprite, parent: Control, seen: D
 			wrapper.add_child(gallery)
 	elif wrapper.get_parent() != parent:
 		wrapper.reparent(parent)
+		wrapper.remove_meta("native_simple_projection")
+	if not _simple_story_projection_unchanged(wrapper, sprite, filter_title_depth):
+		_apply_host_sprite_projection(wrapper, sprite, parent == host_window_canvas, filter_title_depth)
+	# Topology/order and picked-surface ownership must still be reconciled when
+	# a local view is unchanged: source arrays can mutate in place during a load.
+	if not sprite.children.is_empty():
+		_sync_host_sprite_children(sprite.children, wrapper, seen, filter_title_depth)
+
+
+func _simple_story_projection_unchanged(wrapper: Control, sprite: CsxHostClass.HostSprite, filter_title_depth: bool) -> bool:
+	# These paths can depend on nested mutable shader/skin metadata, global
+	# tone, active animation, or Story/Title stack context. Keep them live.
+	if (is_title_mode or native_appreciation_mode or filter_title_depth
+		or not str(sprite.fields.get("effect_type", "")).is_empty()
+		or sprite.alpha_texture != null
+		or (sprite.message_pending and sprite.message_fade_ms > 0)
+		or sprite.fields.get("control_type", "") == "scroll_bar"
+		or _is_current_adv_cg_sprite(sprite)):
+		wrapper.remove_meta("native_simple_projection")
+		return false
+	# Compare values rather than a hash/dirty flag: public HostSprite members
+	# and nested message_style may change through a direct save restore.
+	# Take texture IDs, not references, so retired controls retain no assets.
+	var key := [
+		sprite.position, sprite.rev_center, sprite.magnification, sprite.rotation_degrees, sprite.size,
+		sprite.is_visible, sprite.transparency, sprite.fill_back_color, sprite.back_color, sprite.children.is_empty(),
+		sprite.text_content, sprite.is_message_sprite, sprite.font_bordering, _projection_texture_id(sprite.texture),
+		sprite.is_button,
+	]
+	if sprite.is_message_sprite:
+		key.append(sprite.message_visible_count)
+	if sprite.is_button:
+		key.append_array([
+			sprite.is_enabled, sprite.btn_state, sprite.has_window_focus,
+			_projection_texture_id(sprite.btn_normal_tex), _projection_texture_id(sprite.btn_focus_tex),
+			_projection_texture_id(sprite.btn_pushed_tex), _projection_texture_id(sprite.btn_disabled_tex),
+		])
+	var previous: Array = wrapper.get_meta("native_simple_projection", [])
+	if previous.size() == 2 and previous[0] == key and previous[1] == sprite.message_style:
+		return true
+	wrapper.set_meta("native_simple_projection", [key, sprite.message_style.duplicate(true)])
+	return false
+
+
+static func _projection_texture_id(texture: Texture2D) -> int:
+	return texture.get_instance_id() if texture != null else 0
+
+
+func _apply_host_sprite_projection(wrapper: Control, sprite: CsxHostClass.HostSprite, is_root: bool, filter_title_depth: bool) -> void:
 	_sync_host_sprite_surface(wrapper, sprite)
 	wrapper.position = Vector2(sprite.position - sprite.rev_center)
 	wrapper.pivot_offset = Vector2(sprite.rev_center)
@@ -3318,7 +3369,7 @@ func _sync_host_sprite(sprite: CsxHostClass.HostSprite, parent: Control, seen: D
 	if native_back_color != null:
 		native_back_color.visible = sprite.fill_back_color and not sprite.children.is_empty()
 		native_back_color.color = Color(float((sprite.back_color >> 16) & 0xff) / 255.0, float((sprite.back_color >> 8) & 0xff) / 255.0, float(sprite.back_color & 0xff) / 255.0, 1.0)
-	wrapper.visible = _host_sprite_projection_visible(sprite, parent == host_window_canvas, filter_title_depth)
+	wrapper.visible = _host_sprite_projection_visible(sprite, is_root, filter_title_depth)
 	wrapper.modulate.a = 1.0 - clampf(float(sprite.transparency) / 256.0, 0.0, 1.0)
 	var native_button: TextureButton = wrapper.get_node_or_null("NativeButton")
 	if native_button != null:
@@ -3565,8 +3616,7 @@ func _sync_host_sprite(sprite: CsxHostClass.HostSprite, parent: Control, seen: D
 		if native_label.get_meta("message_style_state", {}) != native_style_state:
 			_apply_native_text_style(native_label, sprite.message_style, sprite.font_bordering)
 			native_label.set_meta("message_style_state", {"style": sprite.message_style.duplicate(true), "border": sprite.font_bordering})
-	if not sprite.children.is_empty():
-		_sync_host_sprite_children(sprite.children, wrapper, seen, filter_title_depth)
+
 
 
 ## Change the owned input/visual control, not the sprite wrapper or its
