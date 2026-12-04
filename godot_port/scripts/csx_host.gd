@@ -5123,6 +5123,8 @@ func _commit_staged_root(target: Variant, staged: Variant) -> bool:
 		destination.message_origin = source.message_origin
 		destination.message_retained_runs = source.message_retained_runs.duplicate(true)
 		destination.message_paint_revision += 1
+		destination._message_position_pending = false
+		destination._message_run_style = source.message_style.duplicate(true)
 		destination.fields = source.fields
 		destination.image = source.image
 		destination.texture = source.texture
