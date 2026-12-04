@@ -20,6 +20,16 @@ func _initialize() -> void:
 		}
 	}
 	var packed := Writer.pack_payload(story)
+	var reordered := story.duplicate(true)
+	var keys: Array = story["fields"].keys()
+	keys.reverse()
+	reordered["fields"] = {}
+	for key: String in keys:
+		reordered["fields"][key] = story["fields"][key]
+	var repeated := Writer.pack_payload(reordered)
+	if not packed.get("ok", false) or not repeated.get("ok", false) or repeated["data"] != packed["data"]:
+		_fail("field insertion order changed native payload bytes")
+		return
 	var restored := Reader.parse_payload(packed.get("data", PackedByteArray()))
 	if not restored.get("ok", false):
 		_fail("object grammar round-trip failed")

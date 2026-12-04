@@ -18,7 +18,12 @@ directory must not exist. Once an independent reader has decoded the
 temporary file and matched its projected source, the tool publishes
 `QSave.dat`. Use that file only in a **separate, backed-up test profile**
 and use the original game's Quick Load command; do not overwrite an
-existing quicksave. Opening a regular numbered slot or exporting
+existing quicksave. In a fresh profile with no prior quicksave, the
+original Quick Load command can be hidden even if the file is present:
+create a disposable quicksave in that test profile first. With the game
+closed, replace only that disposable file with the exported one. This
+lets the original game establish its own quicksave metadata. Opening a
+regular numbered slot or exporting
 Windows system/config data is not part of this tool.
 
 ## Formats and limits
