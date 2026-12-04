@@ -132,13 +132,26 @@ func _drive(player: Node, stop_for_save: bool) -> Dictionary:
 		if _stack_contains(player.vm.call_stack, "AdvScreen::startSelect"):
 			if not choice_latched:
 				var choices_here: Array[Host.HostSprite] = []
-				var win := _active_window(player)
+				var win := player.vm.native_ui_host_window() as Host.HostWindow
 				if win != null:
 					_collect_choices(win.root_sprites, choices_here)
-				if not choices_here.is_empty() and _press(player, win, choices_here[0]):
-					choice_latched = true
-					choices += 1
-					print("ROUTE_CHOICE ordinal=%d selected=1 options=%d" % [choices, choices_here.size()])
+				for index in choices_here.size():
+					var option := choices_here[index]
+					if _press(player, win, option):
+						choice_latched = true
+						choices += 1
+						print("ROUTE_CHOICE ordinal=%d selected=%d options=%d" % [choices, index + 1, choices_here.size()])
+						break
+				if frame % 2000 == 0 and not choice_latched:
+					var visible := 0
+					var enabled := 0
+					for option: Host.HostSprite in choices_here:
+						var button := _native_button(player, option)
+						if button != null and button.is_visible_in_tree():
+							visible += 1
+							if not button.disabled:
+								enabled += 1
+					print("ROUTE_CHOICE_WAIT rows=%d visible=%d enabled=%d" % [choices_here.size(), visible, enabled])
 			continue
 		choice_latched = false
 		if not player.host.is_waiting_input:
@@ -179,8 +192,9 @@ func _press(player: Node, win: Host.HostWindow, sprite: Host.HostSprite) -> bool
 	if button == null or button.disabled or not button.is_visible_in_tree():
 		return false
 	win.focus_sprite(sprite)
-	button.pressed.emit()
-	return true
+	# Use the projected option's logical coordinate, not the physical cursor
+	# left on the cold-load Confirm dialog by the earlier pointer input.
+	return bool(player._queue_host_sprite_command(sprite, player._host_sprite_logical_center(sprite)))
 
 
 func _collect_choices(items: Array, out: Array[Host.HostSprite]) -> void:
