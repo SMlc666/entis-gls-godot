@@ -2763,7 +2763,10 @@ func _process_native_title() -> void:
 		executed += 1
 		if _try_resume_native_title_load():
 			return
-	_sync_host_window_canvas()
+	# When Sleep prevented every step, the pre-batch projection above is
+	# still current. Keep the second pass after any executed VM work.
+	if executed > 0:
+		_sync_host_window_canvas()
 	if vm.is_halted:
 		if native_appreciation_mode:
 			_start_native_title_script()

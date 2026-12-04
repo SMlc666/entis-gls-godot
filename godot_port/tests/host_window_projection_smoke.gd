@@ -6,6 +6,11 @@ const VM = preload("res://scripts/csx_vm.gd")
 
 class ProbePlayer extends Player:
 	var scan_count := 0
+	var canvas_sync_count := 0
+
+	func _sync_host_window_canvas() -> bool:
+		canvas_sync_count += 1
+		return super._sync_host_window_canvas()
 
 	func _start_engine() -> void:
 		pass
@@ -159,6 +164,17 @@ func _run() -> void:
 	player._sync_host_window_canvas()
 	_expect(not wrapper.visible, "Native appreciation still hides Title's high-depth root")
 
+	player.native_appreciation_mode = false
+	vm.image = _sleeping_title()
+	vm.ip = 0
+	vm.is_halted = false
+	player.canvas_sync_count = 0
+	player._process_native_title()
+	_expect(vm.cooperative_yield_requested and vm.executed_instructions == 2 and player.canvas_sync_count == 2, "Title must still project after a VM batch that executed work")
+	player.canvas_sync_count = 0
+	player._process_native_title()
+	_expect(vm.cooperative_yield_requested and vm.executed_instructions == 2 and player.canvas_sync_count == 1 and wrapper.visible, "Sleeping Title must project once without a redundant zero-work pass")
+
 	player.is_title_mode = false
 	player.native_appreciation_mode = false
 	window.detach_all_sprites()
@@ -172,6 +188,24 @@ func _run() -> void:
 		return
 	print("PASS stable HostWindow wrappers retype, preserve focus/ownership, and avoid Story-only title scanning")
 	quit(0)
+
+
+func _sleeping_title() -> PackedByteArray:
+	var image := PackedByteArray([2, 0, 4])
+	_append_s32(image, 600_000)
+	image.append_array(PackedByteArray([8, 5]))
+	_append_s32(image, 1)
+	var sleep_name := "Sleep".to_utf16_buffer()
+	_append_s32(image, sleep_name.size() / 2)
+	image.append_array(sleep_name)
+	image.append_array(PackedByteArray([9, 1]))
+	return image
+
+
+func _append_s32(image: PackedByteArray, value: int) -> void:
+	var offset := image.size()
+	image.resize(offset + 4)
+	image.encode_s32(offset, value)
 
 
 func _sprite(host: Host) -> Host.HostSprite:
