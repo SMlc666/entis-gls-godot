@@ -10,13 +10,25 @@ An experimental Godot compatibility runtime for Cotopha / EntisGLS game content.
 
 ## Run
 
-Install Godot 4.7 or newer, then launch from the repository root:
+Install Godot 4.7 or newer. Before the first launch from a fresh Linux checkout, build and verify the native codec, then run Godot's initial project import scan:
+
+```sh
+(cd godot_port && ./tools/build_codec_extension.sh)
+(cd godot_port && ./tools/verify_linux_runtime.sh)
+godot --headless --path godot_port --import
+```
+
+After that preparation, launch from the repository root:
 
 ```sh
 YOSUGA_GAME_DIR="/path/to/your/game" ./play.sh --title
 ```
 
 The local game directory is read-only to the runtime and is excluded from Git. See [the Godot project guide](godot_port/README.md) for launch modes, test commands, Android status, and codec build details.
+
+## Runtime and behavioral evidence
+
+The project owns its EntisGLS/GLS3-compatible runtime; Godot is the rendering/platform layer. The official SDK is not used as an Oracle. CI keeps quick safety guards and focused, asset-free regression checks for project-owned behavior; these checks do not establish parity. The target behavior reference is the original game executable under fixed resources, initial state, and input. An automated differential harness has not been built yet. Original game assets remain strictly read-only and are excluded from public CI.
 
 ## Repository layout
 

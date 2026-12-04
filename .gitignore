@@ -11,6 +11,9 @@
 /export.cfg
 /exported/
 
+# Local agent/session notes and review artifacts.
+/.pi/
+
 # Local tools and build outputs.
 godot_port/.tools/
 godot_port/tools/bin/linux/

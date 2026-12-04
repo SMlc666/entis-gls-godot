@@ -8,6 +8,7 @@ const NativeMessageFadeEffect = preload("res://scripts/native_message_fade_effec
 const BoundedFileReader = preload("res://scripts/bounded_file_reader.gd")
 const MAX_MEI_FILE_BYTES := 128 * 1024 * 1024
 const MAX_MEI_GOP_BUFFER_BYTES := 64 * 1024 * 1024
+const SAVE_LOAD_SYNC_STEP_BUDGET := 1_000_000
 
 const CG_CATEGORIES: Array[Dictionary] = [
 	{"id": "EA", "name": "春日野 穹", "sub": "Kasugano Sora"},
@@ -211,6 +212,7 @@ var host_texture_opacity_cache: Dictionary = {}
 var host_texture_opacity_cache_sweep_ticks: int = 0
 var last_host_input_was_pointer: bool = false
 var native_title_result_handled: bool = false
+var native_title_load_pending: bool = false
 var host_window_last_viewport_size: Vector2 = Vector2.ZERO
 
 # Confirmation Dialog
@@ -809,6 +811,7 @@ func _start_engine() -> void:
 	host.movie_close_requested.connect(_on_movie_close_requested)
 	host.movie_seek_requested.connect(_on_movie_seek_requested)
 	host.tone_filter_updated.connect(_on_tone_filter_updated)
+	host.confirmation_requested.connect(_on_host_confirmation_requested)
 	_apply_dialogue_skin()
 	_apply_config_skin()
 	_apply_voice_details_skin()
@@ -1112,6 +1115,7 @@ func _update_bustups() -> void:
 		tone_material.set_shader_parameter("use_tone_lut", true)
 	elif tone_material != null:
 		tone_material.set_shader_parameter("use_tone_lut", false)
+		tone_material.set_shader_parameter("tone_lut", null)
 	var bm = adv.get_field("bustupMan")
 	if not (bm is CsxVMReader.CsxInstance):
 		return
@@ -1180,6 +1184,11 @@ func _sync_adv_temp_sprites(adv: CsxVMReader.CsxInstance) -> void:
 		for sprite: CsxHostClass.HostSprite in sprites:
 			var id := sprite.get_instance_id()
 			seen[id] = true
+			# HostWindow is the sole renderer when the original tree owns this
+			# sprite. Keep this fallback only for sprites outside that tree.
+			if not is_title_mode and _host_window_contains_sprite(sprite):
+				_release_adv_temp_renderer_entry(id)
+				continue
 			var node: TextureRect = adv_temp_controls.get(id, null)
 			if node == null or not is_instance_valid(node):
 				node = TextureRect.new()
@@ -1212,15 +1221,43 @@ func _sync_adv_temp_sprites(adv: CsxVMReader.CsxInstance) -> void:
 			material.set_shader_parameter("alpha_mask_ready", active_mask)
 			material.set_shader_parameter("alpha_mask_range", float(sprite.alpha_range))
 			material.set_shader_parameter("alpha_mask_blend", float(sprite.blending))
-			if active_mask:
-				material.set_shader_parameter("alpha_mask_texture", sprite.alpha_texture)
+			material.set_shader_parameter("alpha_mask_texture", sprite.alpha_texture if active_mask else null)
 	for id: int in adv_temp_controls.keys():
 		if not seen.has(id):
-			var node: TextureRect = adv_temp_controls[id]
-			if is_instance_valid(node):
-				node.queue_free()
-			adv_temp_controls.erase(id)
-			adv_temp_materials.erase(id)
+			_release_adv_temp_renderer_entry(id)
+
+
+func _release_adv_temp_renderer_entry(instance_id: int) -> void:
+	_release_adv_temp_renderer_node(adv_temp_controls.get(instance_id, null))
+	_release_adv_temp_renderer_material(adv_temp_materials.get(instance_id, null))
+	adv_temp_controls.erase(instance_id)
+	adv_temp_materials.erase(instance_id)
+
+
+func _release_adv_temp_renderer_node(node_value: Variant) -> void:
+	if not (node_value is TextureRect) or not is_instance_valid(node_value):
+		return
+	var node := node_value as TextureRect
+	node.visible = false
+	node.texture = null
+	node.material = null
+	var parent := node.get_parent()
+	if parent != null:
+		parent.remove_child(node)
+	if not node.is_queued_for_deletion():
+		node.queue_free()
+
+
+func _release_adv_temp_renderer_material(material_value: Variant) -> void:
+	if not (material_value is ShaderMaterial) or not is_instance_valid(material_value):
+		return
+	var material := material_value as ShaderMaterial
+	if material.shader == null:
+		return
+	_clear_shader_material_texture_refs(material)
+	material.set_shader_parameter("sprite_tile_image", false)
+	material.set_shader_parameter("sprite_repeat_scale", Vector2.ONE)
+	material.set_shader_parameter("sprite_scroll_uv", Vector2.ZERO)
 
 
 func _sync_adv_cg_sprite(sprite: Variant) -> void:
@@ -1232,11 +1269,10 @@ func _sync_adv_cg_sprite(sprite: Variant) -> void:
 	adv_cg_canvas.position = (viewport_size - Vector2(800, 600) * scale_factor) * 0.5
 	var native_sprite: CsxHostClass.HostSprite = sprite as CsxHostClass.HostSprite
 	var visible_sprite: bool = native_sprite != null and native_sprite.is_visible and native_sprite.texture != null
-	adv_cg_layer.visible = not is_title_mode and visible_sprite
-	bg_rect.visible = not visible_sprite
-	if not visible_sprite:
+	if is_title_mode or not visible_sprite:
+		adv_cg_layer.visible = false
+		_release_adv_cg_renderer_refs()
 		return
-	adv_cg_rect.texture = native_sprite.texture
 	var render_size: Vector2i = native_sprite.get_render_size()
 	adv_cg_rect.size = Vector2(render_size) if render_size.x > 0 and render_size.y > 0 else Vector2(native_sprite.size)
 	adv_cg_rect.position = Vector2(native_sprite.position - native_sprite.rev_center)
@@ -1244,13 +1280,23 @@ func _sync_adv_cg_sprite(sprite: Variant) -> void:
 	adv_cg_rect.scale = native_sprite.magnification
 	adv_cg_rect.rotation_degrees = native_sprite.rotation_degrees
 	adv_cg_rect.modulate.a = 1.0 - clampf(float(native_sprite.transparency) / 256.0, 0.0, 1.0)
+	if _host_window_wrapper_renders_sprite(native_sprite):
+		# The active HostWindow wrapper owns this exact sprite. The Adv CG surface is
+		# only a fallback for states that are not projected through that tree.
+		adv_cg_layer.visible = false
+		_release_adv_cg_renderer_refs()
+		return
+	adv_cg_layer.visible = true
+	adv_cg_rect.texture = native_sprite.texture
 	if adv_cg_material == null:
 		adv_cg_material = ShaderMaterial.new()
 		adv_cg_material.shader = tone_material.shader if tone_material != null else null
 	adv_cg_rect.material = adv_cg_material
 	if tone_material != null:
-		for parameter: String in ["filter_mode", "intensity", "use_tone_lut", "tone_lut", "tone_flags"]:
+		for parameter: String in ["filter_mode", "intensity", "use_tone_lut", "tone_flags"]:
 			adv_cg_material.set_shader_parameter(parameter, tone_material.get_shader_parameter(parameter))
+		var tone_lut: Variant = tone_material.get_shader_parameter("tone_lut") if bool(tone_material.get_shader_parameter("use_tone_lut")) else null
+		adv_cg_material.set_shader_parameter("tone_lut", tone_lut)
 	var active_mask: bool = native_sprite.alpha_texture != null and native_sprite.alpha_range > 0 and native_sprite.alpha_range < 256
 	var tile_image := str(native_sprite.fields.get("effect_type", "")) == "TileImage"
 	var source_size := Vector2(native_sprite.texture.get_size())
@@ -1262,8 +1308,38 @@ func _sync_adv_cg_sprite(sprite: Variant) -> void:
 	adv_cg_material.set_shader_parameter("alpha_mask_ready", active_mask)
 	adv_cg_material.set_shader_parameter("alpha_mask_range", float(native_sprite.alpha_range))
 	adv_cg_material.set_shader_parameter("alpha_mask_blend", float(native_sprite.blending))
-	if active_mask:
-		adv_cg_material.set_shader_parameter("alpha_mask_texture", native_sprite.alpha_texture)
+	adv_cg_material.set_shader_parameter("alpha_mask_texture", native_sprite.alpha_texture if active_mask else null)
+
+
+func _release_adv_cg_renderer_refs() -> void:
+	if adv_cg_rect != null and is_instance_valid(adv_cg_rect):
+		adv_cg_rect.texture = null
+		adv_cg_rect.material = null
+	if adv_cg_material != null:
+		adv_cg_material.set_shader_parameter("tone_lut", null)
+		adv_cg_material.set_shader_parameter("alpha_mask_texture", null)
+		adv_cg_material.set_shader_parameter("use_tone_lut", false)
+		adv_cg_material.set_shader_parameter("alpha_mask_ready", false)
+		adv_cg_material.set_shader_parameter("sprite_tile_image", false)
+		adv_cg_material = null
+
+
+func _release_adv_temp_renderer_refs() -> void:
+	var renderer_nodes: Dictionary = {}
+	for node_variant: Variant in adv_temp_controls.values():
+		if node_variant is TextureRect and is_instance_valid(node_variant):
+			var node := node_variant as TextureRect
+			renderer_nodes[node.get_instance_id()] = node
+	if adv_temp_canvas != null and is_instance_valid(adv_temp_canvas):
+		for child: Node in adv_temp_canvas.get_children():
+			if child is TextureRect:
+				renderer_nodes[child.get_instance_id()] = child
+	for node_variant: Variant in renderer_nodes.values():
+		_release_adv_temp_renderer_node(node_variant)
+	for material_variant: Variant in adv_temp_materials.values():
+		_release_adv_temp_renderer_material(material_variant)
+	adv_temp_controls.clear()
+	adv_temp_materials.clear()
 
 
 func _on_movie_requested(movie_file: String, play_mode: int = 0, rewind_frame: int = -1, end_frame: int = -1, repeat: bool = false, movie_instance_id: int = -1) -> void:
@@ -1972,8 +2048,20 @@ func _on_message_progress(sprite: CsxHostClass.HostSprite) -> void:
 			_clear_native_message_fade_effect()
 
 
+func _escape_native_message_brackets(text: String) -> String:
+	var parts := PackedStringArray()
+	for character in text:
+		if character == "[":
+			parts.append("[lb]")
+		elif character == "]":
+			parts.append("[rb]")
+		else:
+			parts.append(character)
+	return "".join(parts)
+
+
 func _format_native_message(sprite: CsxHostClass.HostSprite) -> String:
-	var text := sprite.display_text().replace("[", "[lb]").replace("]", "[rb]")
+	var text := _escape_native_message_brackets(sprite.display_text())
 	if not sprite.message_pending or sprite.message_fade_ms <= 0:
 		return text
 	if message_label.custom_effects.is_empty():
@@ -2133,6 +2221,12 @@ float tone_coord(float value) {
 	return (floor(clamp(value, 0.0, 1.0) * 255.0 + 0.5) + 0.5) / 256.0;
 }
 
+varying vec4 canvas_color;
+
+void vertex() {
+	canvas_color = COLOR;
+}
+
 void fragment() {
 	vec2 source_uv = UV;
 	if (sprite_tile_image) source_uv = fract(UV * sprite_repeat_scale + sprite_scroll_uv);
@@ -2179,7 +2273,7 @@ void fragment() {
 		float mask_factor = clamp(floor(mask_value * alpha_mask_range + 0.5) + alpha_base, 0.0, 255.0) / 255.0;
 		c.a *= mask_factor;
 	}
-	COLOR = c;
+	COLOR = c * canvas_color;
 }
 """
 
@@ -2208,6 +2302,7 @@ func _on_tone_filter_updated(filter_type: String) -> void:
 		mode = 0
 	if tone_material != null:
 		tone_material.set_shader_parameter("use_tone_lut", false)
+		tone_material.set_shader_parameter("tone_lut", null)
 		tone_material.set_shader_parameter("filter_mode", mode)
 	print("[AdvPlayer] Tone filter set to: %s (mode %d)" % [filter_type, mode])
 
@@ -2272,6 +2367,17 @@ func _build_confirm_dialog() -> void:
 	ok_btn.size = Vector2(82, 25)
 	ok_btn.pressed.connect(_on_confirm_dialog_ok)
 	dialog_box.add_child(ok_btn)
+	var ok_label := Label.new()
+	ok_label.name = "ID_YES_LABEL"
+	ok_label.text = "确定"
+	ok_label.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	ok_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	ok_label.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
+	ok_label.add_theme_color_override("font_color", Color("#eeeeee"))
+	ok_label.add_theme_color_override("font_outline_color", Color.BLACK)
+	ok_label.add_theme_constant_override("outline_size", 2)
+	ok_label.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	ok_btn.add_child(ok_label)
 
 	var cancel_btn := TextureButton.new()
 	cancel_btn.name = "ID_NO"
@@ -2279,6 +2385,17 @@ func _build_confirm_dialog() -> void:
 	cancel_btn.size = Vector2(82, 25)
 	cancel_btn.pressed.connect(_close_confirm_dialog)
 	dialog_box.add_child(cancel_btn)
+	var cancel_label := Label.new()
+	cancel_label.name = "ID_NO_LABEL"
+	cancel_label.text = "取消"
+	cancel_label.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	cancel_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	cancel_label.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
+	cancel_label.add_theme_color_override("font_color", Color("#eeeeee"))
+	cancel_label.add_theme_color_override("font_outline_color", Color.BLACK)
+	cancel_label.add_theme_constant_override("outline_size", 2)
+	cancel_label.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	cancel_btn.add_child(cancel_label)
 
 
 func _show_confirm_dialog(prompt: String, callback: Callable) -> void:
@@ -2290,14 +2407,27 @@ func _show_confirm_dialog(prompt: String, callback: Callable) -> void:
 
 func _close_confirm_dialog() -> void:
 	confirm_panel.visible = false
+	if host != null:
+		host.resolve_confirmation(0)
 	confirm_callback = Callable()
 
 
 func _on_confirm_dialog_ok() -> void:
 	confirm_panel.visible = false
-	if confirm_callback.is_valid():
-		confirm_callback.call()
+	var callback := confirm_callback
 	confirm_callback = Callable()
+	if host != null and host.resolve_confirmation(-1):
+		return
+	if callback.is_valid():
+		callback.call()
+
+
+func _on_host_confirmation_requested(prompt: String) -> void:
+	if confirm_panel == null or confirm_panel.visible:
+		if host != null:
+			host.resolve_confirmation(0)
+		return
+	_show_confirm_dialog(prompt, Callable())
 
 
 func _apply_confirm_skin() -> void:
@@ -2609,6 +2739,7 @@ func _start_native_title_script() -> bool:
 	vm.last_return_value = null
 	vm.last_error = ""
 	native_title_result_handled = false
+	native_title_load_pending = false
 	is_title_mode = true
 	is_running = true
 	return true
@@ -2652,6 +2783,8 @@ func _process_native_title() -> void:
 		return
 	_sync_host_window_canvas()
 	vm.refresh_cooperative_sleep()
+	if _try_resume_native_title_load():
+		return
 	if vm.is_halted:
 		if native_appreciation_mode:
 			_start_native_title_script()
@@ -2670,12 +2803,36 @@ func _process_native_title() -> void:
 			push_error("[AdvPlayer] Native screen stopped at 0x%X (%s): %s" % [vm.ip, " > ".join(frames), vm.last_error])
 			return
 		executed += 1
+		if _try_resume_native_title_load():
+			return
 	_sync_host_window_canvas()
 	if vm.is_halted:
 		if native_appreciation_mode:
 			_start_native_title_script()
 		else:
 			_handle_native_title_return()
+
+
+func _try_resume_native_title_load() -> bool:
+	if not is_title_mode or native_appreciation_mode or vm == null:
+		native_title_load_pending = false
+		return false
+	if not native_title_load_pending and not _native_stack_contains("EnterLoad"):
+		return false
+	var sc_obj: Variant = vm.globals_by_name.get("scObj", null)
+	if not sc_obj is CsxVMReader.CsxInstance:
+		return false
+	var is_load: Variant = sc_obj.get_field("isLoad")
+	if is_load != -1:
+		native_title_load_pending = false
+		return false
+	native_title_load_pending = true
+	for active_load_frame in ["EnterLoad", "Load", "NormalLoad", "QuickLoad", "LoadSaveWindow::loadsave", "LoadSaveWindow::run", "Confirm"]:
+		if _native_stack_contains(active_load_frame):
+			return false
+	native_title_load_pending = false
+	_resume_loaded_scenario_from_current_state("native-title-load")
+	return true
 
 
 func _handle_native_title_return() -> void:
@@ -2698,6 +2855,9 @@ func _handle_native_title_return() -> void:
 func _sync_host_window_canvas() -> bool:
 	if host_window_canvas == null or vm == null or vm.data_vars.size() <= 4:
 		_set_story_window_compositor_active(false)
+		_remove_stale_host_sprite_wrappers({})
+		_sync_current_adv_cg_sprite()
+		_sync_story_background_visibility()
 		return false
 	var viewport_size := get_viewport_rect().size
 	if viewport_size != host_window_last_viewport_size:
@@ -2709,6 +2869,9 @@ func _sync_host_window_canvas() -> bool:
 	var window_value: Variant = vm.data_vars[4].get("value", null)
 	if not (window_value is CsxHostClass.HostWindow):
 		_set_story_window_compositor_active(false)
+		_remove_stale_host_sprite_wrappers({})
+		_sync_current_adv_cg_sprite()
+		_sync_story_background_visibility()
 		return false
 	var window: CsxHostClass.HostWindow = window_value as CsxHostClass.HostWindow
 	var filter_title_depth := is_title_mode and not native_appreciation_mode
@@ -2728,13 +2891,178 @@ func _sync_host_window_canvas() -> bool:
 		var current_focus := get_viewport().gui_get_focus_owner()
 		if current_focus != null and host_window_canvas.is_ancestor_of(current_focus):
 			current_focus.release_focus()
-	for instance_id in host_sprite_controls.keys():
-		if not seen.has(instance_id):
-			var stale_node: Node = host_sprite_controls[instance_id]
-			if is_instance_valid(stale_node):
-				stale_node.queue_free()
-			host_sprite_controls.erase(instance_id)
+	_remove_stale_host_sprite_wrappers(seen)
+	# Both owner candidates are reconciled after the HostWindow projection and
+	# stale-wrapper retirement, so a tree attach/detach is atomic for this frame.
+	_sync_current_adv_cg_sprite()
+	_sync_story_background_visibility()
 	return true
+
+
+func _remove_stale_host_sprite_wrappers(seen: Dictionary) -> void:
+	for instance_id in host_sprite_controls.keys():
+		if seen.has(instance_id):
+			continue
+		var stale_node: Node = host_sprite_controls[instance_id]
+		if is_instance_valid(stale_node):
+			if stale_node is CanvasItem:
+				(stale_node as CanvasItem).visible = false
+			_release_host_sprite_renderer_refs(stale_node)
+			var stale_parent := stale_node.get_parent()
+			if stale_parent != null:
+				stale_parent.remove_child(stale_node)
+			stale_node.queue_free()
+		host_sprite_controls.erase(instance_id)
+
+
+func _release_host_sprite_renderer_refs(node: Node) -> void:
+	if node is TextureRect and node.name == "NativeTexture":
+		var native_texture := node as TextureRect
+		native_texture.visible = false
+		native_texture.texture = null
+		native_texture.material = null
+		_clear_host_native_effect_material_cache(native_texture)
+		_clear_host_native_cg_tone_material(native_texture)
+	elif node is MeshInstance2D and node.name == "NativeMeshWarp":
+		var native_mesh := node as MeshInstance2D
+		native_mesh.visible = false
+		native_mesh.texture = null
+		native_mesh.mesh = null
+	elif node is TextureButton and node.name == "NativeButton":
+		var native_button := node as TextureButton
+		native_button.visible = false
+		native_button.texture_normal = null
+		native_button.texture_pressed = null
+		native_button.texture_hover = null
+		native_button.texture_disabled = null
+		native_button.texture_focused = null
+	for child: Node in node.get_children():
+		_release_host_sprite_renderer_refs(child)
+
+
+func _clear_shader_material_texture_refs(material: ShaderMaterial) -> void:
+	if material.shader == null:
+		return
+	var uniforms: Dictionary = {}
+	for uniform_info: Dictionary in material.shader.get_shader_uniform_list():
+		uniforms[str(uniform_info.get("name", ""))] = true
+	for parameter in ["tone_lut", "alpha_mask_texture", "shading_level_0", "shading_level_1", "shading_level_2", "shading_level_3", "shading_level_4"]:
+		if uniforms.has(parameter):
+			material.set_shader_parameter(parameter, null)
+	for flag in ["use_tone_lut", "alpha_mask_ready", "shading_levels_ready"]:
+		if uniforms.has(flag):
+			material.set_shader_parameter(flag, false)
+
+
+func _clear_host_native_shading_cache(native_texture: TextureRect, effect_material: ShaderMaterial) -> void:
+	effect_material.set_shader_parameter("shading_levels_ready", false)
+	for parameter in ["shading_level_0", "shading_level_1", "shading_level_2", "shading_level_3", "shading_level_4"]:
+		effect_material.set_shader_parameter(parameter, null)
+	var shading_levels: Variant = native_texture.get_meta("native_shading_levels") if native_texture.has_meta("native_shading_levels") else null
+	if shading_levels is Array:
+		(shading_levels as Array).clear()
+	for meta_name in ["native_shading_levels", "native_shading_key"]:
+		if native_texture.has_meta(meta_name):
+			native_texture.remove_meta(meta_name)
+
+
+func _clear_host_native_effect_material_cache(native_texture: TextureRect) -> void:
+	var effect_material: Variant = native_texture.get_meta("native_effect_material") if native_texture.has_meta("native_effect_material") else null
+	if effect_material is ShaderMaterial:
+		_clear_shader_material_texture_refs(effect_material as ShaderMaterial)
+		_clear_host_native_shading_cache(native_texture, effect_material as ShaderMaterial)
+	if native_texture.has_meta("native_effect_material"):
+		native_texture.remove_meta("native_effect_material")
+	for meta_name in ["native_shading_levels", "native_shading_key"]:
+		if native_texture.has_meta(meta_name):
+			native_texture.remove_meta(meta_name)
+
+
+func _clear_host_native_cg_tone_material(native_texture: TextureRect) -> void:
+	var tone_variant: Variant = native_texture.get_meta("native_cg_tone_material") if native_texture.has_meta("native_cg_tone_material") else null
+	if tone_variant is ShaderMaterial:
+		var cached_material: ShaderMaterial = tone_variant as ShaderMaterial
+		_clear_shader_material_texture_refs(cached_material)
+		cached_material.set_shader_parameter("sprite_tile_image", false)
+		cached_material.set_shader_parameter("sprite_repeat_scale", Vector2.ONE)
+		cached_material.set_shader_parameter("sprite_scroll_uv", Vector2.ZERO)
+		if native_texture.material == cached_material:
+			native_texture.material = null
+	if native_texture.has_meta("native_cg_tone_material"):
+		native_texture.remove_meta("native_cg_tone_material")
+
+
+func _is_current_adv_cg_sprite(sprite: CsxHostClass.HostSprite) -> bool:
+	if vm == null:
+		return false
+	var adv: Variant = vm.globals_by_name.get("adv", null)
+	if not (adv is CsxVMReader.CsxInstance):
+		return false
+	return adv.get_field("sprCg") == sprite
+
+
+func _sync_host_native_cg_tone_material(native_texture: TextureRect) -> void:
+	if tone_material == null or tone_material.shader == null:
+		_clear_host_native_cg_tone_material(native_texture)
+		return
+	var use_tone_lut := bool(tone_material.get_shader_parameter("use_tone_lut"))
+	var filter_mode := int(tone_material.get_shader_parameter("filter_mode"))
+	if not use_tone_lut and filter_mode == 0:
+		_clear_host_native_cg_tone_material(native_texture)
+		return
+	var tone_variant: Variant = native_texture.get_meta("native_cg_tone_material") if native_texture.has_meta("native_cg_tone_material") else null
+	var cg_tone_material: ShaderMaterial = tone_variant as ShaderMaterial if tone_variant is ShaderMaterial else null
+	if cg_tone_material == null:
+		cg_tone_material = ShaderMaterial.new()
+		cg_tone_material.shader = tone_material.shader
+		native_texture.set_meta("native_cg_tone_material", cg_tone_material)
+	for parameter in ["filter_mode", "intensity", "use_tone_lut", "tone_flags"]:
+		cg_tone_material.set_shader_parameter(parameter, tone_material.get_shader_parameter(parameter))
+	var tone_lut: Variant = tone_material.get_shader_parameter("tone_lut") if use_tone_lut else null
+	cg_tone_material.set_shader_parameter("tone_lut", tone_lut)
+	cg_tone_material.set_shader_parameter("alpha_mask_texture", null)
+	cg_tone_material.set_shader_parameter("alpha_mask_ready", false)
+	cg_tone_material.set_shader_parameter("sprite_tile_image", false)
+	cg_tone_material.set_shader_parameter("sprite_repeat_scale", Vector2.ONE)
+	cg_tone_material.set_shader_parameter("sprite_scroll_uv", Vector2.ZERO)
+	native_texture.material = cg_tone_material
+
+
+func _host_window_wrapper_renders_sprite(sprite: CsxHostClass.HostSprite) -> bool:
+	if sprite == null or is_title_mode or not story_window_compositor_active:
+		return false
+	if host_window_layer == null or not host_window_layer.visible or not _host_window_contains_sprite(sprite):
+		return false
+	var wrapper: Control = host_sprite_controls.get(sprite.get_instance_id(), null)
+	if wrapper == null or not is_instance_valid(wrapper) or not wrapper.is_visible_in_tree():
+		return false
+	var native_texture: TextureRect = wrapper.get_node_or_null("NativeTexture") as TextureRect
+	if native_texture != null and native_texture.texture == sprite.texture and native_texture.is_visible_in_tree():
+		return true
+	var native_mesh: MeshInstance2D = wrapper.get_node_or_null("NativeMeshWarp") as MeshInstance2D
+	if native_mesh != null and native_mesh.texture == sprite.texture and native_mesh.is_visible_in_tree():
+		return true
+	var native_button: TextureButton = wrapper.get_node_or_null("NativeButton") as TextureButton
+	if native_button != null and native_button.is_visible_in_tree():
+		for button_texture in [native_button.texture_normal, native_button.texture_pressed, native_button.texture_hover, native_button.texture_disabled, native_button.texture_focused]:
+			if button_texture == sprite.texture:
+				return true
+	return false
+
+
+func _sync_current_adv_cg_sprite() -> void:
+	if vm == null:
+		if adv_cg_layer != null:
+			adv_cg_layer.visible = false
+		_release_adv_cg_renderer_refs()
+		return
+	var adv: Variant = vm.globals_by_name.get("adv", null)
+	if adv is CsxVMReader.CsxInstance:
+		_sync_adv_cg_sprite(adv.get_field("sprCg"))
+	else:
+		if adv_cg_layer != null:
+			adv_cg_layer.visible = false
+		_release_adv_cg_renderer_refs()
 
 
 func _set_story_window_compositor_active(active: bool) -> void:
@@ -2747,8 +3075,6 @@ func _set_story_window_compositor_active(active: bool) -> void:
 			dialogue_box.hide()
 		if indicator != null:
 			indicator.hide()
-		if bg_rect != null:
-			bg_rect.visible = not _host_window_has_viewport_surface()
 		return
 	if not was_active or is_title_mode:
 		return
@@ -2758,8 +3084,42 @@ func _set_story_window_compositor_active(active: bool) -> void:
 		dialogue_box.show()
 	if indicator != null:
 		indicator.hide()
-	if bg_rect != null:
-		bg_rect.show()
+
+
+func _sync_story_background_visibility() -> void:
+	if bg_rect == null:
+		return
+	if is_title_mode:
+		bg_rect.visible = true
+		return
+	var covered := story_window_compositor_active and _host_window_has_viewport_surface()
+	if not covered:
+		covered = _adv_cg_surface_covers_viewport()
+	bg_rect.visible = not covered
+
+
+func _adv_cg_surface_covers_viewport() -> bool:
+	if (adv_cg_layer == null or not adv_cg_layer.visible or adv_cg_canvas == null
+		or adv_cg_rect == null or not adv_cg_rect.visible or adv_cg_rect.texture == null
+		or host_window_canvas == null):
+		return false
+	if vm == null:
+		return false
+	var adv: Variant = vm.globals_by_name.get("adv", null)
+	if not adv is CsxVMReader.CsxInstance:
+		return false
+	var sprite_value: Variant = adv.get_field("sprCg")
+	if not sprite_value is CsxHostClass.HostSprite:
+		return false
+	var sprite: CsxHostClass.HostSprite = sprite_value as CsxHostClass.HostSprite
+	if sprite.blending != 0:
+		return false
+	if not _host_sprite_has_opaque_surface(sprite):
+		return false
+	var viewport_rect := Rect2(Vector2.ZERO, host_window_canvas.size)
+	var canvas_inverse := host_window_canvas.get_global_transform_with_canvas().affine_inverse()
+	var local_to_canvas := canvas_inverse * adv_cg_rect.get_global_transform_with_canvas()
+	return _transformed_rect_covers_rect(local_to_canvas, Rect2(Vector2.ZERO, adv_cg_rect.size), viewport_rect)
 
 
 func _host_window_has_viewport_surface() -> bool:
@@ -3008,6 +3368,8 @@ func _sync_host_sprite(sprite: CsxHostClass.HostSprite, parent: Control, seen: D
 	if native_button != null:
 		if sprite.btn_state == "pushed" and sprite.btn_pushed_tex != null:
 			native_button.texture_normal = sprite.btn_pushed_tex
+		elif (sprite.has_window_focus or sprite.btn_state == "focus") and sprite.btn_focus_tex != null:
+			native_button.texture_normal = sprite.btn_focus_tex
 		else:
 			native_button.texture_normal = sprite.btn_normal_tex if sprite.btn_normal_tex != null else sprite.texture
 		native_button.texture_hover = sprite.btn_focus_tex
@@ -3065,6 +3427,10 @@ func _sync_host_sprite(sprite: CsxHostClass.HostSprite, parent: Control, seen: D
 			uniform sampler2D shading_level_3;
 			uniform sampler2D shading_level_4;
 			uniform bool shading_levels_ready = false;
+			varying vec4 canvas_modulation;
+			void vertex() {
+				canvas_modulation = COLOR;
+			}
 			void fragment() {
 				vec2 uv = UV;
 				if (effect_mode == 1) uv = fract(UV * repeat_scale + scroll_uv);
@@ -3130,7 +3496,8 @@ func _sync_host_sprite(sprite: CsxHostClass.HostSprite, parent: Control, seen: D
 					float mask_factor = clamp(floor(mask_value * alpha_mask_range + 0.5) + alpha_base, 0.0, 255.0) / 255.0;
 					output_alpha *= mask_factor;
 				}
-				COLOR = vec4(clamp(channels / 255.0, vec3(0.0), vec3(1.0)), output_alpha) * COLOR;
+				vec4 output_color = vec4(clamp(channels / 255.0, vec3(0.0), vec3(1.0)), output_alpha);
+				COLOR = output_color * canvas_modulation;
 			}
 				"""
 				effect_material = ShaderMaterial.new()
@@ -3146,8 +3513,7 @@ func _sync_host_sprite(sprite: CsxHostClass.HostSprite, parent: Control, seen: D
 			effect_material.set_shader_parameter("alpha_mask_ready", alpha_mask_active)
 			effect_material.set_shader_parameter("alpha_mask_range", float(sprite.alpha_range))
 			effect_material.set_shader_parameter("alpha_mask_blend", float(sprite.blending))
-			if alpha_mask_active:
-				effect_material.set_shader_parameter("alpha_mask_texture", sprite.alpha_texture)
+			effect_material.set_shader_parameter("alpha_mask_texture", sprite.alpha_texture if alpha_mask_active else null)
 			effect_material.set_shader_parameter("raster_degree", sprite.blending)
 			effect_material.set_shader_parameter("raster_shaking_width", float(sprite.fields.get("effect_shaking_width", 0)))
 			effect_material.set_shader_parameter("raster_mesh_size", float(sprite.fields.get("effect_mesh_size", 1)))
@@ -3157,7 +3523,8 @@ func _sync_host_sprite(sprite: CsxHostClass.HostSprite, parent: Control, seen: D
 				var shade_cache_key := [sprite.texture.get_instance_id()]
 				var shade_textures: Array = native_texture.get_meta("native_shading_levels", [])
 				if native_texture.get_meta("native_shading_key", []) != shade_cache_key:
-					shade_textures.clear()
+					_clear_host_native_shading_cache(native_texture, effect_material)
+					shade_textures = []
 					var codec: Object = ClassDB.instantiate("YzkCodec")
 					var source_image := sprite.texture.get_image()
 					if codec != null and codec.has_method("build_shading_levels") and source_image != null and not source_image.is_empty() and source_image.get_width() * source_image.get_height() <= 8388608:
@@ -3182,9 +3549,26 @@ func _sync_host_sprite(sprite: CsxHostClass.HostSprite, parent: Control, seen: D
 					effect_material.set_shader_parameter("shading_level_4", shade_textures[4])
 				else:
 					effect_material.set_shader_parameter("shading_levels_ready", false)
+			else:
+				_clear_host_native_shading_cache(native_texture, effect_material)
 			native_texture.material = effect_material
 		else:
 			native_texture.material = null
+			var cached_effect_material: Variant = native_texture.get_meta("native_effect_material") if native_texture.has_meta("native_effect_material") else null
+			if cached_effect_material is ShaderMaterial:
+				_clear_shader_material_texture_refs(cached_effect_material as ShaderMaterial)
+				_clear_host_native_shading_cache(native_texture, cached_effect_material as ShaderMaterial)
+		var can_apply_host_cg_tone := (
+			_is_current_adv_cg_sprite(sprite)
+			and not is_mesh_warp
+			and effect_mode == 0
+			and not alpha_mask_active
+			and native_texture.visible
+		)
+		if can_apply_host_cg_tone:
+			_sync_host_native_cg_tone_material(native_texture)
+		else:
+			_clear_host_native_cg_tone_material(native_texture)
 	var native_scroll: Range = wrapper.get_node_or_null("NativeScroll")
 	if native_scroll != null:
 		var axis := str(sprite.fields.get("scroll_axis", "horz"))
@@ -3221,16 +3605,16 @@ func _sync_host_sprite(sprite: CsxHostClass.HostSprite, parent: Control, seen: D
 			native_label.text = display_text
 			native_label.visible_characters = -1
 		native_label.visible = not display_text.is_empty()
-		if (not native_label.has_meta("message_style")
-			or native_label.get_meta("message_style") != sprite.message_style):
+		var native_style_state := {"style": sprite.message_style, "border": sprite.font_bordering}
+		if native_label.get_meta("message_style_state", {}) != native_style_state:
 			_apply_native_text_style(native_label, sprite.message_style, sprite.font_bordering)
-			native_label.set_meta("message_style", sprite.message_style.duplicate(true))
+			native_label.set_meta("message_style_state", {"style": sprite.message_style.duplicate(true), "border": sprite.font_bordering})
 	if not sprite.children.is_empty():
 		_sync_host_sprite_children(sprite.children, wrapper, seen, filter_title_depth)
 
 
 func _format_host_message(sprite: CsxHostClass.HostSprite, label: RichTextLabel) -> String:
-	var content := sprite.display_text().replace("[", "[lb]").replace("]", "[rb]")
+	var content := _escape_native_message_brackets(sprite.display_text())
 	if sprite.message_pending and sprite.message_fade_ms > 0:
 		if label.custom_effects.is_empty():
 			label.install_effect(NativeMessageFadeEffect.new())
@@ -3430,8 +3814,9 @@ func _host_sprite_logical_center(sprite: CsxHostClass.HostSprite) -> Vector2i:
 		var canvas_position := canvas_transform.affine_inverse() * (sprite_transform * (wrapper.size * 0.5))
 		return Vector2i(roundi(canvas_position.x), roundi(canvas_position.y))
 	var render_size := Vector2(sprite.get_render_size())
-	var sprite_position := Vector2(sprite.position - sprite.rev_center) + render_size * 0.5
-	return Vector2i(roundi(sprite_position.x), roundi(sprite_position.y))
+	var sprite_to_host := sprite.get_sprite_to_host_transform()
+	var logical_center := sprite_to_host * (render_size * 0.5)
+	return Vector2i(roundi(logical_center.x), roundi(logical_center.y))
 
 
 func _apply_dialogue_skin() -> void:
@@ -3912,6 +4297,10 @@ func _shutdown_runtime_session() -> void:
 		host.skip_input_pending = false
 	if not mei_movie_open_path.is_empty() or mei_movie_codec != null:
 		_close_native_mei_movie()
+	if video_player != null and is_instance_valid(video_player):
+		video_player.stop()
+		video_player.visible = false
+		video_player.stream = null
 	if host != null:
 		host.cursor_position_provider = Callable()
 		_disconnect_host_callback("dialogue_updated", "_on_dialogue_updated")
@@ -3929,19 +4318,27 @@ func _shutdown_runtime_session() -> void:
 	# renderer's strong references before tearing down the CSX HostSprite graph.
 	if host_window_canvas != null and is_instance_valid(host_window_canvas):
 		for child in host_window_canvas.get_children():
+			if child is CanvasItem:
+				(child as CanvasItem).visible = false
+			_release_host_sprite_renderer_refs(child)
 			host_window_canvas.remove_child(child)
 			child.queue_free()
 	host_sprite_controls.clear()
 	host_texture_opacity_cache.clear()
 	host_texture_opacity_cache_sweep_ticks = 0
-	adv_temp_controls.clear()
-	adv_temp_materials.clear()
+	_release_adv_temp_renderer_refs()
 	for bustup: TextureRect in bustup_rects:
 		if is_instance_valid(bustup):
 			bustup.texture = null
 	bustup_rects.clear()
-	if adv_cg_rect != null and is_instance_valid(adv_cg_rect):
-		adv_cg_rect.texture = null
+	_release_adv_cg_renderer_refs()
+	if adv_cg_layer != null and is_instance_valid(adv_cg_layer):
+		adv_cg_layer.visible = false
+	if tone_material != null:
+		tone_material.set_shader_parameter("tone_lut", null)
+		tone_material.set_shader_parameter("alpha_mask_texture", null)
+		tone_material.set_shader_parameter("use_tone_lut", false)
+		tone_material.set_shader_parameter("alpha_mask_ready", false)
 	if bg_rect != null and is_instance_valid(bg_rect):
 		bg_rect.texture = null
 	if vm != null and vm.has_method("shutdown_runtime"):
@@ -3966,7 +4363,7 @@ func _open_config_modal() -> void:
 		return
 	is_config_open = true
 	config_panel.visible = true
-	print("[AdvPlayer] Opened native Config Window.")
+	print("[AdvPlayer] Opened project-owned Config fallback modal.")
 
 
 func _close_config_modal() -> void:
@@ -3975,15 +4372,57 @@ func _close_config_modal() -> void:
 	_persist_player_settings()
 	is_config_open = false
 	config_panel.visible = false
-	print("[AdvPlayer] Closed native Config Window.")
+	print("[AdvPlayer] Closed project-owned Config fallback modal.")
 
 
 func _exit_title_to_game() -> void:
+	native_title_load_pending = false
 	is_title_mode = false
 	title_panel.visible = false
 	if host_window_layer != null:
 		host_window_layer.visible = false
 	print("[AdvPlayer] Exited Title Screen.")
+
+
+func _resume_loaded_scenario_from_current_state(context_id: String) -> bool:
+	if vm == null or host == null or not vm.functions.has("ScenarioLoop"):
+		var error_text := "读档后未找到 ScenarioLoop，无法恢复剧情。"
+		push_error("[AdvPlayer] " + error_text)
+		if message_label != null:
+			message_label.text = "[color=#e06c75]%s[/color]" % error_text
+		is_running = false
+		return false
+	var sc_obj: Variant = vm.globals_by_name.get("scObj", null)
+	var saved_scenario_value: Variant = sc_obj.get_field("scenarioCall") if sc_obj is CsxVMReader.CsxInstance else null
+	var saved_scenario_call := str(saved_scenario_value) if saved_scenario_value != null else ""
+	if saved_scenario_call.is_empty():
+		var error_text := "读档未恢复有效的 scObj.scenarioCall，无法继续原存档剧情。"
+		push_error("[AdvPlayer] " + error_text)
+		if message_label != null:
+			message_label.text = "[color=#e06c75]%s[/color]" % error_text
+		is_running = false
+		return false
+	var current_sc: String = saved_scenario_call
+	if is_title_mode:
+		_exit_title_to_game()
+	_reset_story_interaction_state(context_id)
+	vm.ip = vm.functions["ScenarioLoop"]
+	vm.is_halted = false
+	vm.pending_call_args = [current_sc]
+	vm.pending_return_ip = -1
+	vm.call_stack.clear()
+	vm.eval_stack.clear()
+	vm.last_return_value = null
+	vm.last_error = ""
+	is_running = true
+	if host.current_bg_texture != null and bg_rect != null:
+		bg_rect.texture = host.current_bg_texture
+	if speaker_label != null:
+		speaker_label.text = host.current_speaker
+	if message_label != null:
+		message_label.text = host.current_dialogue
+	print("[AdvPlayer] Resumed loaded scenario '%s' via ScenarioLoop (%s)." % [current_sc, context_id])
+	return true
 
 
 func _on_title_start_game() -> void:
@@ -4633,10 +5072,12 @@ func save_to_slot(slot: int) -> bool:
 		return false
 	var save_path := _slot_save_path(slot)
 	var res: Dictionary
+	# Original Story save routines serialize substantial live CSX state; the old
+	# 100k budget timed out on the real Yosuga QuickSave path.
 	if slot == 0:
-		res = vm.call_function_sync("QuickSave", [], 100_000)
+		res = vm.call_function_sync("QuickSave", [], SAVE_LOAD_SYNC_STEP_BUDGET)
 	else:
-		res = vm.call_function_sync("NormalSave", [slot, [], []], 100_000)
+		res = vm.call_function_sync("NormalSave", [slot, [], []], SAVE_LOAD_SYNC_STEP_BUDGET)
 
 	if _is_csx_operation_success(res) and _is_valid_save_document(save_path):
 		print("[AdvPlayer] Successfully saved to Slot %02d" % slot)
@@ -4665,9 +5106,9 @@ func load_from_slot(slot: int) -> bool:
 
 	var res: Dictionary
 	if slot == 0:
-		res = vm.call_function_sync("QuickLoad", [0], 100_000)
+		res = vm.call_function_sync("QuickLoad", [0], SAVE_LOAD_SYNC_STEP_BUDGET)
 	else:
-		res = vm.call_function_sync("NormalLoad", [slot], 100_000)
+		res = vm.call_function_sync("NormalLoad", [slot], SAVE_LOAD_SYNC_STEP_BUDGET)
 
 	if not _is_csx_operation_success(res):
 		var error_text := _csx_operation_error(res)
@@ -4676,33 +5117,11 @@ func load_from_slot(slot: int) -> bool:
 		return false
 
 	print("[AdvPlayer] Successfully loaded from Slot %02d" % slot)
-	_reset_story_interaction_state("load-slot:%d" % slot)
 	_close_save_load_modal()
-
-	var sc_obj = vm.globals_by_name.get("scObj", null)
-	var current_sc: String = start_scenario
-	if sc_obj is CsxVMReader.CsxInstance:
-		var sc_call: String = str(sc_obj.get_field("scenarioCall"))
-		if not sc_call.is_empty():
-			current_sc = sc_call
-
-	if is_title_mode:
-		_exit_title_to_game()
-
-	# Re-enter ScenarioLoop
-	if vm.functions.has("ScenarioLoop"):
-		vm.ip = vm.functions["ScenarioLoop"]
-		vm.is_halted = false
-		vm.pending_call_args = [current_sc]
-		vm.pending_return_ip = -1
-		vm.call_stack.clear()
-		vm.eval_stack.clear()
-		is_running = true
-
-	if host.current_bg_texture != null:
-		bg_rect.texture = host.current_bg_texture
-	speaker_label.text = host.current_speaker
-	message_label.text = "[color=#98c379]★ 已读取存档 (Slot %02d)[/color]\n" % slot + host.current_dialogue
+	if not _resume_loaded_scenario_from_current_state("load-slot:%d" % slot):
+		return false
+	if message_label != null:
+		message_label.text = "[color=#98c379]★ 已读取存档 (Slot %02d)[/color]\n" % slot + host.current_dialogue
 	return true
 
 

@@ -66,7 +66,9 @@ sha256sum --check assets/STAGED_GAME_ASSETS.sha256
 
 ## 原生 Codec 构建
 
-`tools/build_codec_extension.sh` 会将固定版本的 `arc_unpacker`、`godot-cpp` 源码和 CMake 构建树保存在项目外的 `../reference-sources/`，Linux 运行库安装到 `tools/bin/linux/`。源码和构建树可用 `YOSUGA_REFERENCE_ROOT`、`YOSUGA_CODEC_SOURCE_DIR`、`YOSUGA_CODEC_BUILD_DIR` 改变位置；Android 构建使用同一组持久化源码，构建树可用 `YOSUGA_ANDROID_CODEC_BUILD_DIR` 指定。构建脚本不会把参考 SDK 源码复制进 Godot 项目，也不会把编译过程丢在 `/tmp`。
+`tools/build_codec_extension.sh` 会将固定版本的 `arc_unpacker`、`godot-cpp` 源码和 CMake 构建树保存在项目外的 `../reference-sources/`，Linux 运行库安装到 `tools/bin/linux/`。Linux 原生构建支持 x86_64 与 ARM64；源码和构建树可用 `YOSUGA_REFERENCE_ROOT`、`YOSUGA_CODEC_SOURCE_DIR`、`YOSUGA_CODEC_BUILD_DIR` 改变位置；Android 构建使用同一组持久化源码，构建树可用 `YOSUGA_ANDROID_CODEC_BUILD_DIR` 指定。构建脚本不会把参考 SDK 源码复制进 Godot 项目，也不会把编译过程丢在 `/tmp`。
+
+构建后用 `./tools/verify_linux_runtime.sh` 校验架构、入口符号和哈希，再运行 `godot --headless --audio-driver Dummy --path . --script res://tests/native_codec_smoke.gd` 验证扩展加载与 GDScript 接口。
 
 MEI open 与 I/P/B 单帧解码都按输入、音频 chunk/PCM、图像和索引元数据估算 live working set，并在估算超过 256 MiB 时拒绝解码。MIO 输入副本按其实际生命周期分阶段估算；section table 最多接受 32,768 条。该值是 **estimated live working set**，不是 RSS 硬限制；allocator/RSS overhead、碎片和进程内其他资源不包含在估算中。
 
@@ -89,6 +91,32 @@ godot --headless --audio-driver Dummy --path godot_port \
 
 存档 smoke 使用独立的 `user://test_saves/` 目录，不应写入正式 `user://saves`。原始游戏归档应在涉及资源验证的操作前后保持相同 SHA-256。
 
+## 无原始游戏资源的 GitHub Actions 回归
+
+[`.github/workflows/asset-free-runtime.yml`](../.github/workflows/asset-free-runtime.yml) 在 Linux x86_64 上运行两条隔离 job：23 个显式扩展无关合成 fixture，以及构建进程内 codec 后的 2 个 native-only 合成 fixture。CI 不下载或暂存商业游戏资源；codec job 只抓取 `codec_build_sources.sh` 固定的公开源码 revisions。
+
+Runtime CI 只保留 quick safety guards 和 full asset-free regression；不会下载或构建官方 SDK。CI 中的自研 smoke/regression 用具体断言保护存档、VM、Host、资源与渲染契约，但不证明原作行为等价。等价性以原作游戏和移植版在相同输入下的黑盒行为对照为准；目前尚无自动化差分 harness，原始游戏资源保持本机只读且不进入公开 CI。
+
+Godot 使用官方 4.7 stable Linux x86_64 下载，并在 `tools/install_ci_godot.sh` 校验固定 SHA-256。测试 runner 不按 `*_smoke.gd` 通配：它只运行固定 allowlist，要求 `YOSUGA_GAME_DIR` 为空、拒绝 checkout 中出现 `.noa/.csx/.mei/.eri/.mio` 文件或任何 symlink，并把 `HOME`、XDG、`user://` 和日志放在 checkout 外；测试前后比较 Git 状态及所有 tracked-file SHA-256。资产扫描使用 checkout 外的临时文件收集结果，`find` 失败或临时目录指向 checkout 时 fail-closed。`tests/asset_free_ci_guard_smoke.sh` 用合成 Git 仓库验证扫描错误、受保护后缀、symlink 和临时路径拒绝逻辑。runner 允许仓库自带的 `assets/codepages/cp932.tbl`，但 `TestSupport.resolve_game_dir()` 找不到 `system/yosuga.csx` 与 `data1.noa` 时不会将其误认为游戏目录。
+
+在没有本地原始游戏安装的干净 checkout/worktree 中可复跑：
+
+```sh
+./tests/asset_free_ci_guard_smoke.sh
+./tools/install_ci_godot.sh
+./tests/run_asset_free_ci_smoke.sh --extension-free
+
+# Native-only lane；codec sources/build remain outside the project.
+export YOSUGA_REFERENCE_ROOT="${RUNNER_TEMP:-/tmp}/yzk2godot-reference-sources"
+export YOSUGA_CODEC_SOURCE_DIR="${RUNNER_TEMP:-/tmp}/yzk2godot-codec-sources"
+export YOSUGA_CODEC_BUILD_DIR="${RUNNER_TEMP:-/tmp}/yzk2godot-codec-build"
+./tools/build_codec_extension.sh
+./tools/verify_linux_runtime.sh
+./tests/run_asset_free_ci_smoke.sh --native-codec
+```
+
+安装脚本和该 workflow 固定为 Linux x86_64/Godot 4.7；这里不代表 ARM64/Android CI，也不替代需要用户提供只读真实资源的端到端 smoke。ARM64 本地复跑可跳过 x86_64 安装器，改为 `GODOT_BIN=/path/to/native-godot-4.7 ./tests/run_asset_free_ci_smoke.sh --extension-free`；`--native-codec` 还要求先构建同架构扩展。
+
 ## 构建 Linux 辅助程序
 
 ```sh
@@ -100,6 +128,6 @@ Linux helper 的构建输出放在非隐藏目录 `tools/bin/linux/`。Godot 能
 
 ### Linux 导出包与外部辅助程序
 
-`arc_unpacker` 和 `erisan_decode` 是需要从普通文件系统启动的 Linux ELF。运行时按以下位置解析 sidecar：开发目录中的 `tools/bin/linux/`、独立导出程序旁的 `tools/bin/linux/`，或由 `YOSUGA_ARC_UNPACKER` / `YOSUGA_ERISAN_DECODER` 指定的绝对路径。指定路径的文件必须存在且有执行权限；找不到时解码会明确失败。
+`erisan_decode` 是仅在原生 ERISAN 解码不可用时使用的 Linux 回退 ELF；正常播放优先使用进程内 GDExtension。`arc_unpacker` 不再是 ERI/MIO 播放回退，只供可选的 `native_codec_differential_smoke.gd` 做参考对照。需要 sidecar 时，运行时从开发目录的 `tools/bin/linux/`、独立导出程序旁的 `tools/bin/linux/`，或 `YOSUGA_ERISAN_DECODER` 指定的绝对路径解析 `erisan_decode`；找不到时相应回退会明确失败。
 
 PCK 中的 `res://` 资源不会自动解包成可执行文件。工程目前没有 Linux 导出 preset 或 sidecar 自动部署流程，也没有验证“导出为 PCK 后运行外部 ELF”的闭环。若由系统 Godot 加载独立 PCK，请把 helper 放在普通文件系统路径，并显式设置对应环境变量；不能依赖 `globalize_path("res://...")` 将 PCK 内容转换为可执行路径。
