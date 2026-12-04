@@ -12,7 +12,7 @@ if [ ! -x "$GODOT_BIN" ]; then
     exit 1
 fi
 
-GAME_DIR="$SCRIPT_DIR/缘之空（全cg步兵版）"
+GAME_DIR="${YOSUGA_GAME_DIR:-$SCRIPT_DIR/缘之空（全cg步兵版）}"
 PROJECT_DIR="$SCRIPT_DIR/godot_port"
 
 if [ "$1" == "--help" ] || [ "$1" == "-h" ]; then

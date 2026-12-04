@@ -262,11 +262,11 @@ func _test_host_shading() -> bool:
 		_fail("pixel readback unavailable during production ShadingLight case")
 		_clear_shading_fixture(sprite)
 		return false
-	var light_alpha := pow(128.0 / 255.0, 2.0) * 0.5
+	var light_alpha := (128.0 / 255.0) * 0.5
 	var light_expected := Color(
-		(0.25 + 0.75 * 32.0 / 255.0) * 32.0 / 255.0 * 0.5 * light_alpha,
-		(0.25 + 0.75 * 96.0 / 255.0) * 96.0 / 255.0 * 0.75 * light_alpha,
-		(0.25 + 0.75 * 160.0 / 255.0) * 160.0 / 255.0 * light_alpha,
+		(0.25 + 0.75 * 32.0 / 255.0) * 0.5 * light_alpha,
+		(0.25 + 0.75 * 96.0 / 255.0) * 0.75 * light_alpha,
+		(0.25 + 0.75 * 160.0 / 255.0) * light_alpha,
 		light_alpha
 	)
 	var passed := _assert_color(light, light_expected, "production ShadingLight")

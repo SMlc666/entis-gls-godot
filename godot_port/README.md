@@ -95,7 +95,7 @@ godot --headless --audio-driver Dummy --path godot_port \
 
 [`.github/workflows/asset-free-runtime.yml`](../.github/workflows/asset-free-runtime.yml) 在 Linux x86_64 上运行两条隔离 job：23 个显式扩展无关合成 fixture，以及构建进程内 codec 后的 2 个 native-only 合成 fixture。CI 不下载或暂存商业游戏资源；codec job 只抓取 `codec_build_sources.sh` 固定的公开源码 revisions。
 
-统一 Runtime CI 的 `oracle-probe` 是唯一 Oracle 入口，且仅由显式手动 dispatch 选择；普通 PR/push 与其他模式不会获取官方源码。它在 hosted Windows 上进行受限源码提取和 VS 项目/build 可行性诊断，不执行 SDK 二进制、不使用审批/hash/metadata/inventory 门槛，也不建立 parity。详见 [Oracle CI probe](docs/oracle-ci-probe.md)。官方获取/执行仅允许在 CI。
+Runtime CI 只保留 quick safety guards 和 full asset-free regression；不会下载或构建官方 SDK。CI 中的自研 smoke/regression 用具体断言保护存档、VM、Host、资源与渲染契约，但不证明原作行为等价。等价性以原作游戏和移植版在相同输入下的黑盒行为对照为准；目前尚无自动化差分 harness，原始游戏资源保持本机只读且不进入公开 CI。
 
 Godot 使用官方 4.7 stable Linux x86_64 下载，并在 `tools/install_ci_godot.sh` 校验固定 SHA-256。测试 runner 不按 `*_smoke.gd` 通配：它只运行固定 allowlist，要求 `YOSUGA_GAME_DIR` 为空、拒绝 checkout 中出现 `.noa/.csx/.mei/.eri/.mio` 文件或任何 symlink，并把 `HOME`、XDG、`user://` 和日志放在 checkout 外；测试前后比较 Git 状态及所有 tracked-file SHA-256。资产扫描使用 checkout 外的临时文件收集结果，`find` 失败或临时目录指向 checkout 时 fail-closed。`tests/asset_free_ci_guard_smoke.sh` 用合成 Git 仓库验证扫描错误、受保护后缀、symlink 和临时路径拒绝逻辑。runner 允许仓库自带的 `assets/codepages/cp932.tbl`，但 `TestSupport.resolve_game_dir()` 找不到 `system/yosuga.csx` 与 `data1.noa` 时不会将其误认为游戏目录。
 

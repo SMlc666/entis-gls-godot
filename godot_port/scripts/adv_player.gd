@@ -1184,6 +1184,11 @@ func _sync_adv_temp_sprites(adv: CsxVMReader.CsxInstance) -> void:
 		for sprite: CsxHostClass.HostSprite in sprites:
 			var id := sprite.get_instance_id()
 			seen[id] = true
+			# HostWindow is the sole renderer when the original tree owns this
+			# sprite. Keep this fallback only for sprites outside that tree.
+			if not is_title_mode and _host_window_contains_sprite(sprite):
+				_release_adv_temp_renderer_entry(id)
+				continue
 			var node: TextureRect = adv_temp_controls.get(id, null)
 			if node == null or not is_instance_valid(node):
 				node = TextureRect.new()
@@ -1266,11 +1271,8 @@ func _sync_adv_cg_sprite(sprite: Variant) -> void:
 	var visible_sprite: bool = native_sprite != null and native_sprite.is_visible and native_sprite.texture != null
 	if is_title_mode or not visible_sprite:
 		adv_cg_layer.visible = false
-		if not is_title_mode:
-			bg_rect.visible = not visible_sprite
 		_release_adv_cg_renderer_refs()
 		return
-	bg_rect.visible = false
 	var render_size: Vector2i = native_sprite.get_render_size()
 	adv_cg_rect.size = Vector2(render_size) if render_size.x > 0 and render_size.y > 0 else Vector2(native_sprite.size)
 	adv_cg_rect.position = Vector2(native_sprite.position - native_sprite.rev_center)
@@ -2855,6 +2857,7 @@ func _sync_host_window_canvas() -> bool:
 		_set_story_window_compositor_active(false)
 		_remove_stale_host_sprite_wrappers({})
 		_sync_current_adv_cg_sprite()
+		_sync_story_background_visibility()
 		return false
 	var viewport_size := get_viewport_rect().size
 	if viewport_size != host_window_last_viewport_size:
@@ -2868,6 +2871,7 @@ func _sync_host_window_canvas() -> bool:
 		_set_story_window_compositor_active(false)
 		_remove_stale_host_sprite_wrappers({})
 		_sync_current_adv_cg_sprite()
+		_sync_story_background_visibility()
 		return false
 	var window: CsxHostClass.HostWindow = window_value as CsxHostClass.HostWindow
 	var filter_title_depth := is_title_mode and not native_appreciation_mode
@@ -2891,6 +2895,7 @@ func _sync_host_window_canvas() -> bool:
 	# Both owner candidates are reconciled after the HostWindow projection and
 	# stale-wrapper retirement, so a tree attach/detach is atomic for this frame.
 	_sync_current_adv_cg_sprite()
+	_sync_story_background_visibility()
 	return true
 
 
@@ -3070,8 +3075,6 @@ func _set_story_window_compositor_active(active: bool) -> void:
 			dialogue_box.hide()
 		if indicator != null:
 			indicator.hide()
-		if bg_rect != null:
-			bg_rect.visible = not _host_window_has_viewport_surface()
 		return
 	if not was_active or is_title_mode:
 		return
@@ -3081,8 +3084,42 @@ func _set_story_window_compositor_active(active: bool) -> void:
 		dialogue_box.show()
 	if indicator != null:
 		indicator.hide()
-	if bg_rect != null:
-		bg_rect.show()
+
+
+func _sync_story_background_visibility() -> void:
+	if bg_rect == null:
+		return
+	if is_title_mode:
+		bg_rect.visible = true
+		return
+	var covered := story_window_compositor_active and _host_window_has_viewport_surface()
+	if not covered:
+		covered = _adv_cg_surface_covers_viewport()
+	bg_rect.visible = not covered
+
+
+func _adv_cg_surface_covers_viewport() -> bool:
+	if (adv_cg_layer == null or not adv_cg_layer.visible or adv_cg_canvas == null
+		or adv_cg_rect == null or not adv_cg_rect.visible or adv_cg_rect.texture == null
+		or host_window_canvas == null):
+		return false
+	if vm == null:
+		return false
+	var adv: Variant = vm.globals_by_name.get("adv", null)
+	if not adv is CsxVMReader.CsxInstance:
+		return false
+	var sprite_value: Variant = adv.get_field("sprCg")
+	if not sprite_value is CsxHostClass.HostSprite:
+		return false
+	var sprite: CsxHostClass.HostSprite = sprite_value as CsxHostClass.HostSprite
+	if sprite.blending != 0:
+		return false
+	if not _host_sprite_has_opaque_surface(sprite):
+		return false
+	var viewport_rect := Rect2(Vector2.ZERO, host_window_canvas.size)
+	var canvas_inverse := host_window_canvas.get_global_transform_with_canvas().affine_inverse()
+	var local_to_canvas := canvas_inverse * adv_cg_rect.get_global_transform_with_canvas()
+	return _transformed_rect_covers_rect(local_to_canvas, Rect2(Vector2.ZERO, adv_cg_rect.size), viewport_rect)
 
 
 func _host_window_has_viewport_surface() -> bool:
@@ -3460,11 +3497,7 @@ func _sync_host_sprite(sprite: CsxHostClass.HostSprite, parent: Control, seen: D
 					output_alpha *= mask_factor;
 				}
 				vec4 output_color = vec4(clamp(channels / 255.0, vec3(0.0), vec3(1.0)), output_alpha);
-				if (effect_mode == 8 && !alpha_mask_ready) {
-					COLOR = output_color * canvas_modulation;
-				} else {
-					COLOR = output_color * COLOR;
-				}
+				COLOR = output_color * canvas_modulation;
 			}
 				"""
 				effect_material = ShaderMaterial.new()
@@ -3781,8 +3814,9 @@ func _host_sprite_logical_center(sprite: CsxHostClass.HostSprite) -> Vector2i:
 		var canvas_position := canvas_transform.affine_inverse() * (sprite_transform * (wrapper.size * 0.5))
 		return Vector2i(roundi(canvas_position.x), roundi(canvas_position.y))
 	var render_size := Vector2(sprite.get_render_size())
-	var sprite_position := Vector2(sprite.position - sprite.rev_center) + render_size * 0.5
-	return Vector2i(roundi(sprite_position.x), roundi(sprite_position.y))
+	var sprite_to_host := sprite.get_sprite_to_host_transform()
+	var logical_center := sprite_to_host * (render_size * 0.5)
+	return Vector2i(roundi(logical_center.x), roundi(logical_center.y))
 
 
 func _apply_dialogue_skin() -> void:

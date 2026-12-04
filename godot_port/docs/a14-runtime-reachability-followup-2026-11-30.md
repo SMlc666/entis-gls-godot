@@ -48,6 +48,11 @@ if method in ["Open", "Close", "Seek", "WriteText", "OutputLogText"]:
 Run each test in its own process, from the staging directory so the unprivileged process can return to its working directory:
 
 ```sh
+chown nobody "$RUN_ROOT"
+chmod 700 "$RUN_ROOT"
+mkdir -p "$RUN_ROOT/home"
+chown nobody "$RUN_ROOT/home"
+chmod 700 "$RUN_ROOT/home"
 cd "$RUN_ROOT"
 timeout --signal=TERM --kill-after=10s 180s runuser -u nobody -- env \
   HOME="$RUN_ROOT/home" XDG_CONFIG_HOME="$RUN_ROOT/home/.config" \
