@@ -4025,12 +4025,13 @@ func _native_story_menu_modal_active() -> bool:
 	return not is_title_mode and (_native_stack_contains("ConfigWindow::run") or _native_stack_contains("LoadSaveWindow::run"))
 
 
-## True means the native path owns the request, even if an in-flight command
-## or a disabled native control blocks a second activation.
+## True means the verified native path owns this Story menu request. A
+## temporarily unavailable control must not open a second Godot UI.
 func _try_open_native_story_menu(command_id: String) -> bool:
-	if is_title_mode or not story_window_compositor_active or host == null or vm == null or _is_story_paused():
+	if is_title_mode or not story_window_compositor_active or host == null or vm == null or vm.data_vars.size() <= 4:
 		return false
-	if vm.data_vars.size() <= 4 or not _native_stack_contains("AdvScreen::hitret"):
+	var native_entry := "ConfigWindow::run" if command_id == "ID_CONFIG" else "LoadSaveWindow::run"
+	if not vm.has_function(native_entry):
 		return false
 	var window := vm.data_vars[4].get("value", null) as CsxHostClass.HostWindow
 	if window == null:
@@ -4038,13 +4039,11 @@ func _try_open_native_story_menu(command_id: String) -> bool:
 	var window_id := window.get_instance_id()
 	if host.has_pending_commands_for_window(window_id) or host.is_native_command_dispatch_pending(window_id):
 		return true
-	if not host.is_waiting_input:
-		return false
+	if _is_story_paused() or not _native_stack_contains("AdvScreen::hitret") or not host.is_waiting_input:
+		return true
 
 	var targets: Array[CsxHostClass.HostSprite] = []
 	_collect_native_story_menu_targets(window.root_sprites, command_id, targets)
-	if targets.is_empty():
-		return false
 	# Leave ambiguous, hidden, or disabled requests to the original UI. A
 	# Godot overlay must not bypass a restriction of the native control.
 	if targets.size() != 1:
@@ -4052,7 +4051,7 @@ func _try_open_native_story_menu(command_id: String) -> bool:
 	var sprite := targets[0]
 	var wrapper := host_sprite_controls.get(sprite.get_instance_id(), null) as Control
 	var button := wrapper.get_node_or_null("NativeButton") as TextureButton if is_instance_valid(wrapper) else null
-	if (sprite.get_root_window() == window and sprite.is_enabled and button != null
+	if (sprite.get_root_window() == window and sprite.is_effectively_input_enabled() and button != null
 			and not button.disabled and button.is_visible_in_tree()
 			and button.mouse_filter != Control.MOUSE_FILTER_IGNORE):
 		# Match the projected button's input eligibility, not a parent

@@ -60,6 +60,14 @@ func _run() -> void:
 		await _finish("Expected one original Story menu control for %s" % command)
 		return
 	var sprite_id := targets[0].get_instance_id()
+	# A projected, supported Story must not open a fallback during a moment
+	# when the original input owner isn't ready to handle the request.
+	targets[0].enable(false)
+	_request(command)
+	targets[0].enable(true)
+	if player.host.pending_command_count() != 0 or player.is_config_open or player.is_save_load_open:
+		await _finish("Disabled original %s must not enqueue or open a Godot fallback" % command)
+		return
 	_request(command)
 	_request(command)
 	var queued: Dictionary = player.host.peek_command_for_window(window_id)
