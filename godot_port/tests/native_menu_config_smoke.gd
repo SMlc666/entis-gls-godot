@@ -104,6 +104,8 @@ func _init() -> void:
 	print("[4/5] Testing In-Game Interactions and Native Config Window ...")
 	expect(player.is_running, "Story player must be running for modal pause checks")
 	expect(not player._is_story_paused(), "Story should initially be unpaused")
+	# Exercise the old project overlay only when native routing is unavailable.
+	player.story_window_compositor_active = false
 	player._toggle_backlog()
 	expect(player._is_story_paused(), "Opening backlog must pause story execution")
 	player._toggle_backlog()

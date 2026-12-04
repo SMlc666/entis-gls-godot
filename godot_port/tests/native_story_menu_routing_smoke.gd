@@ -62,6 +62,9 @@ func _run() -> void:
 				await process_frame
 				if player.host.is_waiting_input and player._native_stack_contains("AdvScreen::hitret"):
 					break
+	if player.config_panel != null or player.save_load_panel != null or player.backlog_panel != null or player.voice_details_panel != null:
+		await _finish("Native Story startup eagerly allocated a compatibility panel")
+		return
 	var window_id := window.get_instance_id()
 	var command_scope: int = player.host.current_command_scope()
 	var targets: Array[Host.HostSprite] = []
@@ -101,11 +104,11 @@ func _run() -> void:
 		return
 	player._open_config_modal()
 	player._open_save_load_modal("load")
-	if player.is_config_open or player.config_panel.visible or player.is_save_load_open or player.save_load_panel.visible:
+	if player.is_config_open or player.config_panel != null or player.is_save_load_open or player.save_load_panel != null:
 		await _finish("Project Config/Save/Load fallback opened over the native %s modal" % command)
 		return
 	if command == "ID_HISTORY":
-		if player.is_backlog_open or player.backlog_panel.visible:
+		if player.is_backlog_open or player.backlog_panel != null:
 			await _finish("Original History must not stack a Godot backlog")
 			return
 		# Push an entire tap without yielding. Only the original active

@@ -149,6 +149,9 @@ func _run() -> void:
 		return
 
 	print("[3/6] Testing Save/Load Modal & Multi-slot Pagination ...")
+	# Verify the project fallback's pagination and storage helper; original
+	# Story Save/Load windows are verified by the native routing smoke.
+	player.story_window_compositor_active = false
 	player._open_save_load_modal("save")
 	if not player.is_save_load_open or not player.save_load_panel.visible:
 		printerr("FAIL Save modal did not open")

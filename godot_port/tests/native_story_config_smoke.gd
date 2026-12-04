@@ -114,7 +114,7 @@ func _run() -> void:
 		return
 
 	player._open_config_modal()
-	if player.is_config_open or player.config_panel.visible:
+	if player.is_config_open or player.config_panel != null:
 		await _fail_after_cleanup(player, save_dir, original_hashes, "Project fallback must not open over the active native ConfigWindow")
 		return
 
@@ -226,7 +226,7 @@ func _exercise_native_voice_details(
 	var values: Variant = config_state.get_field("voiceDetails")
 	if (_stack_has(player.vm.call_stack, "ConfigWindow::voiceDetails")
 		or not _stack_has(player.vm.call_stack, NATIVE_CONFIG_RUN)
-		or not config_page.is_enabled or not bgm_slider.editable or player.config_panel.visible):
+		or not config_page.is_enabled or not bgm_slider.editable or player.config_panel != null):
 		return "A quick viewport Esc must close only original Voice Details and thaw its parent (pc=%d wait=%s owner=%d stack=%s)" % [
 			player.vm.ip, player.host.is_waiting_input, player.host._native_config_cancel_owner, _stack_names(player.vm.call_stack)
 		]

@@ -110,12 +110,8 @@ func _run() -> void:
 		printerr("FAIL AdvPlayer did not use isolated test saves")
 		await _cleanup_and_exit(1)
 		return
-	if not player.get("backlog_panel") is PanelContainer:
-		printerr("FAIL AdvPlayer backlog panel must be initialized")
-		await _cleanup_and_exit(1)
-		return
-	if not player.get("backlog_vbox") is VBoxContainer:
-		printerr("FAIL AdvPlayer backlog list must be initialized")
+	if player.get("backlog_panel") != null or player.get("backlog_vbox") != null:
+		printerr("FAIL AdvPlayer backlog UI must be absent until a compatibility request")
 		await _cleanup_and_exit(1)
 		return
 	print("  AdvPlayer initialized in %d frames" % wait_frames)
@@ -198,11 +194,14 @@ func _run() -> void:
 	print("[3/5] Testing Message Backlog Modal UI ...")
 	if not await _require(not player.is_backlog_open, "Backlog should initially be closed"):
 		return
-	if not await _require(not player.backlog_panel.visible, "Backlog panel should initially be hidden"):
+	if not await _require(player.backlog_panel == null, "Backlog panel should initially be absent"):
 		return
 
-	# Open backlog
+	# Exercise the compatibility backlog specifically, not native History.
+	var previous_compositor: bool = player.story_window_compositor_active
+	player.story_window_compositor_active = false
 	player._toggle_backlog()
+	player.story_window_compositor_active = previous_compositor
 	await process_frame
 	if not await _require(player.is_backlog_open, "Backlog should be marked open"):
 		return

@@ -51,6 +51,8 @@ func _init() -> void:
 		quit(1)
 		return
 
+	# This suite checks project fallback skin and pagination, not native Menu routing.
+	player.story_window_compositor_active = false
 	player._open_save_load_modal("save")
 	expect(player.is_save_load_open, "Save/Load modal must be open")
 	expect(player.save_load_box != null, "save_load_box must exist")
@@ -121,6 +123,7 @@ func _init() -> void:
 	expect(not player.is_save_load_open, "Save/Load modal must close")
 
 	print("[4/5] Testing Native Voice Volume Details Sub-Window (ID_PAGE_VOICE_DETAILS) ...")
+	player.story_window_compositor_active = false
 	player._open_config_modal()
 	expect(player.is_config_open, "Config modal must be open")
 	expect(player.cfg_btn_voice_details != null, "cfg_btn_voice_details must exist")

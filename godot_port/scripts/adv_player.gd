@@ -666,14 +666,11 @@ func _build_ui() -> void:
 	# 6. Tone Filter Shader
 	_setup_tone_shader()
 
-	# 8. Backlog Modal Overlay
-	_build_backlog_ui()
+	# Config, Save/Load, Voice Details and History fallback surfaces are
+	# constructed only when requested, never just to shadow a native window.
 
-	# 9. Title Screen Overlay
+	# Title Screen Overlay
 	_build_title_screen_ui()
-
-	# 10. Save/Load Modal Overlay
-	_build_save_load_ui()
 
 	# 11. Confirmation Dialog Overlay
 	_build_confirm_dialog()
@@ -683,12 +680,6 @@ func _build_ui() -> void:
 
 	# 13. Fullscreen CG Viewer Overlay
 	_build_cg_fullscreen_viewer()
-
-	# 14. Native Config / Options Modal Overlay
-	_build_config_ui()
-
-	# 15. Voice Details Sub-Window Overlay
-	_build_voice_details_ui()
 
 
 func _build_video_player() -> void:
@@ -866,10 +857,16 @@ func _start_engine() -> void:
 	host.tone_filter_updated.connect(_on_tone_filter_updated)
 	host.confirmation_requested.connect(_on_host_confirmation_requested)
 	_apply_dialogue_skin()
-	_apply_config_skin()
-	_apply_voice_details_skin()
-	_apply_save_load_skin()
-	_apply_backlog_skin()
+	# A fallback opened before the deferred Host startup needs its skin
+	# after resources are available. Normal native startup has none.
+	if config_panel != null:
+		_apply_config_skin()
+	if voice_details_panel != null:
+		_apply_voice_details_skin()
+	if save_load_panel != null:
+		_apply_save_load_skin()
+	if backlog_panel != null:
+		_apply_backlog_skin()
 	_apply_confirm_skin()
 	_apply_appreciation_skin()
 
@@ -2184,8 +2181,12 @@ func _replay_voice() -> void:
 
 
 func _toggle_backlog() -> void:
-	if not is_backlog_open and (_native_story_menu_modal_active() or _try_open_native_story_menu("ID_HISTORY")):
-		return
+	if not is_backlog_open:
+		if _native_story_menu_modal_active() or _try_open_native_story_menu("ID_HISTORY"):
+			return
+		if backlog_panel == null:
+			_build_backlog_ui()
+			_apply_backlog_skin()
 	is_backlog_open = not is_backlog_open
 	backlog_panel.visible = is_backlog_open
 	if is_backlog_open:
@@ -4639,7 +4640,9 @@ func _restore_player_settings() -> void:
 	settings_state.restore(values)
 	var character_mutes: Variant = values.get("voice_char_mutes")
 	if character_mutes is Dictionary:
-		for char_id in voice_char_buttons:
+		# Voice filtering is runtime state even when its fallback controls
+		# have never been built.
+		for char_id in voice_char_mutes:
 			var muted: Variant = character_mutes.get(char_id)
 			if muted is bool:
 				voice_char_mutes[char_id] = muted
@@ -4753,12 +4756,13 @@ func _disconnect_host_callback(signal_name: String, method_name: String) -> void
 
 
 func _open_config_modal() -> void:
-	if config_panel == null:
-		return
 	# Prefer the original Story menu when it is ready. Never stack this
 	# fallback writer over an active native Config or Save/Load window.
 	if _native_story_menu_modal_active() or _native_stack_contains("ConfigWindow::run") or _try_open_native_story_menu("ID_CONFIG"):
 		return
+	if config_panel == null:
+		_build_config_ui()
+		_apply_config_skin()
 	_sync_fallback_audio_from_native()
 	_apply_config_state()
 	is_config_open = true
@@ -4845,7 +4849,7 @@ func _on_home_button_pressed() -> void:
 func _build_voice_details_ui() -> void:
 	voice_details_panel = PanelContainer.new()
 	voice_details_panel.name = "VoiceDetailsPanel"
-	voice_details_panel.z_index = config_panel.z_index
+	voice_details_panel.z_index = config_panel.z_index if config_panel != null else 4096
 	voice_details_panel.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 	voice_details_panel.visible = false
 	voice_details_panel.mouse_filter = Control.MOUSE_FILTER_STOP
@@ -4947,7 +4951,8 @@ func _apply_voice_details_skin() -> void:
 
 func _open_voice_details_modal() -> void:
 	if voice_details_panel == null:
-		return
+		_build_voice_details_ui()
+		_apply_voice_details_skin()
 	is_voice_details_open = true
 	voice_details_panel.visible = true
 	for char_id in voice_char_buttons:
@@ -4998,6 +5003,10 @@ func _build_save_load_ui() -> void:
 	style.bg_color = Color(0.02, 0.03, 0.05, 0.88)
 	save_load_panel.add_theme_stylebox_override("panel", style)
 	add_child(save_load_panel)
+	# Keep confirmations in front when both controls share a z index,
+	# regardless of which one was constructed first.
+	if confirm_panel != null:
+		move_child(save_load_panel, confirm_panel.get_index())
 
 	var center := Control.new()
 	center.name = "SaveLoadCenterRoot"
@@ -5236,6 +5245,9 @@ func _apply_appreciation_skin() -> void:
 func _open_save_load_modal(mode: String = "load") -> void:
 	if _native_story_menu_modal_active() or _try_open_native_story_menu("ID_SAVE" if mode == "save" else "ID_LOAD"):
 		return
+	if save_load_panel == null:
+		_build_save_load_ui()
+		_apply_save_load_skin()
 	if is_title_mode and mode == "save":
 		mode = "load"
 	save_load_mode = mode
@@ -5251,7 +5263,9 @@ func _open_save_load_modal(mode: String = "load") -> void:
 
 func _close_save_load_modal() -> void:
 	is_save_load_open = false
-	save_load_panel.visible = false
+	if save_load_panel == null:
+		return
+	save_load_panel.hide()
 	print("[AdvPlayer] Closed native Save/Load Modal.")
 
 
@@ -5340,6 +5354,9 @@ func get_slot_info(slot: int) -> Dictionary:
 
 
 func _populate_save_load_slots() -> void:
+	# QuickSave and programmatic save can complete without any fallback UI.
+	if not is_save_load_open or save_load_grid == null:
+		return
 	for c in save_load_grid.get_children():
 		save_load_grid.remove_child(c)
 		c.queue_free()
