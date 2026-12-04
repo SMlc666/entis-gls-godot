@@ -222,11 +222,14 @@ func _init() -> void:
 		await process_frame
 		frames += 1
 	expect(restarted.is_initialized, "Player must initialize again from the same save directory")
-	expect(is_equal_approx(restarted.cfg_slider_bgm.value, 0.3125), "BGM slider must restore after restarting")
-	expect(is_equal_approx(restarted.cfg_slider_auto_speed.value, 4.2), "Auto delay must restore after restarting")
+	expect(restarted.config_panel == null and restarted.voice_details_panel == null, "Restart must not construct unopened fallback panels")
 	expect(is_equal_approx(float(restarted.vm.globals_by_name["cnfObj"].get_field("volBgm")), 0.3125), "Fallback change must persist in native config.dat independently of JSON")
 	expect(is_zero_approx(restarted.host._effective_audio_category_gain(CsxHostClass.AUDIO_PLAY_TYPE_SYSTEM)), "Project system mute must restore after restarting")
-	expect(restarted.host != null and restarted.host.voice_char_mutes.get("ID_SORA", false), "Character mute must restore after restarting")
+	expect(restarted.host != null and restarted.host.voice_char_mutes.get("ID_SORA", false), "Character mute must restore before building its controls")
+	restarted.story_window_compositor_active = false
+	restarted._open_config_modal()
+	expect(is_equal_approx(restarted.cfg_slider_bgm.value, 0.3125), "Freshly built BGM slider must mirror restored native config")
+	expect(is_equal_approx(restarted.cfg_slider_auto_speed.value, 4.2), "Freshly built Auto delay slider must mirror restored settings")
 	restarted.free()
 
 	print("[5/5] Verifying final archive pristine status ...")
