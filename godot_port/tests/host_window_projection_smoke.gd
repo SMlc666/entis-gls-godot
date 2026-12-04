@@ -443,14 +443,22 @@ func _exercise_original_modal_focus_stack(player: ProbePlayer, host: Host, windo
 	config.is_button = true
 	config.btn_id = "CONFIG_ACTION"
 	config_page.add_sprite(3, config)
-	window.add_sprite(10, config_page)
+	var outer_layout := _sprite(host)
+	outer_layout.enable(false)
+	outer_layout.add_sprite(50, config_page)
+	window.add_sprite(10, outer_layout)
 	player.vm.call_stack.append(VM.StackFrame.new("ConfigWindow::run"))
 	player._sync_host_window_canvas()
 	var config_control := (player.host_sprite_controls[config.get_instance_id()] as Control).get_node("NativeButton") as TextureButton
 	_expect(story.is_enabled and story_control.disabled and not story_control.has_focus(), "The modal owns projected input without changing Story script Enable")
 	window.focus_sprite(config)
 	player._sync_host_window_canvas()
-	_expect(config_control.has_focus(), "The original modal can select focus")
+	_expect(config_control.has_focus() and not config_control.disabled, "A disabled outer layout is not the registered form's input owner")
+	config_page.enable(false)
+	player._sync_host_window_canvas()
+	_expect(config_control.disabled and not config_control.has_focus(), "The actual form's Enable remains authoritative inside the modal")
+	config_page.enable(true)
+	player._sync_host_window_canvas()
 
 	var voice_page := _sprite(host)
 	voice_page.fields["form_page_id"] = "ID_PAGE_VOICE_DETAILS"
@@ -473,7 +481,7 @@ func _exercise_original_modal_focus_stack(player: ProbePlayer, host: Host, windo
 	player.vm.call_stack.pop_back()
 	player._sync_host_window_canvas()
 	_expect(config_control.has_focus() and story_control.disabled and not config_control.disabled, "Closing the nested modal restores the preceding eligible focus")
-	window.detach_sprite(config_page)
+	window.detach_sprite(outer_layout)
 	player.vm.call_stack.pop_back()
 	player._sync_host_window_canvas()
 	_expect(story_control.has_focus() and not story_control.disabled, "Returning to Story restores the Story focus")

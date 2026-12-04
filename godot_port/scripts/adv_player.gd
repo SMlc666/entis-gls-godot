@@ -1056,12 +1056,12 @@ func _native_modal_name() -> String:
 
 
 func _can_deliver_native_sprite_input(sprite: CsxHostClass.HostSprite) -> bool:
-	if not sprite.is_effectively_input_enabled() or _project_ui_owns_input():
+	if _project_ui_owns_input():
 		return false
 	var modal_name := _native_modal_name()
 	if modal_name.is_empty():
-		return true
-	return vm.native_ui_host_window() == sprite.get_root_window() and NativeUiModal.contains_sprite(modal_name, sprite)
+		return sprite.is_effectively_input_enabled()
+	return vm.native_ui_host_window() == sprite.get_root_window() and NativeUiModal.accepts_input(modal_name, sprite)
 
 
 func _gui_input(event: InputEvent) -> void:
@@ -2965,7 +2965,8 @@ func _sync_host_window_canvas() -> bool:
 	var modal_frames: Array = vm.native_modal_frames()
 	var modal_name: String = modal_frames.back().name if not modal_frames.is_empty() else ""
 	var restore_focus := _track_native_modal_focus(window, modal_frames)
-	_sync_host_sprite_children(window.root_sprites, host_window_canvas, seen, filter_title_depth, not _project_ui_owns_input(), modal_name)
+	var native_surface_has_input := not _project_ui_owns_input()
+	_sync_host_sprite_children(window.root_sprites, host_window_canvas, seen, filter_title_depth, native_surface_has_input, modal_name, false, native_surface_has_input)
 	var has_story_tree := not is_title_mode and not window.root_sprites.is_empty()
 	_set_story_window_compositor_active(has_story_tree)
 	if not is_title_mode:
@@ -3435,7 +3436,7 @@ func _get_host_cursor_position() -> Vector2i:
 	return Vector2i(roundi(logical_position.x), roundi(logical_position.y))
 
 
-func _sync_host_sprite_children(sprites: Array, parent: Control, seen: Dictionary, filter_title_depth: bool, ancestors_enabled: bool = true, modal_name: String = "", inside_modal: bool = false) -> void:
+func _sync_host_sprite_children(sprites: Array, parent: Control, seen: Dictionary, filter_title_depth: bool, ancestors_enabled: bool = true, modal_name: String = "", inside_modal: bool = false, native_surface_has_input: bool = true) -> void:
 	# Keep painting and mouse hit order consistent with the source depth.
 	var ordered := sprites
 	if sprites.size() > 1:
@@ -3447,16 +3448,19 @@ func _sync_host_sprite_children(sprites: Array, parent: Control, seen: Dictionar
 			next_index = child.get_index()
 			break
 	for sprite: CsxHostClass.HostSprite in ordered:
-		_sync_host_sprite(sprite, parent, seen, filter_title_depth, ancestors_enabled, modal_name, inside_modal)
+		_sync_host_sprite(sprite, parent, seen, filter_title_depth, ancestors_enabled, modal_name, inside_modal, native_surface_has_input)
 		var wrapper: Control = host_sprite_controls[sprite.get_instance_id()]
 		if wrapper.get_index() != next_index:
 			parent.move_child(wrapper, next_index)
 		next_index += 1
 
 
-func _sync_host_sprite(sprite: CsxHostClass.HostSprite, parent: Control, seen: Dictionary, filter_title_depth: bool, ancestors_enabled: bool = true, modal_name: String = "", inside_modal: bool = false) -> void:
+func _sync_host_sprite(sprite: CsxHostClass.HostSprite, parent: Control, seen: Dictionary, filter_title_depth: bool, ancestors_enabled: bool = true, modal_name: String = "", inside_modal: bool = false, native_surface_has_input: bool = true) -> void:
+	var enters_modal := not modal_name.is_empty() and not inside_modal and NativeUiModal.matches_surface(modal_name, sprite)
 	var tree_enabled := ancestors_enabled and sprite.is_locally_input_enabled()
-	var modal_allows := modal_name.is_empty() or inside_modal or NativeUiModal.matches_surface(modal_name, sprite)
+	if enters_modal:
+		tree_enabled = native_surface_has_input and NativeUiModal.accepts_input(modal_name, sprite)
+	var modal_allows := modal_name.is_empty() or inside_modal or enters_modal
 	var input_enabled := tree_enabled and modal_allows
 	var instance_id := sprite.get_instance_id()
 	seen[instance_id] = true
@@ -3503,7 +3507,7 @@ func _sync_host_sprite(sprite: CsxHostClass.HostSprite, parent: Control, seen: D
 	# Topology/order and picked-surface ownership must still be reconciled when
 	# a local view is unchanged: source arrays can mutate in place during a load.
 	if not sprite.children.is_empty():
-		_sync_host_sprite_children(sprite.children, wrapper, seen, filter_title_depth, tree_enabled, modal_name, modal_allows)
+		_sync_host_sprite_children(sprite.children, wrapper, seen, filter_title_depth, tree_enabled, modal_name, modal_allows, native_surface_has_input)
 
 
 func _simple_story_projection_unchanged(wrapper: Control, sprite: CsxHostClass.HostSprite, filter_title_depth: bool, input_enabled: bool) -> bool:

@@ -1496,11 +1496,11 @@ class HostSprite extends RefCounted:
 		if _window_exit_input_guard != null and _window_exit_input_guard.get_ref() == request:
 			_window_exit_input_guard = null
 
-	func _is_exiting_window() -> bool:
+	func has_window_exit_input_guard() -> bool:
 		return _window_exit_input_guard != null and _window_exit_input_guard.get_ref() != null
 
 	func is_locally_input_enabled() -> bool:
-		return is_enabled and not _is_exiting_window()
+		return is_enabled and not has_window_exit_input_guard()
 
 	# Input inherits disabled ancestors, while IsEnabled still reports the
 	# local script property. Popups registered as separate roots are unaffected.
@@ -2074,7 +2074,7 @@ class HostSprite extends RefCounted:
 			return false
 		var ancestor: HostSprite = self
 		while ancestor != null:
-			if not ancestor.is_visible or ancestor.transparency >= 256 or ancestor._is_exiting_window():
+			if not ancestor.is_visible or ancestor.transparency >= 256 or ancestor.has_window_exit_input_guard():
 				return false
 			ancestor = ancestor.parent_sprite
 		return true

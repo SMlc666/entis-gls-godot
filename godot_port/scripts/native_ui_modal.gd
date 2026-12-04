@@ -40,11 +40,19 @@ static func pages(frame_name: String) -> Array:
 static func matches_surface(frame_name: String, sprite: Variant) -> bool:
 	return pages(frame_name).has(sprite.fields.get("form_page_id", ""))
 
-static func contains_sprite(frame_name: String, sprite: Variant) -> bool:
-	if not is_modal(frame_name):
-		return true
+# The authored form starts a new input scope. Its own Enable tree is
+# authoritative. A disabled *outer layout container* does not disable that
+# form; a live exit guard outside it still prevents taking input.
+static func accepts_input(frame_name: String, sprite: Variant) -> bool:
 	while sprite != null:
+		if not sprite.is_locally_input_enabled():
+			return false
 		if matches_surface(frame_name, sprite):
+			var ancestor = sprite.parent_sprite
+			while ancestor != null:
+				if ancestor.has_window_exit_input_guard():
+					return false
+				ancestor = ancestor.parent_sprite
 			return true
 		sprite = sprite.parent_sprite
 	return false

@@ -321,7 +321,21 @@ GAME_COPY="$RUN_ROOT/game"
 PROJECT_COPY="$RUN_ROOT/project"
 cp -a --reflink=auto -- "$GAME_DIR" "$GAME_COPY"
 cp -a --reflink=auto -- "$PROJECT_DIR" "$PROJECT_COPY"
+if [[ -L "$PROJECT_COPY/.godot" ]]; then
+  echo "FAIL Staged .godot must not be a symlink" >&2
+  exit 2
+fi
+if [[ ! -f "$PROJECT_COPY/tools/bin/linux/libyzk_codec.so" ]]; then
+  echo "FAIL Build the Linux yzk_codec extension before running real-resource tests" >&2
+  exit 2
+fi
 mkdir -p "$PROJECT_COPY/.godot"
+# --script does not discover GDExtensions in a clean Godot checkout.
+# Initialize only the staged registry, replacing rather than following any
+# existing cache link. Original project/runtime files stay untouched.
+extension_registry="$(mktemp --tmpdir="$PROJECT_COPY/.godot" extension-list.XXXXXX)"
+printf '%s\n' 'res://tools/yzk_codec.gdextension' > "$extension_registry"
+mv -fT -- "$extension_registry" "$PROJECT_COPY/.godot/extension_list.cfg"
 chmod -R a+rX,a-w -- "$GAME_COPY" "$PROJECT_COPY"
 if [[ "$RUN_AS_UNPRIVILEGED" -eq 1 ]]; then
   chown -R "$TEST_UID:$TEST_GID" "$PROJECT_COPY/.godot"

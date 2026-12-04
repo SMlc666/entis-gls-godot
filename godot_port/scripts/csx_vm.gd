@@ -2183,7 +2183,7 @@ func _consume_ui_filter_cancel(window: CsxHostClass.HostWindow, index: int) -> b
 
 func _modal_allows_queued_source(source_id: int, window: CsxHostClass.HostWindow, modal_name: String) -> bool:
 	var source := instance_from_id(source_id) as CsxHostClass.HostSprite if is_instance_id_valid(source_id) else null
-	return source != null and source.get_root_window() == window and source.is_effectively_input_enabled() and NativeUiModal.contains_sprite(modal_name, source)
+	return source != null and source.get_root_window() == window and NativeUiModal.accepts_input(modal_name, source)
 
 
 func _dispatch_input_filter_method(flt: CsxHostClass.HostInputFilter, method: String, args: Array) -> Variant:
