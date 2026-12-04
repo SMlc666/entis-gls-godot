@@ -3,13 +3,15 @@ set -euo pipefail
 
 usage() {
   cat <<'EOF'
-Usage: run_native_real_resource_smokes.sh [--profile-lifecycle] <original-game-directory>
+Usage: run_native_real_resource_smokes.sh [--profile-lifecycle | --ui-matrix] <original-game-directory>
 
 Runs the fixed real-resource native runtime smoke allowlist against an isolated,
 read-only staged copy of the game and Godot project. The original game directory
 is used only to validate/copy resources and compare before/after manifests.
 With --profile-lifecycle, replace the normal allowlist with bounded Story
 lifecycle rounds and report Godot memory counters plus Linux RSS/PSS samples.
+With --ui-matrix, run the original modal, focus, transition, and menu routes
+against the same guarded staged fixture.
 
 Set GODOT_BIN to select Godot 4.7. Run roots default to disk-backed /home;
 Y2K_RUN_PARENT can explicitly select a writable, allowlisted disk directory
@@ -19,10 +21,11 @@ EOF
 }
 
 PROFILE_LIFECYCLE=false
-if [[ "${1:-}" == --profile-lifecycle ]]; then
-  PROFILE_LIFECYCLE=true
-  shift
-fi
+UI_MATRIX=false
+case "${1:-}" in
+  --profile-lifecycle) PROFILE_LIFECYCLE=true; shift ;;
+  --ui-matrix) UI_MATRIX=true; shift ;;
+esac
 if (($# != 1)); then
   usage >&2
   exit 2
@@ -394,10 +397,29 @@ if [[ "$PROFILE_LIFECYCLE" == true ]]; then
 fi
 
 tests=(native_title_player native_story_compositor native_story_selection native_story_config native_adv_screen_sprite mei_fullstream bustup)
+if [[ "$UI_MATRIX" == true ]]; then
+  tests=(native_modal_focus native_story_config story_window_frame_batch ui_route_config ui_route_save ui_route_load ui_route_history)
+fi
 status=0
 for name in "${tests[@]}"; do
   log="$RUN_ROOT/reports/$name.log"
   script="res://tests/${name}_smoke.gd"
+  declare -a extra_args=()
+  declare -a godot_args=()
+  route=""
+  if [[ "$UI_MATRIX" == true ]]; then
+    godot_args=(--max-fps 90)
+    case "$name" in
+      story_window_frame_batch) extra_args=(--measure-close) ;;
+      ui_route_config) route=ID_CONFIG ;;
+      ui_route_save) route=ID_SAVE ;;
+      ui_route_load) route=ID_LOAD ;;
+      ui_route_history) route=ID_HISTORY ;;
+    esac
+    if [[ -n "$route" ]]; then
+      script="res://tests/native_story_menu_routing_smoke.gd"
+    fi
+  fi
   if ! : > "$log"; then
     echo "FAIL Could not create smoke log: $log" >&2
     exit 2
@@ -407,9 +429,9 @@ for name in "${tests[@]}"; do
       env HOME="$RUN_ROOT/home" TMPDIR="$RUN_ROOT/tmp" \
       XDG_CONFIG_HOME="$RUN_ROOT/xdg-config" XDG_DATA_HOME="$RUN_ROOT/xdg-data" \
       XDG_CACHE_HOME="$RUN_ROOT/xdg-cache" XDG_STATE_HOME="$RUN_ROOT/xdg-state" \
-      YOSUGA_GAME_DIR="$GAME_COPY" GODOT_SILENCE_ROOT_WARNING=1 \
+      YOSUGA_GAME_DIR="$GAME_COPY" GODOT_SILENCE_ROOT_WARNING=1 Y2K_STORY_MENU_TEST_COMMAND="$route" \
       timeout --signal=TERM --kill-after=10s 900s \
-      "$GODOT_BIN" --headless --audio-driver Dummy --path "$PROJECT_COPY" --script "$script" -- "$GAME_COPY" \
+      "$GODOT_BIN" --headless --audio-driver Dummy "${godot_args[@]}" --path "$PROJECT_COPY" --script "$script" -- "$GAME_COPY" "${extra_args[@]}" \
       > "$log" 2>&1; then
     if grep -Eq '(^|[[:space:]])FAIL([:[:space:]]|$)' "$log" \
         || ! grep -Eq '(^|[[:space:]])PASS[[:space:]]' "$log"; then
