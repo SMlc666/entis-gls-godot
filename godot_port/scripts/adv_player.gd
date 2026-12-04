@@ -768,6 +768,8 @@ func _object_has_property(target: Object, property_name: String) -> bool:
 
 
 func _start_engine() -> void:
+	if runtime_shutdown or not is_inside_tree() or host != null or vm != null:
+		return
 	var game_files := _resolve_game_script()
 	csx_script_path = str(game_files.get("script_path", ""))
 	if csx_script_path.is_empty():
@@ -855,17 +857,9 @@ func _start_engine() -> void:
 		_show_title_screen()
 		return
 
-	# Start scenario driver via ScenarioLoop
-	if not vm.functions.has("ScenarioLoop"):
-		message_label.text = "[color=#e06c75]未找到主剧情循环 ScenarioLoop[/color]"
+	if not _activate_runtime_entry("ScenarioLoop", [start_scenario], "runtime-start"):
+		message_label.text = "[color=#e06c75]无法启动主剧情循环: %s[/color]" % vm.last_error
 		return
-
-	vm.ip = vm.functions["ScenarioLoop"]
-	vm.is_halted = false
-	vm.pending_call_args = [start_scenario]
-	vm.pending_return_ip = -1
-	vm.call_stack.clear()
-	vm.eval_stack.clear()
 
 	is_running = true
 	print("[AdvPlayer] Engine started successfully with ScenarioLoop('%s')." % start_scenario)
@@ -2671,6 +2665,21 @@ func _apply_native_title_skin() -> void:
 		title_panel.add_child(ver_label)
 
 
+## Change VM and input scope together. A host-owned confirmation cannot outlive
+## the suspended frame that requested it.
+func _activate_runtime_entry(function_name: String, args: Array, context_id: String) -> bool:
+	if runtime_shutdown or host == null or vm == null:
+		return false
+	var abandoning_confirmation := vm.awaiting_host_confirmation and host.pending_confirmation_active
+	if not vm.start_entry(function_name, args):
+		return false
+	if abandoning_confirmation and confirm_panel != null:
+		confirm_panel.visible = false
+		confirm_callback = Callable()
+	_reset_story_interaction_state(context_id)
+	return true
+
+
 func _reset_story_interaction_state(context_id: String = "story-transition") -> void:
 	auto_mode = false
 	skip_mode = false
@@ -2717,9 +2726,8 @@ func _show_title_screen() -> void:
 
 
 func _start_native_title_script() -> bool:
-	if vm == null or host == null or not vm.functions.has("Title"):
+	if not _activate_runtime_entry("Title", [], "native-title"):
 		return false
-	_reset_story_interaction_state("native-title")
 	if host_window_layer != null:
 		host_window_layer.visible = true
 	if host_window_canvas != null:
@@ -2730,14 +2738,6 @@ func _start_native_title_script() -> bool:
 	native_appreciation_mode = false
 	if title_panel != null:
 		title_panel.visible = true
-	vm.ip = vm.functions["Title"]
-	vm.is_halted = false
-	vm.pending_call_args.clear()
-	vm.pending_return_ip = -1
-	vm.call_stack.clear()
-	vm.eval_stack.clear()
-	vm.last_return_value = null
-	vm.last_error = ""
 	native_title_result_handled = false
 	native_title_load_pending = false
 	is_title_mode = true
@@ -2746,9 +2746,8 @@ func _start_native_title_script() -> bool:
 
 
 func _start_native_appreciation_script() -> bool:
-	if vm == null or host == null or not vm.functions.has("Appreciation"):
+	if not _activate_runtime_entry("Appreciation", [], "native-appreciation"):
 		return false
-	_reset_story_interaction_state("native-appreciation")
 	if host_window_layer != null:
 		host_window_layer.visible = true
 	if host_window_canvas != null:
@@ -2756,14 +2755,6 @@ func _start_native_appreciation_script() -> bool:
 			host_window_canvas.remove_child(old_child)
 			old_child.queue_free()
 	host_sprite_controls.clear()
-	vm.ip = vm.functions["Appreciation"]
-	vm.is_halted = false
-	vm.pending_call_args.clear()
-	vm.pending_return_ip = -1
-	vm.call_stack.clear()
-	vm.eval_stack.clear()
-	vm.last_return_value = null
-	vm.last_error = ""
 	native_title_result_handled = false
 	native_appreciation_mode = true
 	is_title_mode = true
@@ -4314,6 +4305,10 @@ func _shutdown_runtime_session() -> void:
 		_disconnect_host_callback("movie_close_requested", "_on_movie_close_requested")
 		_disconnect_host_callback("movie_seek_requested", "_on_movie_seek_requested")
 		_disconnect_host_callback("tone_filter_updated", "_on_tone_filter_updated")
+		_disconnect_host_callback("confirmation_requested", "_on_host_confirmation_requested")
+	if confirm_panel != null and is_instance_valid(confirm_panel):
+		confirm_panel.visible = false
+	confirm_callback = Callable()
 	# HostWindow wrappers own textures and button signal closures. Remove the
 	# renderer's strong references before tearing down the CSX HostSprite graph.
 	if host_window_canvas != null and is_instance_valid(host_window_canvas):
@@ -4403,17 +4398,15 @@ func _resume_loaded_scenario_from_current_state(context_id: String) -> bool:
 		is_running = false
 		return false
 	var current_sc: String = saved_scenario_call
+	if not _activate_runtime_entry("ScenarioLoop", [current_sc], context_id):
+		var error_text := "读档后无法启动 ScenarioLoop: %s" % vm.last_error
+		push_error("[AdvPlayer] " + error_text)
+		if message_label != null:
+			message_label.text = "[color=#e06c75]%s[/color]" % error_text
+		is_running = false
+		return false
 	if is_title_mode:
 		_exit_title_to_game()
-	_reset_story_interaction_state(context_id)
-	vm.ip = vm.functions["ScenarioLoop"]
-	vm.is_halted = false
-	vm.pending_call_args = [current_sc]
-	vm.pending_return_ip = -1
-	vm.call_stack.clear()
-	vm.eval_stack.clear()
-	vm.last_return_value = null
-	vm.last_error = ""
 	is_running = true
 	if host.current_bg_texture != null and bg_rect != null:
 		bg_rect.texture = host.current_bg_texture
@@ -4426,17 +4419,11 @@ func _resume_loaded_scenario_from_current_state(context_id: String) -> bool:
 
 
 func _on_title_start_game() -> void:
+	if not _activate_runtime_entry("ScenarioLoop", [start_scenario], "new-game"):
+		return
 	_exit_title_to_game()
-	_reset_story_interaction_state("new-game")
-	if vm != null and vm.functions.has("ScenarioLoop"):
-		vm.ip = vm.functions["ScenarioLoop"]
-		vm.is_halted = false
-		vm.pending_call_args = [start_scenario]
-		vm.pending_return_ip = -1
-		vm.call_stack.clear()
-		vm.eval_stack.clear()
-		is_running = true
-		print("[AdvPlayer] Started new game with scenario '%s'." % start_scenario)
+	is_running = true
+	print("[AdvPlayer] Started new game with scenario '%s'." % start_scenario)
 
 
 func _on_home_button_pressed() -> void:
@@ -5829,6 +5816,8 @@ func _start_scene_recollection(scenario_name: String, heroine_idx: int) -> void:
 				message_label.text = "[color=#e06c75]无法进入场景回想: %s[/color]" % enter_error
 			return
 
+	if not _activate_runtime_entry("ScenarioLoop", [scenario_name], "recollection-start"):
+		return
 	is_recollect_mode = true
 	recollect_exit_failed = false
 	recollect_return_tag = heroine_idx
@@ -5837,7 +5826,6 @@ func _start_scene_recollection(scenario_name: String, heroine_idx: int) -> void:
 	_close_appreciation_modal()
 
 	if host != null:
-		_reset_story_interaction_state("recollection-start")
 		host.stop_bgm()
 	if bg_rect != null:
 		bg_rect.texture = null
@@ -5851,12 +5839,6 @@ func _start_scene_recollection(scenario_name: String, heroine_idx: int) -> void:
 	if dialogue_box != null:
 		dialogue_box.visible = true
 
-	vm.ip = vm.functions["ScenarioLoop"]
-	vm.pending_call_args = [scenario_name]
-	vm.pending_return_ip = -1
-	vm.call_stack.clear()
-	vm.eval_stack.clear()
-	vm.is_halted = false
 	is_running = true
 	print("[AdvPlayer] Started Scene Recollection: %s (Heroine tag %d)." % [scenario_name, heroine_idx])
 

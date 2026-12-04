@@ -733,6 +733,42 @@ func execute_prologues() -> Dictionary:
 	return {"ok": true, "executed": count}
 
 
+## Replace the top-level entry, not the VM's initialized globals/data.
+## Suspended replies and frame locals belong to the retired continuation.
+func start_entry(func_name: String, args: Array = []) -> bool:
+	last_error = ""
+	if host == null or is_synchronous_call:
+		last_error = "运行时已关闭或正执行同步调用，无法替换脚本入口。"
+		return false
+	if args.size() > MAX_VM_CALL_ARGUMENTS:
+		last_error = "脚本入口实参数超过上限 (%d)。" % MAX_VM_CALL_ARGUMENTS
+		return false
+	var address := get_function_address(func_name)
+	if address < 0:
+		last_error = "函数不存在: %s" % func_name
+		return false
+	if not _ensure_image_validated():
+		return false
+	if not _is_instruction_boundary(address):
+		last_error = "脚本入口不是有效指令边界：0x%X" % address
+		return false
+	if awaiting_host_confirmation and not host_confirmation_resolved:
+		host.resolve_confirmation(0)
+	awaiting_host_confirmation = false
+	host_confirmation_resolved = false
+	host_confirmation_result = 0
+	cooperative_sleep_deadline_usec = 0
+	cooperative_yield_requested = false
+	last_return_value = null
+	call_stack.clear()
+	eval_stack.clear()
+	pending_call_args = args.duplicate()
+	pending_return_ip = -1
+	ip = address
+	is_halted = false
+	return true
+
+
 func call_function_sync(func_name: String, args: Array, max_steps: int = 1_000_000) -> Dictionary:
 	var addr := get_function_address(func_name)
 	if addr < 0:

@@ -32,6 +32,7 @@ case "$mode" in
       portable_format_fixture
       resource_lifecycle
       resource_read_limits
+      runtime_entry
       save_result_contract
       save_storage_contract
       sprite_activation

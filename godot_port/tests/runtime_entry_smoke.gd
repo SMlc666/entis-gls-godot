@@ -1,0 +1,103 @@
+extends SceneTree
+
+const Player = preload("res://scripts/adv_player.gd")
+const Host = preload("res://scripts/csx_host.gd")
+const VM = preload("res://scripts/csx_vm.gd")
+
+class StartupProbe extends Player:
+	var startup_attempts := 0
+
+	func _resolve_game_script() -> Dictionary:
+		startup_attempts += 1
+		return {}
+
+
+var failures := 0
+
+
+func _initialize() -> void:
+	call_deferred("_run")
+
+
+func _run() -> void:
+	_test_scene_transition("Sleep")
+	_test_scene_transition("Confirm")
+	await _test_terminal_startup()
+	if failures != 0:
+		quit(1)
+		return
+	print("PASS replaced CSX entries discard waits; terminal players neither start nor listen")
+	quit(0)
+
+
+func _test_scene_transition(wait_function: String) -> void:
+	var player := Player.new()
+	var host := Host.new("")
+	var vm := VM.new(host)
+	player.host = host
+	player.vm = vm
+	player.confirm_panel = PanelContainer.new()
+	player.confirm_panel.visible = false
+	player.add_child(player.confirm_panel)
+	player.confirm_label = Label.new()
+	player.confirm_panel.add_child(player.confirm_label)
+	host.confirmation_requested.connect(player._on_host_confirmation_requested)
+
+	var image := PackedByteArray()
+	_append_integer(image, 600_000)
+	image.append_array(PackedByteArray([8, 5]))
+	_append_s32(image, 1)
+	var name_bytes := wait_function.to_utf16_buffer()
+	_append_s32(image, name_bytes.size() / 2)
+	image.append_array(name_bytes)
+	_append_integer(image, 11)
+	image.append_array(PackedByteArray([9, 0]))
+	var title_address := image.size()
+	_append_integer(image, 73)
+	image.append_array(PackedByteArray([9, 0]))
+	vm.image = image
+	vm.functions["Title"] = title_address
+	vm.globals_by_name["session-marker"] = "retained"
+	vm.is_halted = false
+
+	var entered_wait := vm.step() and vm.step() and vm.cooperative_yield_requested
+	_expect(entered_wait, "%s fixture must suspend old entry" % wait_function)
+	if wait_function == "Sleep":
+		_expect(vm.cooperative_sleep_deadline_usec > Time.get_ticks_usec(), "Sleep fixture must leave an unexpired deadline")
+	else:
+		_expect(vm.awaiting_host_confirmation and host.pending_confirmation_active and player.confirm_panel.visible, "Confirm fixture must leave an unanswered prompt")
+
+	_expect(player._start_native_title_script(), "Player must be able to replace the previous %s suspension with Title" % wait_function)
+	_expect(vm.cooperative_sleep_deadline_usec == 0 and not vm.cooperative_yield_requested and not vm.awaiting_host_confirmation, "New title must not inherit %s suspension" % wait_function)
+	_expect(not host.pending_confirmation_active and not player.confirm_panel.visible and not host.resolve_confirmation(-1), "Abandoned confirmation must not remain answerable")
+	_expect(vm.step() and vm.eval_stack == [73] and vm.step() and vm.is_halted and vm.last_return_value == 73, "Title must advance immediately without a stale return value from %s" % wait_function)
+	_expect(vm.globals_by_name.get("session-marker") == "retained", "Scene transition must preserve session globals")
+	player._shutdown_runtime_session()
+	_expect(not host.confirmation_requested.is_connected(player._on_host_confirmation_requested), "Retired Host must not retain its confirmation listener")
+	player.free()
+
+
+func _test_terminal_startup() -> void:
+	var player := StartupProbe.new()
+	root.add_child(player)
+	root.remove_child(player)
+	await process_frame
+	_expect(player.runtime_shutdown and player.startup_attempts == 0 and player.host == null and player.vm == null, "Detached terminal player must ignore a queued deferred startup")
+	player.free()
+
+
+func _append_integer(image: PackedByteArray, value: int) -> void:
+	image.append_array(PackedByteArray([2, 0, 4]))
+	_append_s32(image, value)
+
+
+func _append_s32(image: PackedByteArray, value: int) -> void:
+	var offset := image.size()
+	image.resize(offset + 4)
+	image.encode_s32(offset, value)
+
+
+func _expect(condition: bool, diagnostic: String) -> void:
+	if not condition:
+		failures += 1
+		printerr("FAIL ", diagnostic)
