@@ -26,6 +26,34 @@ git -C "$repo" add runtime.gd
 git -C "$repo" commit -qm 'runtime change'
 code_sha="$(git -C "$repo" rev-parse HEAD)"
 
+git -C "$repo" mv runtime.gd renamed.md
+git -C "$repo" commit -qm 'rename code to docs'
+renamed_sha="$(git -C "$repo" rev-parse HEAD)"
+
+git -C "$repo" checkout -q --detach "$base_sha"
+printf 'independent docs\n' > "$repo/notes.md"
+git -C "$repo" add notes.md
+git -C "$repo" commit -qm 'independent docs'
+diverged_docs_sha="$(git -C "$repo" rev-parse HEAD)"
+
+# Force only name enumeration to fail, proving it cannot silently become an
+# empty diff while the real merge-base and whitespace checks still succeed.
+real_git="$(command -v git)"
+shim_dir="$temp_root/bin"
+mkdir -p "$shim_dir"
+cat > "$shim_dir/git" <<'EOF'
+#!/usr/bin/env bash
+if [[ "$1" == diff ]]; then
+  for option in "$@"; do
+    if [[ "$option" == --name-only ]]; then
+      exit 79
+    fi
+  done
+fi
+exec "$REAL_GIT" "$@"
+EOF
+chmod +x "$shim_dir/git"
+
 run_case() {
   local label="$1" expected_quick="$2" expected_full="$3"
   shift 3
@@ -76,4 +104,12 @@ run_case 'missing history fails safe' true true \
   PR_BASE_SHA=1111111111111111111111111111111111111111 PR_HEAD_SHA="$code_sha" \
   PUSH_BEFORE_SHA= PUSH_AFTER_SHA=
 
-printf 'PASS Runtime CI scope smoke (9 cases)\n'
+run_case 'docs PR after independent base code change' false false \
+  EVENT_NAME=pull_request PR_BASE_SHA="$code_sha" PR_HEAD_SHA="$diverged_docs_sha"
+run_case 'rename from code to Markdown runs regression' true true \
+  EVENT_NAME=pull_request PR_BASE_SHA="$code_sha" PR_HEAD_SHA="$renamed_sha"
+run_case 'failed name enumeration fails safe' true true \
+  EVENT_NAME=pull_request PR_BASE_SHA="$base_sha" PR_HEAD_SHA="$code_sha" \
+  PATH="$shim_dir:$PATH" REAL_GIT="$real_git"
+
+printf 'PASS Runtime CI scope smoke (12 cases)\n'
