@@ -2,9 +2,6 @@ extends RefCounted
 ## UI contract for original CSX dialogs that share one HostWindow.
 ## A missing registration is deliberately not treated as a modal.
 
-const WINDOW_INPUT: StringName = &"window"
-const FILTER_INPUT: StringName = &"filter"
-
 const STORY_MENU := {
 	"ID_CONFIG": "ConfigWindow::run",
 	"ID_HISTORY": "HistoryWindow::run",
@@ -14,20 +11,20 @@ const STORY_MENU := {
 
 const MODALS := {
 	"ConfigWindow::run": {
-		"pages": ["ID_PAGE_CONFIG"], "cancel_input": WINDOW_INPUT, "cancel_key": 2,
+		"pages": ["ID_PAGE_CONFIG"], "cancel_index": 5,
 	},
 	"ConfigWindow::voiceDetails": {
-		"pages": ["ID_PAGE_VOICE_DETAILS"], "cancel_input": FILTER_INPUT, "cancel_key": 5,
+		"pages": ["ID_PAGE_VOICE_DETAILS"], "cancel_index": 5,
 		"defer_active_exit": true,
 	},
 	"HistoryWindow::run": {
-		"pages": ["ID_PAGE_HISTORY"], "cancel_input": FILTER_INPUT, "cancel_key": 5,
+		"pages": ["ID_PAGE_HISTORY"], "cancel_index": 5,
 	},
 	"LoadSaveWindow::run": {
-		"pages": ["ID_PAGE_SAVE", "ID_PAGE_LOAD"], "cancel_input": FILTER_INPUT, "cancel_key": 5,
+		"pages": ["ID_PAGE_SAVE", "ID_PAGE_LOAD"], "cancel_index": 5,
 	},
 	"Confirm": {
-		"pages": ["ID_PAGE_CONFIRM"], "cancel_input": FILTER_INPUT, "cancel_key": 5,
+		"pages": ["ID_PAGE_CONFIRM"], "cancel_index": 5,
 	},
 }
 
@@ -67,12 +64,9 @@ static func _subtree_has_page(allowed_pages: Array, sprite: Variant) -> bool:
 			return true
 	return false
 
-static func cancel_input(frame_name: String) -> StringName:
-	return MODALS.get(frame_name, {}).get("cancel_input", &"")
-
-
-static func cancel_key(frame_name: String) -> int:
-	return MODALS.get(frame_name, {}).get("cancel_key", -1)
+static func cancel_index(frame_name: String) -> int:
+	# This is an original InputFilter button index, not a Window bit mask.
+	return MODALS.get(frame_name, {}).get("cancel_index", -1)
 
 
 static func defers_active_exit(frame_name: String, page_id: String) -> bool:

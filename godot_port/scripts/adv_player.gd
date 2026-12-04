@@ -1029,10 +1029,9 @@ func _input(event: InputEvent) -> void:
 	var window := vm.native_ui_host_window() as CsxHostClass.HostWindow
 	if modal == null or window == null:
 		return
-	var source := NativeUiModal.cancel_input(modal.name)
-	var key := NativeUiModal.cancel_key(modal.name)
-	if source != &"" and key >= 0:
-		host.queue_native_modal_cancel(window.get_instance_id(), modal, source, key)
+	var index := NativeUiModal.cancel_index(modal.name)
+	if index >= 0:
+		host.queue_native_modal_cancel(window.get_instance_id(), modal, index)
 		get_viewport().set_input_as_handled()
 
 

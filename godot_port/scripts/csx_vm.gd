@@ -2165,14 +2165,14 @@ func native_ui_host_window() -> CsxHostClass.HostWindow:
 	return data_vars[4].get("value", null) as CsxHostClass.HostWindow if data_vars.size() > 4 else null
 
 
-func _consume_ui_cancel(window: CsxHostClass.HostWindow, input: StringName, key: int) -> bool:
+func _consume_ui_filter_cancel(window: CsxHostClass.HostWindow, index: int) -> bool:
 	if host == null or not host.has_pending_native_modal_cancel():
 		return false
 	var modal := front_native_modal_frame()
 	return (
 		modal != null and not call_stack.is_empty() and call_stack.back() == modal
-		and NativeUiModal.cancel_input(modal.name) == input and NativeUiModal.cancel_key(modal.name) == key
-		and host.consume_native_modal_cancel(window.get_instance_id(), modal, input, key)
+		and NativeUiModal.cancel_index(modal.name) == index
+		and host.consume_native_modal_cancel(window.get_instance_id(), modal, index)
 	)
 
 
@@ -2207,7 +2207,7 @@ func _dispatch_input_filter_method(flt: CsxHostClass.HostInputFilter, method: St
 			var key := int(args[0]) if args.size() > 0 else 0
 			var dev := int(args[1]) if args.size() > 1 else 0
 			var window := native_ui_host_window()
-			if flt.host != null and window != null and _consume_ui_cancel(window, NativeUiModal.FILTER_INPUT, key):
+			if flt.host != null and window != null and _consume_ui_filter_cancel(window, key):
 				return 1
 			return flt.get_joy_button_pushed(key, dev, _is_polling_sprite_activation())
 		"FlushJoyButtonPushed":
@@ -2706,8 +2706,6 @@ func _dispatch_window_method(win: CsxHostClass.HostWindow, method: String, args:
 		"GetJoyButtonPushed":
 			var key := _to_int(args[0]) if args.size() > 0 else 0
 			var dev := _to_int(args[1]) if args.size() > 1 else 0
-			if _consume_ui_cancel(win, NativeUiModal.WINDOW_INPUT, key):
-				return 1
 			return win.get_joy_button_pushed(key, dev, _is_polling_sprite_activation())
 		"IsJoyButtonPushing":
 			var key := _to_int(args[0]) if args.size() > 0 else 0

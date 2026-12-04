@@ -2,7 +2,6 @@ extends "res://tests/smoke_test_base.gd"
 
 const Host = preload("res://scripts/csx_host.gd")
 const VM = preload("res://scripts/csx_vm.gd")
-const Policy = preload("res://scripts/native_ui_modal.gd")
 
 func _init() -> void:
 	call_deferred("_run")
@@ -28,24 +27,25 @@ func _run() -> void:
 	var config := VM.StackFrame.new("ConfigWindow::run")
 	vm.call_stack = [config]
 	var owner := foreground.get_instance_id()
-	host.queue_native_modal_cancel(owner, config, Policy.WINDOW_INPUT, 2)
+	host.queue_native_modal_cancel(owner, config, 5)
 	expect(vm._dispatch_window_method(background, "GetJoyButtonPushed", [2]) == 0, "A background window must not take the modal cancel")
-	expect(vm._dispatch_window_method(foreground, "GetJoyButtonPushed", [2]) == 1, "A quick Esc tap must reach the corresponding window poll")
-	expect(vm._dispatch_window_method(foreground, "GetJoyButtonPushed", [2]) == 0, "Captured cancel must be consumed once")
-	host.queue_native_modal_cancel(owner, config, Policy.WINDOW_INPUT, 2)
+	expect(vm._dispatch_input_filter_method(filter, "GetJoyButtonPushed", [4]) == 0, "Wrong original filter index cannot drain cancel")
+	expect(vm._dispatch_input_filter_method(filter, "GetJoyButtonPushed", [5]) == 1, "A quick Esc tap must reach the owning original filter")
+	expect(vm._dispatch_input_filter_method(filter, "GetJoyButtonPushed", [5]) == 0, "Captured cancel must be consumed once")
+	host.queue_native_modal_cancel(owner, config, 5)
 	host.begin_command_scope("new-scene")
-	expect(vm._dispatch_window_method(foreground, "GetJoyButtonPushed", [2]) == 0, "Cancel must not cross a command scope")
+	expect(vm._dispatch_input_filter_method(filter, "GetJoyButtonPushed", [5]) == 0, "Cancel must not cross a command scope")
 
 	var popup := VM.StackFrame.new("ConfigWindow::voiceDetails")
 	vm.call_stack = [config, popup]
-	host.queue_native_modal_cancel(owner, popup, Policy.FILTER_INPUT, 5)
+	host.queue_native_modal_cancel(owner, popup, 5)
 	expect(vm._dispatch_window_method(foreground, "GetJoyButtonPushed", [2]) == 0, "The parent's cancel poll must not consume the popup press")
 	expect(vm._dispatch_input_filter_method(filter, "GetJoyButtonPushed", [5]) == 1, "The owning popup frame receives its press")
 	expect(vm._dispatch_input_filter_method(filter, "GetJoyButtonPushed", [5]) == 0, "A consumed popup press must not repeat")
-	host.queue_native_modal_cancel(owner, popup, Policy.FILTER_INPUT, 5)
+	host.queue_native_modal_cancel(owner, popup, 5)
 	vm.call_stack.pop_back()
 	popup = null
-	expect(vm._dispatch_window_method(foreground, "GetJoyButtonPushed", [2]) == 0, "The returned popup cannot cancel its parent")
+	expect(vm._dispatch_input_filter_method(filter, "GetJoyButtonPushed", [5]) == 0, "The returned popup cannot cancel its parent")
 
 	var story_button := Host.HostSprite.new(1, host)
 	var config_button := Host.HostSprite.new(2, host)
@@ -64,8 +64,7 @@ func _run() -> void:
 	host.shutdown_runtime()
 
 	filter.close_filter()
-	print("PASS original InputFilter index and scoped native cancel short tap")
-	quit(0)
+	finish_success("PASS original InputFilter index and scoped native cancel short tap")
 
 func _send_key(key: Key, pressed: bool) -> void:
 	var event := InputEventKey.new()

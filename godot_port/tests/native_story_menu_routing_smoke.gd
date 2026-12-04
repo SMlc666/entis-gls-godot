@@ -107,20 +107,19 @@ func _run() -> void:
 	if player.is_config_open or player.config_panel != null or player.is_save_load_open or player.save_load_panel != null:
 		await _finish("Project Config/Save/Load fallback opened over the native %s modal" % command)
 		return
-	if command == "ID_HISTORY":
-		if player.is_backlog_open or player.backlog_panel != null:
-			await _finish("Original History must not stack a Godot backlog")
-			return
-		# Push an entire tap without yielding. Only the original active
-		# history frame should close; the player must return to Story.
-		_tap_key(KEY_ESCAPE)
-		for frame in range(180):
-			await process_frame
-			if not player._native_stack_contains(modal):
-				break
-		if player._native_stack_contains(modal) or not player._native_stack_contains("AdvScreen::hitret") or player.is_backlog_open:
-			await _finish("Original History did not close back to Story after scoped Escape")
-			return
+	if player.is_backlog_open or player.backlog_panel != null:
+		await _finish("Original Story menus must not stack a Godot backlog")
+		return
+	# Let the native opener finish activation and flush input before tapping.
+	await create_timer(0.4).timeout
+	_tap_key(KEY_ESCAPE)
+	for frame in range(240):
+		await process_frame
+		if not player._native_stack_contains(modal):
+			break
+	if player._native_stack_contains(modal) or not player._native_stack_contains("AdvScreen::hitret"):
+		await _finish("Escape must close only the original %s and return to Story (pc=%d; error=%s)" % [command, player.vm.ip, player.vm.last_error])
+		return
 	await _finish("", command, page)
 
 
