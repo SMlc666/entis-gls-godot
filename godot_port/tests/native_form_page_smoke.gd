@@ -96,7 +96,7 @@ func _run() -> void:
 		var player = load("res://scenes/adv_player.tscn").instantiate()
 		var label := Label.new()
 		root.add_child(label)
-		player._apply_native_text_style(label, text_sprite.message_style)
+		preload("res://scripts/native_text_style.gd").apply(label, text_sprite.message_style)
 		expect(label.get_theme_font_size("font_size") == int(text_sprite.message_style["font"]["size"]), "The native canvas must use the declared font size")
 		expect(label.get_theme_constant("shadow_offset_y") == int(text_sprite.message_style["shadow"]["y"]), "The native canvas must use the declared shadow offset")
 		label.free()

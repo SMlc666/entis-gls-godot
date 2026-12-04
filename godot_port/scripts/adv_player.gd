@@ -6,6 +6,7 @@ const CsxVMReader = preload("res://scripts/csx_vm.gd")
 const CsxHostClass = preload("res://scripts/csx_host.gd")
 const PlayerSettingsState = preload("res://scripts/player_settings_state.gd")
 const CgThumbnailCache = preload("res://scripts/cg_thumbnail_cache.gd")
+const NativeTextStyle = preload("res://scripts/native_text_style.gd")
 const NativeMessageFadeEffect = preload("res://scripts/native_message_fade_effect.gd")
 const BoundedFileReader = preload("res://scripts/bounded_file_reader.gd")
 const MeiGroupDecoder = preload("res://scripts/mei_group_decoder.gd")
@@ -2096,7 +2097,7 @@ func _on_message_output(sprite: CsxHostClass.HostSprite) -> void:
 		speaker_label.position = Vector2(sprite.position - sprite.rev_center)
 		var speaker_style_state := {"style": sprite.message_style, "border": sprite.font_bordering}
 		if speaker_label.get_meta("message_style_state", {}) != speaker_style_state:
-			_apply_native_text_style(speaker_label, sprite.message_style, sprite.font_bordering)
+			NativeTextStyle.apply(speaker_label, sprite.message_style, sprite.font_bordering)
 			speaker_label.set_meta("message_style_state", speaker_style_state)
 		speaker_label.text = sprite.display_text()
 		return
@@ -2107,7 +2108,7 @@ func _on_message_output(sprite: CsxHostClass.HostSprite) -> void:
 		message_label.size = Vector2(sprite.size)
 	var message_style_state := {"style": sprite.message_style, "border": sprite.font_bordering}
 	if message_label.get_meta("message_style_state", {}) != message_style_state:
-		_apply_native_text_style(message_label, sprite.message_style, sprite.font_bordering)
+		NativeTextStyle.apply(message_label, sprite.message_style, sprite.font_bordering)
 		message_label.set_meta("message_style_state", message_style_state)
 	message_label.text = _format_native_message(sprite)
 	message_label.visible_characters = sprite.message_visible_count
@@ -3827,7 +3828,7 @@ func _apply_host_sprite_projection(wrapper: Control, sprite: CsxHostClass.HostSp
 		native_label.visible = not display_text.is_empty()
 		var native_style_state := {"style": sprite.message_style, "border": sprite.font_bordering}
 		if native_label.get_meta("message_style_state", {}) != native_style_state:
-			_apply_native_text_style(native_label, sprite.message_style, sprite.font_bordering)
+			NativeTextStyle.apply(native_label, sprite.message_style, sprite.font_bordering)
 			native_label.set_meta("message_style_state", {"style": sprite.message_style.duplicate(true), "border": sprite.font_bordering})
 
 
@@ -3999,52 +4000,6 @@ func _on_native_scroll_changed(value: float, sprite: CsxHostClass.HostSprite) ->
 			"scroll:%s:%s" % [id, axis],
 			sprite
 		)
-
-
-func _apply_native_text_style(label: Control, style: Dictionary, font_bordering: bool = false) -> void:
-	var font: Dictionary = style.get("font", {})
-	var arrange: Dictionary = style.get("arrange", {})
-	var text: Dictionary = style.get("text", {})
-	var shadow: Dictionary = style.get("shadow", {})
-	var rich := label is RichTextLabel
-	var font_key := "normal_font" if rich else "font"
-	var font_size_key := "normal_font_size" if rich else "font_size"
-	var color_key := "default_color" if rich else "font_color"
-	var spacing_key := "line_separation" if rich else "line_spacing"
-	var face := str(font.get("face", ""))
-	if not face.is_empty():
-		var system_font := SystemFont.new()
-		system_font.font_names = PackedStringArray([face])
-		system_font.font_weight = 700 if font.get("bold") == "true" else 400
-		system_font.font_italic = font.get("italic") == "true"
-		label.add_theme_font_override(font_key, system_font)
-	else:
-		label.remove_theme_font_override(font_key)
-	var font_size := maxi(1, int(font.get("size", 13)))
-	label.add_theme_font_size_override(font_size_key, font_size)
-	label.add_theme_color_override(color_key, _native_text_color(text))
-	label.add_theme_color_override("font_shadow_color", _native_text_color(shadow) if not shadow.is_empty() else Color.TRANSPARENT)
-	label.add_theme_constant_override("shadow_offset_x", int(shadow.get("x", 0)))
-	label.add_theme_constant_override("shadow_offset_y", int(shadow.get("y", 0)))
-	label.add_theme_constant_override("outline_size", 2 if font_bordering else 0)
-	label.add_theme_color_override("font_outline_color", _native_text_color(shadow) if font_bordering and not shadow.is_empty() else Color.TRANSPARENT)
-	label.vertical_alignment = VERTICAL_ALIGNMENT_TOP
-	match arrange.get("align", "left"):
-		"center": label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-		"right": label.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
-		_: label.horizontal_alignment = HORIZONTAL_ALIGNMENT_LEFT
-	if arrange.has("line_height"):
-		var metrics := label.get_theme_font(font_key).get_height(font_size)
-		label.add_theme_constant_override(spacing_key, int(arrange["line_height"]) - roundi(metrics))
-	else:
-		label.add_theme_constant_override(spacing_key, 0)
-
-
-func _native_text_color(attributes: Dictionary) -> Color:
-	var value := str(attributes.get("color", "00FFFFFFH")).to_upper().trim_suffix("H")
-	var color := Color.hex(((value.hex_to_int() & 0xffffff) << 8) | 0xff)
-	color.a = 1.0 - clampf(float(attributes.get("transparency", 0)) / 256.0, 0.0, 1.0)
-	return color
 
 
 func _on_host_sprite_focus_entered(sprite: CsxHostClass.HostSprite) -> void:

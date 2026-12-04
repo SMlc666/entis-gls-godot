@@ -36,6 +36,7 @@ case "$mode" in
       native_sprite_methods
       native_sprite_pointer_hit
       native_texture_opacity
+      native_text_style
       native_video_fallback_shutdown
       portable_format_fixture
       resource_lifecycle
