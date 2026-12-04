@@ -112,20 +112,38 @@ func _run() -> void:
 		if not include_close:
 			_player.phase = ""
 			break
+		var opened_page := _voice_page()
+		var outgoing_id := opened_page.get_instance_id() if opened_page != null else -1
 		_player.phase = "close"
 		_send_cancel()
 		var voice_closed := false
-		var animated_close := false
+		var fade_steps: Dictionary = {}
 		for frame in range(360):
 			await process_frame
 			var page := _voice_page()
-			if page != null:
-				animated_close = animated_close or page.is_activating
+			if page != null and page.is_activating:
+				var wrapper: Control = _player.host_sprite_controls.get(page.get_instance_id(), null)
+				var outgoing_button := _button("ID_SORA")
+				var parent_button := _button("ID_VOICE_DETAILS")
+				if (
+					page.get_instance_id() != outgoing_id or wrapper == null or not wrapper.is_visible_in_tree()
+					or outgoing_button == null or not outgoing_button.disabled
+					or outgoing_button.mouse_filter != Control.MOUSE_FILTER_IGNORE
+					or outgoing_button.focus_mode != Control.FOCUS_NONE
+					or parent_button == null or not parent_button.disabled
+				):
+					await _finish("closing must project the same outgoing page while both native form input paths remain protected")
+					return
+				fade_steps[roundi(wrapper.modulate.a * 256.0)] = true
 			if not _is_in(VOICE_FUNCTION) and page == null and _is_in(CONFIG_FUNCTION):
 				voice_closed = true
 				break
-		if not voice_closed or not animated_close:
-			await _finish("Native voice details did not animate back to native settings (cycle %d, closed=%s, animated=%s, VM=%s)" % [cycle, voice_closed, animated_close, _player.vm.last_error])
+		if not voice_closed or fade_steps.size() < 2:
+			await _finish("Native voice details did not present intermediate closing opacity (cycle %d, closed=%s, projected_values=%d, VM=%s)" % [cycle, voice_closed, fade_steps.size(), _player.vm.last_error])
+			return
+		var returned_button := _button("ID_VOICE_DETAILS")
+		if _player.host_sprite_controls.has(outgoing_id) or returned_button == null or returned_button.disabled:
+			await _finish("closing must retire the outgoing projection and re-enable the parent configurator")
 			return
 		_player.phase = ""
 		await process_frame

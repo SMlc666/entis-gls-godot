@@ -242,6 +242,9 @@ var executed_instructions: int = 0
 var max_call_depth: int = 1000
 var cooperative_sleep_deadline_usec: int = 0
 var cooperative_yield_requested: bool = false
+var _voice_close_window: WeakRef
+var _voice_close_sprite: WeakRef
+var _voice_close_was_enabled := true
 var awaiting_host_confirmation: bool = false
 var host_confirmation_resolved: bool = false
 var host_confirmation_result: Variant = 0
@@ -260,6 +263,7 @@ func _init(p_host: CsxHostClass = null) -> void:
 ## not be resumed. It severs reachable CSX container/object references before
 ## dropping VM roots so RefCounted cycles among those values can be released.
 func shutdown_runtime() -> void:
+	_finish_voice_details_detach()
 	if host != null and host.has_method("resolve_confirmation"):
 		host.call("resolve_confirmation", 0)
 	var visited: Array[Variant] = []
@@ -751,6 +755,7 @@ func start_entry(func_name: String, args: Array = []) -> bool:
 	if not _is_instruction_boundary(address):
 		last_error = "脚本入口不是有效指令边界：0x%X" % address
 		return false
+	_finish_voice_details_detach()
 	if awaiting_host_confirmation and not host_confirmation_resolved:
 		host.resolve_confirmation(0)
 	awaiting_host_confirmation = false
@@ -876,6 +881,13 @@ func resolve_host_confirmation(result: int) -> bool:
 
 
 func refresh_cooperative_sleep() -> bool:
+	if not is_synchronous_call and _voice_close_sprite != null:
+		var sprite := _voice_close_sprite.get_ref() as CsxHostClass.HostSprite
+		var window := _voice_close_window.get_ref() as CsxHostClass.HostWindow
+		if sprite != null and window != null and sprite.root_window == window and sprite.is_activating and host != null and host.active_sprites.has(sprite.get_instance_id()):
+			cooperative_yield_requested = true
+			return true
+		_finish_voice_details_detach()
 	if cooperative_sleep_deadline_usec <= 0:
 		cooperative_yield_requested = false
 		return false
@@ -2525,6 +2537,44 @@ func _dispatch_file_method(file: CsxHostClass.HostFile, method: String, args: Ar
 			return null
 
 
+# This original popup starts its one-shot closing activation and requests
+# DetachSprite in the same batch. Yield that specific continuation, keeping
+# both modal input and the original fade timeline until the owned page exits.
+func _defer_voice_details_detach(window: CsxHostClass.HostWindow, value: Variant) -> bool:
+	if is_synchronous_call or call_stack.is_empty() or call_stack.back().name != "ConfigWindow::voiceDetails":
+		return false
+	var sprite := value as CsxHostClass.HostSprite if value is CsxHostClass.HostSprite else null
+	if (
+		sprite == null or sprite.root_window != window or not window.root_sprites.has(sprite)
+		or str(sprite.fields.get("form_page_id", "")) != "ID_PAGE_VOICE_DETAILS"
+		or not sprite.is_activating or sprite.activation_action_type != 0
+		or not sprite.activation_fade_enabled or sprite.activation_end_alpha != 256
+		or sprite.activation_duration_ms <= 0.0 or sprite.activation_duration_ms > 1000.0
+		or host == null or not host.active_sprites.has(sprite.get_instance_id())
+	):
+		return false
+	_voice_close_window = weakref(window)
+	_voice_close_sprite = weakref(sprite)
+	_voice_close_was_enabled = sprite.is_enabled
+	sprite.enable(false)
+	cooperative_yield_requested = true
+	return true
+
+
+func _finish_voice_details_detach() -> void:
+	if _voice_close_sprite == null:
+		return
+	var sprite := _voice_close_sprite.get_ref() as CsxHostClass.HostSprite
+	var window := _voice_close_window.get_ref() as CsxHostClass.HostWindow
+	_voice_close_sprite = null
+	_voice_close_window = null
+	if sprite != null and window != null and sprite.root_window == window:
+		if sprite.is_activating:
+			sprite.flush_activation()
+		window.detach_sprite(sprite)
+		sprite.enable(_voice_close_was_enabled)
+
+
 func _dispatch_window_method(win: CsxHostClass.HostWindow, method: String, args: Array) -> Variant:
 	match method:
 		"SetFocus":
@@ -2538,7 +2588,7 @@ func _dispatch_window_method(win: CsxHostClass.HostWindow, method: String, args:
 				win.add_sprite(_to_int(args[0]), args[1])
 			return 0
 		"DetachSprite":
-			if args.size() > 0:
+			if args.size() > 0 and not _defer_voice_details_detach(win, args[0]):
 				win.detach_sprite(args[0])
 			return 0
 		"DetachAllSprite":
