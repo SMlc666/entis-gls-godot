@@ -99,9 +99,9 @@ var auto_advance: bool = false
 var advance_requested: bool = false
 var advance_ticks: int = 0
 var skip_input_pending: bool = false
-var _native_config_cancel_owner: int = -1
-var _native_config_cancel_frame: WeakRef
-var _native_config_cancel_is_popup := false
+var _native_modal_cancel_owner: int = -1
+var _native_modal_cancel_frame: WeakRef
+var _native_modal_cancel_is_popup := false
 var advance_query_count: int = 0
 # -1 is a legacy wait with no known HostWindow owner.
 var _input_wait_window_id: int = -1
@@ -3031,38 +3031,38 @@ class HostFile extends RefCounted:
 		return 0
 
 
-func queue_native_config_cancel(window_id: int, modal_frame: RefCounted, is_popup: bool = false) -> void:
+func queue_native_modal_cancel(window_id: int, modal_frame: RefCounted, is_popup: bool = false) -> void:
 	if runtime_shutdown or window_id == -1 or modal_frame == null:
 		return
-	_native_config_cancel_owner = window_id
-	_native_config_cancel_frame = weakref(modal_frame)
-	_native_config_cancel_is_popup = is_popup
+	_native_modal_cancel_owner = window_id
+	_native_modal_cancel_frame = weakref(modal_frame)
+	_native_modal_cancel_is_popup = is_popup
 	if is_waiting_input and (_input_wait_window_id == -1 or _input_wait_window_id == window_id):
 		is_waiting_input = false
 
 
-func clear_native_config_cancel() -> void:
-	_native_config_cancel_owner = -1
-	_native_config_cancel_frame = null
-	_native_config_cancel_is_popup = false
+func clear_native_modal_cancel() -> void:
+	_native_modal_cancel_owner = -1
+	_native_modal_cancel_frame = null
+	_native_modal_cancel_is_popup = false
 
 
-# The original voiceDetails loop exits on InputFilter.GetJoyButtonPushed(5),
-# not the parent window's cancel flag. Scope this optional Escape shortcut
-# to that exact frame so it can neither advance Story nor dismiss the parent.
-func consume_native_voice_details_cancel(modal_frame: RefCounted) -> bool:
-	if not _native_config_cancel_is_popup or _native_config_cancel_frame == null or _native_config_cancel_frame.get_ref() != modal_frame:
+# The original Voice Details and History loops exit on InputFilter index 5.
+# Scope the optional Escape shortcut to the exact frame so it can neither
+# advance Story nor dismiss a different modal.
+func consume_native_filter_cancel(modal_frame: RefCounted) -> bool:
+	if not _native_modal_cancel_is_popup or _native_modal_cancel_frame == null or _native_modal_cancel_frame.get_ref() != modal_frame:
 		return false
-	clear_native_config_cancel()
+	clear_native_modal_cancel()
 	return true
 
 
 func poll_advance_button(key: int, during_activation: bool, window_id: int = -1) -> int:
 	if during_activation:
 		yield_for_sprite_activation = true
-	if key == 2 and not _native_config_cancel_is_popup and window_id != -1 and window_id == _native_config_cancel_owner:
-		var live_frame := _native_config_cancel_frame != null and _native_config_cancel_frame.get_ref() != null
-		clear_native_config_cancel()
+	if key == 2 and not _native_modal_cancel_is_popup and window_id != -1 and window_id == _native_modal_cancel_owner:
+		var live_frame := _native_modal_cancel_frame != null and _native_modal_cancel_frame.get_ref() != null
+		clear_native_modal_cancel()
 		if live_frame:
 			return 1
 	if key == 4:
@@ -3198,7 +3198,7 @@ func begin_command_scope(context_id: String) -> int:
 	if runtime_shutdown:
 		return -1
 	var scope := _command_events.begin_scope(context_id)
-	clear_native_config_cancel()
+	clear_native_modal_cancel()
 	native_command_dispatch_windows.clear()
 	clear_command_cursor_override()
 	command_overflow_reported = false

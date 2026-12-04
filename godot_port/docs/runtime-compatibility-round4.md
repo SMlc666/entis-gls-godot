@@ -29,12 +29,14 @@ that broke the title's Q exit. The final change preserves existing indices.
 
 ## Story menu path and frame work
 
-In supported active Story, Config, Save, and Load requests go through the
+In supported active Story, Config, Save, Load, and History requests go through the
 original HostWindow menu. A temporarily unavailable original control does
 not make a second project-owned overlay appear. The genuine asset test
 checks routing ownership, repeat suppression and absence of an overlay for
-all three entries. No native History page was certified under the tested
-scenario, so History and unsupported startup fallback remain.
+all four entries. History needs recorded dialogue; verification advanced several
+real opening messages, opened the genuine 724×504 page through Page Up,
+and dismissed it with Escape. Fallback remains for startup or content
+without the verified native Story entrypoints.
 
 Story now projects its final HostWindow tree once per frame callback, not
 before and after the CSX batch. An earlier isolated open test on the actual
@@ -50,7 +52,9 @@ remain non-interactive until detach; the parent then resumes normally.
 The real regression exercises three open/close cycles, monotonically
 decreasing projected opacity, one projection per callback, and no surviving
 detached wrapper. This verifies projected Control opacity, not native GPU
-pixel equality or physical keyboard behavior.
+pixel equality or physical keyboard behavior. A matched three-cycle run that
+changed only projection scheduling measured close-callback CPU median
+2.777→1.463 ms and p95 8.617→5.050 ms.
 
 ## Save routes remain separate
 

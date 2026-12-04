@@ -3,6 +3,7 @@ extends SceneTree
 const Host = preload("res://scripts/csx_host.gd")
 const TestSupport = preload("res://tests/test_support.gd")
 const ROUTES := {
+	"ID_HISTORY": ["HistoryWindow::run", "ID_PAGE_HISTORY"],
 	"ID_CONFIG": ["ConfigWindow::run", "ID_PAGE_CONFIG"],
 	"ID_SAVE": ["LoadSaveWindow::run", "ID_PAGE_SAVE"],
 	"ID_LOAD": ["LoadSaveWindow::run", "ID_PAGE_LOAD"],
@@ -52,6 +53,15 @@ func _run() -> void:
 	if window == null or not TestSupport.uses_isolated_saves(player.host, save_dir):
 		await _finish("Story menu did not reach the original input wait with isolated saves")
 		return
+	if command == "ID_HISTORY":
+		# The original History command has nothing to open at the very
+		# first wait. Fill the genuine CSX history before testing the menu.
+		for index in range(4):
+			player._advance_line()
+			for frame in range(120):
+				await process_frame
+				if player.host.is_waiting_input and player._native_stack_contains("AdvScreen::hitret"):
+					break
 	var window_id := window.get_instance_id()
 	var command_scope: int = player.host.current_command_scope()
 	var targets: Array[Host.HostSprite] = []
@@ -94,14 +104,40 @@ func _run() -> void:
 	if player.is_config_open or player.config_panel.visible or player.is_save_load_open or player.save_load_panel.visible:
 		await _finish("Project Config/Save/Load fallback opened over the native %s modal" % command)
 		return
+	if command == "ID_HISTORY":
+		if player.is_backlog_open or player.backlog_panel.visible:
+			await _finish("Original History must not stack a Godot backlog")
+			return
+		# Push an entire tap without yielding. Only the original active
+		# history frame should close; the player must return to Story.
+		_tap_key(KEY_ESCAPE)
+		for frame in range(180):
+			await process_frame
+			if not player._native_stack_contains(modal):
+				break
+		if player._native_stack_contains(modal) or not player._native_stack_contains("AdvScreen::hitret") or player.is_backlog_open:
+			await _finish("Original History did not close back to Story after scoped Escape")
+			return
 	await _finish("", command, page)
 
 
 func _request(command: String) -> void:
 	if command == "ID_CONFIG":
 		player._open_config_modal()
+	elif command == "ID_HISTORY":
+		_tap_key(KEY_PAGEUP)
 	else:
 		player._open_save_load_modal("save" if command == "ID_SAVE" else "load")
+
+
+func _tap_key(key: Key) -> void:
+	var press := InputEventKey.new()
+	press.keycode = key
+	press.pressed = true
+	root.push_input(press)
+	var release := press.duplicate() as InputEventKey
+	release.pressed = false
+	root.push_input(release)
 
 
 func _has_visible_page(sprites: Array, page: String) -> bool:

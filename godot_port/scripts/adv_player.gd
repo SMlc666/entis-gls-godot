@@ -1028,13 +1028,15 @@ func _input(event: InputEvent) -> void:
 	if window is CsxHostClass.HostWindow:
 		for index in range(vm.call_stack.size() - 1, -1, -1):
 			var frame = vm.call_stack[index]
-			if frame.name == "ConfigWindow::voiceDetails" or frame.name == "ConfigWindow::run":
-				host.queue_native_config_cancel(window.get_instance_id(), frame, frame.name == "ConfigWindow::voiceDetails")
+			if frame.name in ["ConfigWindow::voiceDetails", "ConfigWindow::run", "HistoryWindow::run"]:
+				host.queue_native_modal_cancel(window.get_instance_id(), frame, frame.name != "ConfigWindow::run")
 				get_viewport().set_input_as_handled()
 				return
 
 
 func _gui_input(event: InputEvent) -> void:
+	if _native_stack_contains("HistoryWindow::run"):
+		return
 	if is_title_mode or is_save_load_open or (confirm_panel != null and confirm_panel.visible) or is_appreciation_open or (cg_fullscreen_panel != null and cg_fullscreen_panel.visible) or is_config_open or is_voice_details_open:
 		return
 	if event is InputEventMouseButton and event.pressed:
@@ -1063,6 +1065,8 @@ func _gui_input(event: InputEvent) -> void:
 
 
 func _unhandled_input(event: InputEvent) -> void:
+	if _native_stack_contains("HistoryWindow::run"):
+		return
 	if event is InputEventKey and event.pressed and not event.echo and event.keycode == KEY_CTRL:
 		if host != null and not _is_story_paused():
 			host.skip_input_pending = true
@@ -2151,6 +2155,8 @@ func _replay_voice() -> void:
 
 
 func _toggle_backlog() -> void:
+	if not is_backlog_open and (_native_story_menu_modal_active() or _try_open_native_story_menu("ID_HISTORY")):
+		return
 	is_backlog_open = not is_backlog_open
 	backlog_panel.visible = is_backlog_open
 	if is_backlog_open:
@@ -4022,7 +4028,10 @@ func _queue_host_sprite_command(sprite: CsxHostClass.HostSprite, cursor: Vector2
 
 
 func _native_story_menu_modal_active() -> bool:
-	return not is_title_mode and (_native_stack_contains("ConfigWindow::run") or _native_stack_contains("LoadSaveWindow::run"))
+	return not is_title_mode and (
+		_native_stack_contains("ConfigWindow::run") or _native_stack_contains("LoadSaveWindow::run")
+		or _native_stack_contains("HistoryWindow::run")
+	)
 
 
 ## True means the verified native path owns this Story menu request. A
@@ -4030,7 +4039,11 @@ func _native_story_menu_modal_active() -> bool:
 func _try_open_native_story_menu(command_id: String) -> bool:
 	if is_title_mode or not story_window_compositor_active or host == null or vm == null or vm.data_vars.size() <= 4:
 		return false
-	var native_entry := "ConfigWindow::run" if command_id == "ID_CONFIG" else "LoadSaveWindow::run"
+	var native_entry := "LoadSaveWindow::run"
+	if command_id == "ID_CONFIG":
+		native_entry = "ConfigWindow::run"
+	elif command_id == "ID_HISTORY":
+		native_entry = "HistoryWindow::run"
 	if not vm.has_function(native_entry):
 		return false
 	var window := vm.data_vars[4].get("value", null) as CsxHostClass.HostWindow
