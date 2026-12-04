@@ -10,6 +10,7 @@ const HISTORY := "HistoryWindow::run"
 var player: Variant
 var save_dir := ""
 var errors: Array[String] = []
+var audit_step := 0
 
 
 func _initialize() -> void:
@@ -63,6 +64,7 @@ func _title() -> void:
 	var menu := _find("ID_PAGE_MENU", true)
 	var title_start := menu.find_form_item("ID_START")
 	var config_entry := menu.find_form_item("ID_CONFIG")
+	_audit("title_ready", menu, config_entry)
 	if not _expect(_activate(config_entry), "Open native Title Config through its button"):
 		return
 	var config_page := await _wait_page(CONFIG, "ID_PAGE_CONFIG")
@@ -91,6 +93,7 @@ func _title() -> void:
 func _story() -> void:
 	if not _expect(await _wait(_story_ready, 900), "Original Story must reach the authored quick-menu"):
 		return
+	_audit("story_ready", null, _find("ID_CONFIG"))
 	var story_save := _find("ID_QSAVE")
 	var config_entry := _find("ID_CONFIG")
 	if not _expect(_activate(config_entry), "Open native Story Config"):
@@ -110,6 +113,7 @@ func _story() -> void:
 	_probe_background("Voice Details → lower Story quick save", story_save)
 	_probe_background("Voice Details → lower BGM checkbox", checkbox)
 	_probe_background_slider(slider_source)
+	_audit("voice_parent_blocked", details_page, checkbox, slider_source)
 	var first_choice: Host.HostSprite
 	for child: Host.HostSprite in details_page.children:
 		if child.is_button:
@@ -120,17 +124,20 @@ func _story() -> void:
 	var checked_before := first_choice.is_button_checked()
 	_pointer_click(_button(first_choice))
 	_expect(first_choice.is_button_checked() != checked_before, "The genuine front voice choice must still actuate by pointer")
+	_audit("voice_choice_clicked", details_page, first_choice)
 	_tap(KEY_ESCAPE)
 	if not _expect(await _wait(func() -> bool: return not _stack(DETAILS) and _stack(CONFIG) and _is_interactive(_button(checkbox))), "Closing Voice Details restores exactly its parent"):
 		return
 	if not _expect(_slider(slider_source) != null and _slider(slider_source).editable, "Parent slider must be restored after Voice Details closes"):
 		return
+	_audit("escape_to_config", config_page, checkbox, slider_source)
 	# Wait for the original voice-close fade and dispatcher to leave its
 	# final drain before issuing a second requested close.
 	await create_timer(0.35).timeout
 	_tap(KEY_ESCAPE)
 	if not _expect(await _wait(_story_ready), "After Config closes original Story input must recover: " + _describe_state()):
 		return
+	_audit("escape_to_story", null, _find("ID_CONFIG"))
 	for i in range(4):
 		player._advance_line()
 		if not await _wait(_story_ready, 240):
@@ -257,7 +264,42 @@ func _wait_page(frame: String, page_id: String) -> Host.HostSprite:
 		return null
 	var page := _find(page_id, true)
 	_print_owner(frame, page)
+	_audit("page_open", page)
 	return page
+
+
+# Test-side only: emit stable authored identifiers instead of Godot object IDs.
+# These checkpoints are observations of the port, not official-runtime traces.
+func _audit(event: String, page: Host.HostSprite = null, button: Host.HostSprite = null, slider_source: Host.HostSprite = null) -> void:
+	audit_step += 1
+	var window := _active_window()
+	var focused: Host.HostSprite = window.focused_sprite if window != null else null
+	var frames: Array[String] = []
+	for frame in player.vm.native_modal_frames():
+		frames.append(frame.name)
+	var commands: Array[Dictionary] = []
+	for command: Dictionary in player.host.pending_commands_snapshot():
+		commands.append({
+			"id": command.get("id", ""),
+			"notice": command.get("notification", 0),
+			"has_source": command.has("source_sprite_id"),
+		})
+	var slider := _slider(slider_source)
+	print("UI_AUDIT ", JSON.stringify({
+		"schema": 1,
+		"step": audit_step,
+		"event": event,
+		"mode": "title" if player.is_title_mode else "story",
+		"modal_stack": frames,
+		"form": page.fields.get("form_page_id", "") if page != null else "",
+		"focus": focused.fields.get("form_item_id", focused.btn_id) if focused != null else "",
+		"item": button.fields.get("form_item_id", button.btn_id) if button != null else "",
+		"item_interactive": _is_interactive(_button(button)) if button != null else null,
+		"item_checked": button.is_button_checked() if button != null else null,
+		"slider_presented": slider != null,
+		"slider_editable": slider.editable if slider != null else null,
+		"commands": commands,
+	}))
 
 
 func _print_owner(label: String, owner: Host.HostSprite) -> void:
