@@ -151,39 +151,118 @@ func _run() -> void:
 		await _fail_after_cleanup(player, save_dir, original_hashes, failure_message)
 		return
 
-	var details_entry := _find_button(config_page.children, "ID_VOICE_DETAILS")
-	var details_wrap: Control = player.host_sprite_controls.get(details_entry.get_instance_id(), null) if details_entry != null else null
-	var details_btn := details_wrap.get_node_or_null("NativeButton") as TextureButton if details_wrap != null else null
-	if details_btn == null:
-		await _fail_after_cleanup(player, save_dir, original_hashes, "Original Config has no projected individual voice entry")
-		return
-	details_btn.pressed.emit()
-	var details: CsxHostClass.HostSprite = null
-	# The original entry activation runs before GetJoyButtonPushed/flush.
-	# Wait for the popup to reach its input loop, not merely exist in the tree.
-	for frame in range(120):
-		await create_timer(0.016).timeout
-		details = _find_form_page(story_window.root_sprites, "ID_PAGE_VOICE_DETAILS")
-		if details != null and _stack_has(player.vm.call_stack, "ConfigWindow::voiceDetails") and player.vm.ip >= 235043 and player.vm.ip <= 235283:
-			break
-	if details == null or not _stack_has(player.vm.call_stack, "ConfigWindow::voiceDetails"):
-		await _fail_after_cleanup(player, save_dir, original_hashes, "Original CSX did not enter voiceDetails")
-		return
-	_send_escape_tap()
-	for frame in range(120):
-		await create_timer(0.016).timeout
-		if not _stack_has(player.vm.call_stack, "ConfigWindow::voiceDetails"):
-			break
-	if _stack_has(player.vm.call_stack, "ConfigWindow::voiceDetails") or not _stack_has(player.vm.call_stack, NATIVE_CONFIG_RUN) or player.config_panel.visible:
-		await _fail_after_cleanup(player, save_dir, original_hashes, "A quick viewport Esc must close only the top original CSX voiceDetails, without creating the fallback Config; pc=%d wait=%s owner=%d stack=%s" % [player.vm.ip, player.host.is_waiting_input, player.host._native_config_cancel_owner, _stack_names(player.vm.call_stack)])
+	var detail_result := await _exercise_native_voice_details(player, story_window, config_page, bgm_slider, native_config_state)
+	if not detail_result.is_empty():
+		await _fail_after_cleanup(player, save_dir, original_hashes, detail_result)
 		return
 
 	await _cleanup(player, save_dir)
 	if not _original_inputs_unchanged(original_hashes):
 		_fail("Original CSX or NOA inputs changed during the read-only Story ConfigWindow smoke")
 		return
-	print("PASS Original Story ID_CONFIG -> AdvScreen::hitret -> ConfigWindow::run -> visible ID_PAGE_CONFIG; event ownership, dispatch wait, optional .mio probe and top-only Escape verified; original hashes unchanged")
+	print("PASS Original Story ID_CONFIG -> AdvScreen::hitret -> ConfigWindow::run -> visible ID_PAGE_CONFIG; event ownership, dispatch wait, optional .mio, nine individually committed choices and top-only Escape verified; original hashes unchanged")
 	quit(0)
+
+func _exercise_native_voice_details(
+	player: Variant,
+	window: CsxHostClass.HostWindow,
+	config_page: CsxHostClass.HostSprite,
+	bgm_slider: Range,
+	config_state: CsxVMClass.CsxInstance
+) -> String:
+	var launcher := _find_button(config_page.children, "ID_VOICE_DETAILS")
+	var launch_control := _projected_button(player, launcher)
+	if launch_control == null or launch_control.disabled:
+		return "Voice Details must be interactive before opening"
+	if not _has_transparent_skin_corner(player, config_page):
+		return "The original translucent Config skin must retain its transparent corner"
+
+	_pointer_click(launch_control)
+	var modal: CsxHostClass.HostSprite
+	# Wait for the script's original input loop after its entry animation and
+	# FlushJoyButtonPushed, not merely for the popup to exist in the tree.
+	for frame in range(120):
+		await create_timer(0.016).timeout
+		modal = _find_form_page(window.root_sprites, "ID_PAGE_VOICE_DETAILS")
+		if modal != null and _stack_has(player.vm.call_stack, "ConfigWindow::voiceDetails") and player.vm.ip >= 235043 and player.vm.ip <= 235283:
+			break
+	if modal == null or modal.transparency != 0 or not _stack_has(player.vm.call_stack, "ConfigWindow::voiceDetails"):
+		return "A synthetic pointer click must open the original Voice Details page and wait loop"
+	if config_page.is_enabled or bgm_slider.editable or not launch_control.disabled or modal.parent_sprite != null or not modal.is_enabled:
+		return "Original Voice Details must inhibit its parent buttons/sliders without disabling the independent modal root"
+	if not _has_transparent_skin_corner(player, modal):
+		return "The original translucent Voice Details skin must retain its transparent corners"
+
+	var controls: Array[CsxHostClass.HostSprite] = []
+	for item: CsxHostClass.HostSprite in modal.children:
+		if item.is_button:
+			controls.append(item)
+	if controls.size() != 9:
+		return "Original Voice Details must expose all nine individually authored switches"
+	var original_values: Array[bool] = []
+	for item: CsxHostClass.HostSprite in controls:
+		original_values.append(item.is_button_checked())
+	for index in controls.size():
+		var item := controls[index]
+		var button := _projected_button(player, item)
+		if button == null or button.disabled or not button.is_visible_in_tree():
+			return "Voice switch %s is not interactive" % item.btn_id
+		_pointer_click(button)
+		player._sync_host_window_canvas()
+		for verify_index in controls.size():
+			var expected: bool = not original_values[verify_index] if verify_index <= index else original_values[verify_index]
+			if controls[verify_index].is_button_checked() != expected:
+				return "Voice switch %s affected the wrong choice or did not flip" % item.btn_id
+		if item.is_button_checked() and (button.texture_normal != item.btn_pushed_tex or button.texture_hover != item.btn_pushed_tex):
+			return "A checked voice switch must keep its selected artwork while hovered"
+
+	# The original CSX writes cnfObj.voiceDetails only when this modal returns.
+	# Use the native Escape mapping, and keep the original parent config open.
+	_send_escape_tap()
+	for frame in range(120):
+		await create_timer(0.016).timeout
+		if not _stack_has(player.vm.call_stack, "ConfigWindow::voiceDetails") and config_page.is_enabled and bgm_slider.editable:
+			break
+	var values: Variant = config_state.get_field("voiceDetails")
+	if (_stack_has(player.vm.call_stack, "ConfigWindow::voiceDetails")
+		or not _stack_has(player.vm.call_stack, NATIVE_CONFIG_RUN)
+		or not config_page.is_enabled or not bgm_slider.editable or player.config_panel.visible):
+		return "A quick viewport Esc must close only original Voice Details and thaw its parent (pc=%d wait=%s owner=%d stack=%s)" % [
+			player.vm.ip, player.host.is_waiting_input, player.host._native_config_cancel_owner, _stack_names(player.vm.call_stack)
+		]
+	if not values is Array or values.size() < original_values.size():
+		return "The original character settings array must be available after close"
+	for index in original_values.size():
+		if CsxVMClass.is_truthy(values[index]) == original_values[index]:
+			return "Original CSX did not commit voice switch %s after modal dismissal" % controls[index].btn_id
+	print("VOICE_DETAILS_MODAL pointer_clicks=9/9 native_commit=9/9 parent_thawed=true transparent_skin=true")
+	return ""
+
+
+func _projected_button(player: Variant, sprite: CsxHostClass.HostSprite) -> TextureButton:
+	if sprite == null:
+		return null
+	var wrapper: Control = player.host_sprite_controls.get(sprite.get_instance_id(), null)
+	return wrapper.get_node_or_null("NativeButton") as TextureButton if wrapper != null else null
+
+
+func _pointer_click(button: Control) -> void:
+	for pressed: bool in [true, false]:
+		var event := InputEventMouseButton.new()
+		event.position = button.get_global_rect().get_center()
+		event.global_position = event.position
+		event.button_index = MOUSE_BUTTON_LEFT
+		event.pressed = pressed
+		root.push_input(event, true)
+
+
+func _has_transparent_skin_corner(player: Variant, sprite: CsxHostClass.HostSprite) -> bool:
+	if sprite.image == null or sprite.image.get_pixel(0, 0).a > 0.001:
+		return false
+	var wrapper: Control = player.host_sprite_controls.get(sprite.get_instance_id(), null)
+	var back: ColorRect = wrapper.get_node_or_null("NativeBackColor") as ColorRect if wrapper != null else null
+	return back != null and not back.visible
+
 
 func _send_escape_tap() -> void:
 	var press := InputEventKey.new()
