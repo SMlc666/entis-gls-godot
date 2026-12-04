@@ -523,6 +523,71 @@ func _run() -> void:
 	expect(final_loaded.get_field("counter") == 42, "Invalid primary must not replace the valid backup")
 	expect(host.save_object_file(slot_name, source), "Saving after recovery must succeed")
 	expect(not host.read_save_snapshot(backup_path, false).is_empty(), "Saving after recovery must retain the valid backup")
+
+	# Story resume saves require a usable continuation. Reject an invalid user
+	# save before committing its staged scObj, while preserving backup fallback
+	# and general object persistence.
+	var story_vm := CsxVMClass.new(host)
+	story_vm.functions["ScenarioLoop"] = 0
+	var active_story_state := CsxVMClass.CsxInstance.new("scObj")
+	active_story_state.set_field("scenarioCall", "active-session-cursor")
+	active_story_state.set_field("marker", "active-session")
+	story_vm.globals_by_name["scObj"] = active_story_state
+	var missing_cursor_story := CsxVMClass.CsxInstance.new("scObj")
+	missing_cursor_story.set_field("marker", "malformed-user-save")
+	expect(host.save_object_file("Save005.dat", missing_cursor_story), "A structurally valid Story save without a cursor must be writable as a fixture")
+	var missing_cursor_load_ok: bool = host.load_object_file("Save005.dat", active_story_state, story_vm)
+	expect(not missing_cursor_load_ok, "A Story resume load without scenarioCall must be rejected before object commit")
+	expect(
+		active_story_state.get_field("scenarioCall") == "active-session-cursor"
+		and active_story_state.get_field("marker") == "active-session",
+		"Rejecting a cursorless Story save must preserve the current scObj state"
+	)
+
+	var valid_backup_story := CsxVMClass.CsxInstance.new("scObj")
+	valid_backup_story.set_field("scenarioCall", "valid-backup-cursor")
+	valid_backup_story.set_field("marker", "valid-backup")
+	expect(host.save_object_file("Save006.dat", valid_backup_story), "A valid Story save must be accepted before testing its backup")
+	var cursorless_primary_story := CsxVMClass.CsxInstance.new("scObj")
+	cursorless_primary_story.set_field("marker", "cursorless-primary")
+	expect(host.save_object_file("Save006.dat", cursorless_primary_story), "A cursorless primary fixture must preserve the previous save as backup")
+	var cursorless_primary_path := host.get_save_path("Save006.dat")
+	var valid_story_backup_path := cursorless_primary_path + ".bak"
+	var primary_hash_before_story_load := FileAccess.get_sha256(cursorless_primary_path)
+	var backup_hash_before_story_load := FileAccess.get_sha256(valid_story_backup_path)
+	active_story_state.set_field("scenarioCall", "active-before-backup-load")
+	active_story_state.set_field("marker", "active-before-backup-load")
+	expect(host.load_object_file("Save006.dat", active_story_state, story_vm), "A valid Story backup must be tried after the cursorless primary is rejected")
+	expect(
+		active_story_state.get_field("scenarioCall") == "valid-backup-cursor"
+		and active_story_state.get_field("marker") == "valid-backup",
+		"Valid backup restoration must retain the earlier Story continuation"
+	)
+	expect(
+		FileAccess.get_sha256(cursorless_primary_path) == primary_hash_before_story_load
+		and FileAccess.get_sha256(valid_story_backup_path) == backup_hash_before_story_load,
+		"Story preflight must leave both the rejected primary and existing backup unchanged"
+	)
+
+	var valid_legacy_story := CsxVMClass.CsxInstance.new("scObj")
+	valid_legacy_story.set_field("scenarioCall", "legacy-valid-cursor")
+	valid_legacy_story.set_field("marker", "legacy-valid")
+	expect(host.save_object_file("Save007.dat", valid_legacy_story), "A legacy valid Story save must be writable")
+	expect(host.load_object_file("Save007.dat", active_story_state, story_vm), "An existing valid Story save must remain loadable")
+	expect(active_story_state.get_field("scenarioCall") == "legacy-valid-cursor", "A valid Story cursor must still restore")
+	var non_story_vm := CsxVMClass.new(host)
+	var non_story_target := CsxVMClass.CsxInstance.new("scObj")
+	non_story_target.set_field("marker", "non-story-session")
+	non_story_vm.globals_by_name["scObj"] = non_story_target
+	expect(host.load_object_file("Save005.dat", non_story_target, non_story_vm), "Cursorless object loading must remain available when ScenarioLoop is absent")
+	expect(non_story_target.get_field("marker") == "malformed-user-save", "The cursor requirement must be scoped to Story resume VMs")
+
+	var general_source := CsxVMClass.CsxInstance.new("GeneralPersistenceFixture")
+	general_source.set_field("marker", "general-persistence")
+	var general_target := CsxVMClass.CsxInstance.new("GeneralPersistenceFixture")
+	expect(host.save_object_file("general_persistence.json", general_source), "General persistence fixture must save")
+	expect(host.load_object_file("general_persistence.json", general_target, story_vm), "Cursor validation must not affect general persistence")
+	expect(general_target.get_field("marker") == "general-persistence", "General persistence must still restore its fields")
 	expect(host.save_object_file("typed_commit_failure.json", ["backup snapshot"]), "Typed-array commit failure backup must save")
 	expect(host.save_object_file("typed_commit_failure.json", ["primary snapshot"]), "Typed-array commit failure primary must save")
 	var typed_target: Array[int] = [77]

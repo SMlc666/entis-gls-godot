@@ -3458,6 +3458,26 @@ func _is_story_save(path: String) -> bool:
 	return filename == "qsave.dat" or (filename.length() == 11 and filename.begins_with("save") and filename.ends_with(".dat") and filename.substr(4, 3).is_valid_int())
 
 
+func _requires_story_resume_cursor(path: String, target_obj: Variant, vm: RefCounted) -> bool:
+	if not _is_story_save(path) or vm == null:
+		return false
+	var story_functions: Variant = vm.get("functions")
+	var globals_by_name: Variant = vm.get("globals_by_name")
+	return (
+		story_functions is Dictionary
+		and story_functions.has("ScenarioLoop")
+		and globals_by_name is Dictionary
+		and globals_by_name.get("scObj", null) == target_obj
+	)
+
+
+func _has_valid_story_resume_cursor(instance: Variant) -> bool:
+	if not instance is Object or not instance.has_method("get_field"):
+		return false
+	var scenario_call: Variant = instance.call("get_field", "scenarioCall")
+	return scenario_call is String and not scenario_call.is_empty()
+
+
 func is_file_existing(filename: String) -> bool:
 	if filename.is_empty():
 		return false
@@ -4625,6 +4645,9 @@ func load_object_file(filename: String, target_obj: Variant, vm: RefCounted = nu
 		var staged: Variant = deserialize_into(null, payload, vm, restore_context)
 		if staged == null or not str(restore_context.get("error", "")).is_empty():
 			failures.append("%s: %s" % [candidate_path, str(restore_context.get("error", "未知反序列化错误"))])
+			continue
+		if _requires_story_resume_cursor(candidate_path, target_obj, vm) and not _has_valid_story_resume_cursor(staged):
+			failures.append("%s: Story resume cursor is missing or empty" % candidate_path)
 			continue
 		_rebind_staged_root(staged, target_obj)
 		if not _commit_staged_root(target_obj, staged):
