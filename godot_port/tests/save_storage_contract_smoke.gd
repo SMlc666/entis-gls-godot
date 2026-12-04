@@ -543,6 +543,79 @@ func _run() -> void:
 		and active_story_state.get_field("marker") == "active-session",
 		"Rejecting a cursorless Story save must preserve the current scObj state"
 	)
+	expect(host.last_error.contains("Save005.dat: Story resume cursor is missing or empty"), "A cursorless Story primary must report its rejected path")
+
+	var cursorless_quick_save := CsxVMClass.CsxInstance.new("scObj")
+	cursorless_quick_save.set_field("marker", "cursorless-quick-save")
+	expect(host.save_object_file("QSave.dat", cursorless_quick_save), "A cursorless QSave fixture must be writable")
+	active_story_state.set_field("scenarioCall", "active-before-qsave-reject")
+	active_story_state.set_field("marker", "active-before-qsave-reject")
+	var cursorless_quick_load_ok: bool = host.load_object_file("QSave.dat", active_story_state, story_vm)
+	expect(not cursorless_quick_load_ok, "A QSave without scenarioCall must be rejected")
+	expect(
+		active_story_state.get_field("scenarioCall") == "active-before-qsave-reject"
+		and active_story_state.get_field("marker") == "active-before-qsave-reject",
+		"Rejecting a cursorless QSave must preserve the current scObj state"
+	)
+	expect(host.last_error.contains("QSave.dat: Story resume cursor is missing or empty"), "QSave cursor rejection must report the logical primary path")
+	var story_file: Variant = story_vm.create_object("File")
+	expect(story_file.open("QSave.dat", CsxHostClass.HostFile.MODE_READ) == 0, "Story LoadObject wrapper must open the cursorless QSave")
+	expect(story_file.load_object(active_story_state) != 0, "Story LoadObject must reject a cursorless save when its target is global scObj")
+	expect(
+		active_story_state.get_field("scenarioCall") == "active-before-qsave-reject"
+		and active_story_state.get_field("marker") == "active-before-qsave-reject",
+		"Rejected Story LoadObject must preserve the global scObj passed through HostFile"
+	)
+	expect(host.last_error.contains("QSave.dat: Story resume cursor is missing or empty"), "Story HostFile load must carry the VM and target into cursor validation")
+
+	var cursorless_backup_fixture := CsxVMClass.CsxInstance.new("scObj")
+	cursorless_backup_fixture.set_field("marker", "cursorless-backup")
+	expect(host.save_object_file("Save008.dat", cursorless_backup_fixture), "A cursorless backup fixture must save")
+	var cursorless_primary_fixture := CsxVMClass.CsxInstance.new("scObj")
+	cursorless_primary_fixture.set_field("marker", "cursorless-primary")
+	expect(host.save_object_file("Save008.dat", cursorless_primary_fixture), "A second cursorless fixture must create a bad primary and bad backup")
+	var bad_pair_path := host.get_save_path("Save008.dat")
+	var bad_pair_backup_path := bad_pair_path + ".bak"
+	var bad_pair_primary_hash := FileAccess.get_sha256(bad_pair_path)
+	var bad_pair_backup_hash := FileAccess.get_sha256(bad_pair_backup_path)
+	active_story_state.set_field("scenarioCall", "active-before-bad-pair")
+	active_story_state.set_field("marker", "active-before-bad-pair")
+	var bad_pair_load_ok: bool = host.load_object_file("Save008.dat", active_story_state, story_vm)
+	expect(not bad_pair_load_ok, "A cursorless primary and cursorless backup must both be rejected")
+	expect(
+		active_story_state.get_field("scenarioCall") == "active-before-bad-pair"
+		and active_story_state.get_field("marker") == "active-before-bad-pair",
+		"Rejecting cursorless primary and backup must preserve the active scObj"
+	)
+	expect(host.last_error.contains("Save008.dat.bak: Story resume cursor is missing or empty"), "The bad backup candidate must be checked using its .bak path")
+	expect(
+		FileAccess.get_sha256(bad_pair_path) == bad_pair_primary_hash
+		and FileAccess.get_sha256(bad_pair_backup_path) == bad_pair_backup_hash,
+		"Rejecting both cursorless candidates must leave both files unchanged"
+	)
+
+	var cursorless_only_backup_a := CsxVMClass.CsxInstance.new("scObj")
+	cursorless_only_backup_a.set_field("marker", "cursorless-only-backup-a")
+	expect(host.save_object_file("Save009.dat", cursorless_only_backup_a), "A cursorless backup-only fixture must save")
+	var cursorless_only_backup_b := CsxVMClass.CsxInstance.new("scObj")
+	cursorless_only_backup_b.set_field("marker", "cursorless-only-backup-b")
+	expect(host.save_object_file("Save009.dat", cursorless_only_backup_b), "A second cursorless fixture must create the backup candidate")
+	var backup_only_path := host.get_save_path("Save009.dat")
+	var invalid_backup_only_path := backup_only_path + ".bak"
+	expect(DirAccess.remove_absolute(ProjectSettings.globalize_path(backup_only_path)) == OK, "The invalid-primary fixture must leave only its bad backup")
+	expect(not FileAccess.file_exists(backup_only_path) and FileAccess.file_exists(invalid_backup_only_path), "The backup-only fixture must have no primary")
+	var backup_only_hash := FileAccess.get_sha256(invalid_backup_only_path)
+	active_story_state.set_field("scenarioCall", "active-before-backup-only")
+	active_story_state.set_field("marker", "active-before-backup-only")
+	var backup_only_load_ok: bool = host.load_object_file("Save009.dat", active_story_state, story_vm)
+	expect(not backup_only_load_ok, "A missing primary with a cursorless backup must be rejected")
+	expect(
+		active_story_state.get_field("scenarioCall") == "active-before-backup-only"
+		and active_story_state.get_field("marker") == "active-before-backup-only",
+		"Rejecting a cursorless backup-only candidate must preserve the active scObj"
+	)
+	expect(host.last_error.contains("Save009.dat.bak: Story resume cursor is missing or empty"), "A backup-only rejection must name the .bak candidate")
+	expect(FileAccess.get_sha256(invalid_backup_only_path) == backup_only_hash, "Rejecting a backup-only save must leave the bad backup unchanged")
 
 	var valid_backup_story := CsxVMClass.CsxInstance.new("scObj")
 	valid_backup_story.set_field("scenarioCall", "valid-backup-cursor")
@@ -572,9 +645,20 @@ func _run() -> void:
 	var valid_legacy_story := CsxVMClass.CsxInstance.new("scObj")
 	valid_legacy_story.set_field("scenarioCall", "legacy-valid-cursor")
 	valid_legacy_story.set_field("marker", "legacy-valid")
-	expect(host.save_object_file("Save007.dat", valid_legacy_story), "A legacy valid Story save must be writable")
+	var legacy_story_path := host.get_save_path("Save007.dat")
+	var legacy_story_file := FileAccess.open(legacy_story_path, FileAccess.WRITE)
+	expect(legacy_story_file != null, "A legacy Story save fixture file must open")
+	if legacy_story_file != null:
+		legacy_story_file.store_string(JSON.stringify(CsxHostClass.serialize_value(valid_legacy_story)))
+		legacy_story_file.close()
 	expect(host.load_object_file("Save007.dat", active_story_state, story_vm), "An existing valid Story save must remain loadable")
 	expect(active_story_state.get_field("scenarioCall") == "legacy-valid-cursor", "A valid Story cursor must still restore")
+	var valid_quick_save := CsxVMClass.CsxInstance.new("scObj")
+	valid_quick_save.set_field("scenarioCall", "quick-valid-cursor")
+	valid_quick_save.set_field("marker", "quick-valid")
+	expect(host.save_object_file("QSave.dat", valid_quick_save), "A valid QSave must be writable after a rejected cursorless QSave")
+	expect(host.load_object_file("QSave.dat", active_story_state, story_vm), "A valid QSave must remain loadable")
+	expect(active_story_state.get_field("scenarioCall") == "quick-valid-cursor", "A valid QSave cursor must restore")
 	var non_story_vm := CsxVMClass.new(host)
 	var non_story_target := CsxVMClass.CsxInstance.new("scObj")
 	non_story_target.set_field("marker", "non-story-session")
