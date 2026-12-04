@@ -15,6 +15,7 @@ const MAX_VM_BLOCK_DEPTH := 4096
 const MAX_VM_OBJECT_FIELDS := 65536
 const MAX_VM_ARRAY_ENTRIES := 65536
 const MAX_SYNC_STEPS := 10000000
+const MAX_SYNC_NESTED_DEPTH := 32
 
 const OPCODES := ["new", "free", "load", "store", "enter", "leave", "jump", "cjump", "call", "return", "element", "element_indirect", "operate", "unary", "compare"]
 const TYPES := ["object", "reference", "array", "hash", "integer", "real", "string"]
@@ -233,6 +234,8 @@ var pending_call_args: Array = []
 var pending_return_ip: int = -1
 var is_halted: bool = true
 var is_synchronous_call: bool = false
+var _sync_work_ticks := 0
+var _sync_call_scopes: Array[Dictionary] = []
 var last_return_value: Variant = null
 var last_error := ""
 var executed_instructions: int = 0
@@ -287,6 +290,8 @@ func shutdown_runtime() -> void:
 	ip = 0
 	is_halted = true
 	is_synchronous_call = false
+	_sync_call_scopes.clear()
+	_sync_work_ticks = 0
 	last_error = ""
 	executed_instructions = 0
 	cooperative_sleep_deadline_usec = 0
@@ -787,51 +792,55 @@ func call_address_sync(address: int, args: Array, max_steps: int = 1_000_000) ->
 	if not _is_instruction_boundary(address):
 		last_error = "同步调用入口不是有效指令边界：0x%X" % address
 		return {"ok": false, "error": last_error, "steps": 0, "side_effects_may_have_occurred": false}
+	if _sync_call_scopes.size() >= MAX_SYNC_NESTED_DEPTH:
+		last_error = "同步调用嵌套深度超过上限 (%d)。" % MAX_SYNC_NESTED_DEPTH
+		return {"ok": false, "error": last_error, "steps": 0, "side_effects_may_have_occurred": false}
+	# Constructor entry creates its own continuation, not a fresh root work budget.
+	if _sync_call_scopes.is_empty():
+		_sync_work_ticks = 0
+	var deadline := _sync_work_ticks + max_steps
+	if not _sync_call_scopes.is_empty():
+		deadline = mini(deadline, int(_sync_call_scopes.back()["deadline"]))
+	var scope := {"deadline": deadline, "nested_effects": false}
+	_sync_call_scopes.append(scope)
 	var saved_ip := ip
 	var saved_halted := is_halted
-	var saved_pending_args := pending_call_args.duplicate()
+	var saved_pending_args := pending_call_args
 	var saved_pending_ret := pending_return_ip
-	var saved_call_stack := call_stack.duplicate()
-	var saved_eval_stack := eval_stack.duplicate()
+	var saved_call_stack := call_stack
+	var saved_eval_stack := eval_stack
 	var saved_last_return_value: Variant = last_return_value
 	var saved_sleep_deadline_usec := cooperative_sleep_deadline_usec
 	var saved_cooperative_yield_requested := cooperative_yield_requested
-	cooperative_sleep_deadline_usec = 0
-	cooperative_yield_requested = false
+	var was_synchronous := is_synchronous_call
 
 	ip = address
 	is_halted = false
+	is_synchronous_call = true
 	pending_call_args = args.duplicate()
 	pending_return_ip = -1
-	call_stack.clear()
-	eval_stack.clear()
+	call_stack = []
+	eval_stack = []
+	last_return_value = null
+	cooperative_sleep_deadline_usec = 0
+	cooperative_yield_requested = false
 
-	var was_synchronous := is_synchronous_call
-	is_synchronous_call = true
 	var steps := 0
-	while not is_halted and steps < max_steps:
+	var step_failed := false
+	while not is_halted and _sync_work_ticks < deadline:
+		_sync_work_ticks += 1
 		if not step():
-			is_halted = true
-			var err = last_error
-			var fail_ip := ip
-			var st := call_stack.duplicate()
-			ip = saved_ip
-			is_halted = saved_halted
-			pending_call_args = saved_pending_args
-			pending_return_ip = saved_pending_ret
-			call_stack = saved_call_stack
-			eval_stack = saved_eval_stack
-			is_synchronous_call = was_synchronous
-			last_return_value = saved_last_return_value
-			cooperative_sleep_deadline_usec = saved_sleep_deadline_usec
-			cooperative_yield_requested = saved_cooperative_yield_requested
-			return {"ok": false, "error": err, "ip": fail_ip, "steps": steps, "stack": st, "side_effects_may_have_occurred": steps > 0}
+			step_failed = true
+			break
 		steps += 1
+	var timed_out := not step_failed and not is_halted
+	var error_ip := ip
+	var error_stack: Array = call_stack if step_failed or timed_out else []
+	var result: Variant = last_return_value
+	var possible_effects := steps > 0 or bool(scope["nested_effects"])
 
-	var timed_out := not is_halted and steps >= max_steps
-	var ret = last_return_value
-	var timeout_ip := ip
-	var timeout_stack := call_stack.duplicate()
+	# The continuation is restored; caller-visible object, global, data and
+	# Host effects are deliberately not transactional.
 	ip = saved_ip
 	is_halted = saved_halted
 	pending_call_args = saved_pending_args
@@ -842,11 +851,17 @@ func call_address_sync(address: int, args: Array, max_steps: int = 1_000_000) ->
 	last_return_value = saved_last_return_value
 	cooperative_sleep_deadline_usec = saved_sleep_deadline_usec
 	cooperative_yield_requested = saved_cooperative_yield_requested
-	if timed_out:
-		last_error = "同步调用超过步数上限 (%d) @ 0x%X" % [max_steps, timeout_ip]
-		return {"ok": false, "timeout": true, "error": last_error, "ip": timeout_ip, "steps": steps, "stack": timeout_stack, "side_effects_may_have_occurred": steps > 0}
-	return {"ok": true, "result": ret, "steps": steps, "side_effects_may_have_occurred": steps > 0}
+	_sync_call_scopes.pop_back()
+	if _sync_call_scopes.is_empty():
+		_sync_work_ticks = 0
+	elif possible_effects:
+		_sync_call_scopes.back()["nested_effects"] = true
 
+	if timed_out:
+		last_error = "同步调用超过步数上限 (%d，含嵌套调用) @ 0x%X" % [max_steps, error_ip]
+	if step_failed or timed_out:
+		return {"ok": false, "timeout": timed_out, "error": last_error, "ip": error_ip, "steps": steps, "stack": error_stack, "side_effects_may_have_occurred": possible_effects}
+	return {"ok": true, "result": result, "steps": steps, "side_effects_may_have_occurred": possible_effects}
 
 func can_defer_host_call() -> bool:
 	return not is_synchronous_call
