@@ -1037,6 +1037,7 @@ class HostResourceManager extends RefCounted:
 					current_page["buttons"].append({
 						"id": attrs.get("id", ""),
 						"style": attrs.get("style", ""),
+						"starts_group": str(attrs.get("group", "true")).to_lower() != "false",
 						"x": int(attrs.get("x", "0")),
 						"y": int(attrs.get("y", "0")),
 						"width": int(attrs.get("width", "0")),
@@ -1192,9 +1193,13 @@ class HostResourceManager extends RefCounted:
 			_set_form_texture(item_sprite, item.get("rsrc", ""))
 			parent_sprite.add_sprite(buttons.size(), item_sprite)
 
+		var group_index := -1
 		for button_index in range(buttons.size()):
 			var btn: Dictionary = buttons[button_index]
+			if group_index < 0 or bool(btn.get("starts_group", true)):
+				group_index += 1
 			var btn_spr := HostSprite.new(0, host)
+			btn_spr.fields["form_button_group"] = group_index
 			btn_spr.btn_id = btn.get("id", "")
 			btn_spr.is_button = true
 			btn_spr.position = Vector2i(btn.get("x", 0), btn.get("y", 0))
@@ -1425,6 +1430,39 @@ class HostSprite extends RefCounted:
 		host.movie_total_frames = 0
 		host.movie_stored_frame_count = 0
 		host.movie_total_time_ms = 0
+
+	func is_button_checked() -> bool:
+		# Older script-driven selection paths used a persistent pushed state
+		# before the CSX CheckButton API was modeled separately.
+		return bool(fields.get("checked", btn_state == "pushed"))
+
+	func set_button_checked(checked: bool) -> void:
+		fields["checked"] = checked
+		set_button_state("pushed" if checked else "normal")
+
+	# system.inf groups are contiguous: group="true" starts one and
+	# group="false" joins the previous item. A group is persistent only
+	# after the script initialized one of its members with CheckButton.
+	func apply_form_button_activation() -> bool:
+		var parent := parent_sprite
+		if parent == null or not fields.has("form_button_group"):
+			return false
+		var group: int = int(fields["form_button_group"])
+		var members: Array[HostSprite] = []
+		var persistent := false
+		for sibling: HostSprite in parent.children:
+			if not sibling.is_button or int(sibling.fields.get("form_button_group", -1)) != group:
+				continue
+			members.append(sibling)
+			persistent = persistent or sibling.fields.has("checked")
+		if not persistent or members.is_empty():
+			return false
+		if members.size() == 1:
+			set_button_checked(not is_button_checked())
+		else:
+			for member: HostSprite in members:
+				member.set_button_checked(member == self)
+		return true
 
 	func set_button_state(p_state: String) -> void:
 		btn_state = p_state
@@ -2690,7 +2728,7 @@ class HostWindow extends RefCounted:
 		if focused_sprite != null:
 			focused_sprite.has_window_focus = false
 			if focused_sprite.is_button and focused_sprite.btn_state == "focus":
-				var remains_checked := bool(focused_sprite.fields.get("checked", false))
+				var remains_checked := focused_sprite.is_button_checked()
 				focused_sprite.set_button_state("pushed" if remains_checked else "normal")
 		focused_sprite = target
 		focused_path = path

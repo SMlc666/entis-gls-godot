@@ -1852,8 +1852,7 @@ func _dispatch_sprite_method(spr: CsxHostClass.HostSprite, method: String, args:
 			if args.size() >= 2:
 				var button := spr.find_sprite_item(str(args[0]))
 				if button != null and button.is_button:
-					button.fields["checked"] = is_truthy(args[1])
-					button.set_button_state("pushed" if button.fields["checked"] else "normal")
+					button.set_button_checked(is_truthy(args[1]))
 			return 0
 		"SendCommand":
 			var item_path := str(args[0]) if args.size() > 0 else ""
@@ -2093,7 +2092,7 @@ func _sprite_error_code(host_status: int, success_status: int = 0) -> int:
 
 
 func _sprite_has_checked_button(sprite: CsxHostClass.HostSprite, button_id: String) -> bool:
-	if sprite.btn_id == button_id and (sprite.btn_state == "pushed" or bool(sprite.fields.get("checked", false))):
+	if sprite.btn_id == button_id and sprite.is_button_checked():
 		return true
 	for child in sprite.children:
 		if _sprite_has_checked_button(child, button_id):

@@ -3429,7 +3429,7 @@ func _simple_story_projection_unchanged(wrapper: Control, sprite: CsxHostClass.H
 		key.append(sprite.message_visible_count)
 	if sprite.is_button:
 		key.append_array([
-			input_enabled, sprite.btn_state, sprite.has_window_focus,
+			input_enabled, sprite.btn_state, sprite.has_window_focus, sprite.is_button_checked(), last_host_input_was_pointer,
 			_projection_texture_id(sprite.btn_normal_tex), _projection_texture_id(sprite.btn_focus_tex),
 			_projection_texture_id(sprite.btn_pushed_tex), _projection_texture_id(sprite.btn_disabled_tex),
 		])
@@ -3475,14 +3475,16 @@ func _apply_host_sprite_projection(wrapper: Control, sprite: CsxHostClass.HostSp
 	wrapper.modulate.a = 1.0 - clampf(float(sprite.transparency) / 256.0, 0.0, 1.0)
 	var native_button: TextureButton = wrapper.get_node_or_null("NativeButton")
 	if native_button != null:
-		if sprite.btn_state == "pushed" and sprite.btn_pushed_tex != null:
-			native_button.texture_normal = sprite.btn_pushed_tex
-		elif (sprite.has_window_focus or sprite.btn_state == "focus") and sprite.btn_focus_tex != null:
-			native_button.texture_normal = sprite.btn_focus_tex
-		else:
-			native_button.texture_normal = sprite.btn_normal_tex if sprite.btn_normal_tex != null else sprite.texture
-		native_button.texture_hover = sprite.btn_focus_tex
-		native_button.texture_pressed = sprite.btn_pushed_tex if sprite.btn_pushed_tex != null else sprite.btn_focus_tex
+		var checked := sprite.is_button_checked()
+		var normal := sprite.btn_normal_tex if sprite.btn_normal_tex != null else sprite.texture
+		var selected := sprite.btn_pushed_tex if sprite.btn_pushed_tex != null else normal
+		var hover := sprite.btn_focus_tex if sprite.btn_focus_tex != null else normal
+		var keyboard_focus := sprite.has_window_focus and not last_host_input_was_pointer
+		native_button.texture_normal = selected if checked else (hover if keyboard_focus or sprite.btn_state == "focus" else normal)
+		# Hover must not paint a selected option as unchecked. Pressed art
+		# remains a transient Godot button state, not a logical check.
+		native_button.texture_hover = selected if checked else hover
+		native_button.texture_pressed = sprite.btn_pushed_tex if sprite.btn_pushed_tex != null else hover
 		native_button.texture_disabled = sprite.btn_disabled_tex
 		native_button.disabled = not input_enabled or sprite.btn_state == "disabled"
 		native_button.mouse_filter = Control.MOUSE_FILTER_IGNORE if sprite.transparency >= 256 or native_button.disabled else Control.MOUSE_FILTER_STOP
@@ -3977,16 +3979,12 @@ func _on_host_sprite_button_pressed(sprite: CsxHostClass.HostSprite) -> void:
 				get_tree().quit(0)
 				return
 	if host != null and not sprite.btn_id.is_empty():
-		# Native radio/check buttons retain their selected state so the CSX
-		# IsButtonChecked() branches and pushed artwork stay in sync.
-		if not sprite.full_btn_id.is_empty() or sprite.btn_id in ["ID_REC", "ID_PAGE1", "ID_PAGE2", "ID_TAG"]:
-			sprite.set_button_state("pushed")
 		var cursor_position := _host_sprite_logical_center(sprite)
 		if last_host_input_was_pointer:
 			# Read the physical pointer directly. CsxHost.get_cursor_position()
 			# may still hold a one-shot point from the previous CSX GetCommand.
 			cursor_position = _get_host_cursor_position()
-		host.push_command(
+		var queued := host.push_command(
 			sprite.btn_id,
 			sprite.full_btn_id,
 			0,
@@ -3997,6 +3995,11 @@ func _on_host_sprite_button_pressed(sprite: CsxHostClass.HostSprite) -> void:
 			"",
 			sprite
 		)
+		if queued and not sprite.apply_form_button_activation():
+			# Keep the established project-owned Page/Rec selection path for
+			# scripts that never initialized an authored CheckButton group.
+			if not sprite.full_btn_id.is_empty() or sprite.btn_id in ["ID_REC", "ID_PAGE1", "ID_PAGE2", "ID_TAG"]:
+				sprite.set_button_state("pushed")
 
 
 func _host_sprite_logical_center(sprite: CsxHostClass.HostSprite) -> Vector2i:

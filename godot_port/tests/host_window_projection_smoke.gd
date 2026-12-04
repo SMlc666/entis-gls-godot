@@ -45,6 +45,7 @@ func _run() -> void:
 	vm.data_vars[4] = {"value": window}
 	player.is_title_mode = false
 	_exercise_modal_parent_and_skin(player, host, window)
+	_exercise_form_checked_choices(player, host, window)
 
 	var sprite := _sprite(host)
 	var child := _sprite(host)
@@ -381,6 +382,51 @@ func _exercise_modal_parent_and_skin(player: ProbePlayer, host: Host, window: Ho
 	form.enable(true)
 	player._sync_host_window_canvas()
 	_expect(not button_control.disabled and slider_control.editable, "Re-enabled parent restores child input through the idle projection cache")
+	window.detach_all_sprites()
+	player._sync_host_window_canvas()
+
+
+func _exercise_form_checked_choices(player: ProbePlayer, host: Host, window: Host.HostWindow) -> void:
+	var form := _sprite(host)
+	var forms := Host.HostResourceManager.new(host)
+	var xml := """
+	<form><window id="TEST_GROUPS" width="100" height="80">
+		<button id="FIRST" group="true" /><button id="SECOND" group="false" />
+		<button id="SWITCH" group="true" /><button id="MOMENTARY" group="true" />
+	</window></form>"""
+	_expect(forms._parse_skin_xml(xml.to_utf8_buffer()) and forms.create_form_page(form, "TEST_GROUPS") == 1, "Form XML grouping fixture must parse")
+	var first := form.find_form_item("FIRST")
+	var second := form.find_form_item("SECOND")
+	var switch := form.find_form_item("SWITCH")
+	var momentary := form.find_form_item("MOMENTARY")
+	if first == null or second == null or switch == null or momentary == null:
+		_expect(false, "Fixture must project all group members")
+		return
+	window.add_sprite(1, form)
+	var checked_image := Image.create(4, 4, false, Image.FORMAT_RGBA8)
+	checked_image.fill(Color.GREEN)
+	switch.btn_pushed_tex = ImageTexture.create_from_image(checked_image)
+	var hover_image := Image.create(4, 4, false, Image.FORMAT_RGBA8)
+	hover_image.fill(Color.RED)
+	switch.btn_focus_tex = ImageTexture.create_from_image(hover_image)
+	player.vm._dispatch_sprite_method(form, "CheckButton", ["FIRST", -1])
+	player.vm._dispatch_sprite_method(form, "CheckButton", ["SWITCH", -1])
+	player._sync_host_window_canvas()
+	var sw := (player.host_sprite_controls[switch.get_instance_id()] as Control).get_node("NativeButton") as TextureButton
+	var peer := (player.host_sprite_controls[second.get_instance_id()] as Control).get_node("NativeButton") as TextureButton
+	var plain := (player.host_sprite_controls[momentary.get_instance_id()] as Control).get_node("NativeButton") as TextureButton
+	_expect(sw.texture_normal == switch.btn_pushed_tex and sw.texture_hover == switch.btn_pushed_tex, "Checked art must remain checked under hover")
+	sw.pressed.emit()
+	player._sync_host_window_canvas()
+	_expect(player.vm._dispatch_sprite_method(form, "IsButtonChecked", ["SWITCH"]) == 0 and sw.texture_hover == switch.btn_focus_tex and sw.texture_pressed == switch.btn_pushed_tex, "A singleton check toggles independently; hover and press stay transient")
+	sw.pressed.emit()
+	_expect(player.vm._dispatch_sprite_method(form, "IsButtonChecked", ["SWITCH"]) == -1, "A second click restores the singleton check")
+	peer.pressed.emit()
+	peer.pressed.emit()
+	_expect(player.vm._dispatch_sprite_method(form, "IsButtonChecked", ["FIRST"]) == 0 and player.vm._dispatch_sprite_method(form, "IsButtonChecked", ["SECOND"]) == -1, "Clicking a radio member selects only it; clicking it again cannot clear the group")
+	plain.pressed.emit()
+	_expect(not momentary.fields.has("checked") and player.vm._dispatch_sprite_method(form, "IsButtonChecked", ["MOMENTARY"]) == 0, "A momentary form button must not become a check")
+	host.flush_window_commands(window.get_instance_id())
 	window.detach_all_sprites()
 	player._sync_host_window_canvas()
 
