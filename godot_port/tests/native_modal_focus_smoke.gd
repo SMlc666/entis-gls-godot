@@ -26,13 +26,18 @@ func _run() -> void:
 		quit(2)
 		return
 	var before := _original_hashes(game)
-	if not args.has("--story-only"):
-		if await _boot(game, true):
-			await _title()
-		await _teardown()
-	if not args.has("--title-only"):
+	if args.has("--story-only"):
 		if await _boot(game, false):
 			await _story()
+		await _teardown()
+	else:
+		if await _boot(game, true):
+			await _title()
+			if not args.has("--title-only") and errors.is_empty():
+				var start := _find("ID_START")
+				if _expect(_activate(start), "Start real Story from the recovered original Title"):
+					_audit("title_start_queued", _find("ID_PAGE_MENU", true), start)
+					await _story()
 		await _teardown()
 	_expect(not before.has("") and before == _original_hashes(game), "Original CSX and NOA hashes must not change")
 	if not errors.is_empty():
@@ -98,6 +103,7 @@ func _story() -> void:
 	var config_entry := _find("ID_CONFIG")
 	if not _expect(_activate(config_entry), "Open native Story Config"):
 		return
+	_audit("story_config_queued", null, config_entry)
 	var config_page := await _wait_page(CONFIG, "ID_PAGE_CONFIG")
 	if config_page == null:
 		return
