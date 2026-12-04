@@ -28,6 +28,7 @@ const EriDecoder = preload("res://scripts/eri_decoder.gd")
 const MioDecoder = preload("res://scripts/mio_decoder.gd")
 const Cp932Decoder = preload("res://scripts/cp932_decoder.gd")
 const BoundedFileReader = preload("res://scripts/bounded_file_reader.gd")
+const SaveThumbnailPng = preload("res://scripts/save_thumbnail_png.gd")
 const HostCommandQueueClass = preload("res://scripts/host_command_queue.gd")
 const MAX_INPUT_CONFIG_BYTES := 4 * 1024 * 1024
 const MAX_TONE_FILTER_BYTES := 32 * 1024 * 1024
@@ -4422,19 +4423,19 @@ func is_thumbnail_current(filename: String) -> bool:
 		return false
 	var document: Dictionary = thumbnail_document["document"]
 	var thumbnail_path := get_thumbnail_path(filename)
-	if not document.has("thumbnail_sha256"):
-		if thumbnail_path.is_empty():
-			return true
-		var legacy_read := _read_bounded_thumbnail(thumbnail_path)
-		return bool(legacy_read.get("ok", false)) # Legacy metadata has no hash; still bound the PNG before use.
+	var has_expected_hash := document.has("thumbnail_sha256")
 	var expected_hash := str(document.get("thumbnail_sha256", ""))
-	if expected_hash.is_empty():
+	if has_expected_hash and expected_hash.is_empty():
 		return thumbnail_path.is_empty() or not FileAccess.file_exists(thumbnail_path)
+	if thumbnail_path.is_empty():
+		return not has_expected_hash
 	var thumbnail_data := _read_bounded_thumbnail(thumbnail_path)
 	if not thumbnail_data.get("ok", false):
 		return false
-	return _sha256_bytes(thumbnail_data.get("data", PackedByteArray())) == expected_hash
-
+	if has_expected_hash and _sha256_bytes(thumbnail_data["data"]) != expected_hash:
+		return false
+	# A matching digest proves byte identity, not that those bytes are decodable.
+	return bool(_decode_thumbnail_png(thumbnail_data).get("ok", false))
 
 func load_thumbnail_image(filename: String) -> Dictionary:
 	var thumbnail_path := get_thumbnail_path(filename)
@@ -4451,12 +4452,18 @@ func load_thumbnail_image(filename: String) -> Dictionary:
 		var expected_hash := str(document.get("thumbnail_sha256", ""))
 		if expected_hash.is_empty() or _sha256_bytes(thumbnail_data["data"]) != expected_hash:
 			return {"ok": false, "error": "缩略图哈希与存档清单不匹配。"}
+	return _decode_thumbnail_png(thumbnail_data)
+
+
+func _decode_thumbnail_png(thumbnail_data: Dictionary) -> Dictionary:
 	var image := Image.new()
 	var decode_error := image.load_png_from_buffer(thumbnail_data["data"])
 	if decode_error != OK:
 		return {"ok": false, "error": "PNG 缩略图解码失败: %s" % error_string(decode_error)}
 	if not _thumbnail_dimensions_allowed(image.get_width(), image.get_height()):
 		return {"ok": false, "error": "缩略图解码尺寸超过限制。"}
+	if image.get_width() != int(thumbnail_data["width"]) or image.get_height() != int(thumbnail_data["height"]):
+		return {"ok": false, "error": "PNG 缩略图解码尺寸与文件头不一致。"}
 	return {"ok": true, "image": image}
 
 
@@ -4464,20 +4471,7 @@ func _read_bounded_thumbnail(path: String) -> Dictionary:
 	var read_result: Dictionary = BoundedFileReader.read(path, MAX_THUMBNAIL_BYTES)
 	if not read_result.get("ok", false):
 		return read_result
-	var bytes: PackedByteArray = read_result["data"]
-	if bytes.size() < 24 or bytes.slice(0, 8) != PackedByteArray([137, 80, 78, 71, 13, 10, 26, 10]):
-		return {"ok": false, "error": "缩略图不是有效 PNG 文件。"}
-	if _read_png_u32(bytes, 8) != 13 or bytes.slice(12, 16).get_string_from_ascii() != "IHDR":
-		return {"ok": false, "error": "PNG 缩略图缺少规范 IHDR 头。"}
-	var width := _read_png_u32(bytes, 16)
-	var height := _read_png_u32(bytes, 20)
-	if not _thumbnail_dimensions_allowed(width, height):
-		return {"ok": false, "error": "PNG 缩略图声明尺寸超过限制 (%d x %d)。" % [width, height]}
-	return {"ok": true, "data": bytes, "width": width, "height": height}
-
-
-func _read_png_u32(bytes: PackedByteArray, offset: int) -> int:
-	return (int(bytes[offset]) << 24) | (int(bytes[offset + 1]) << 16) | (int(bytes[offset + 2]) << 8) | int(bytes[offset + 3])
+	return SaveThumbnailPng.inspect(read_result["data"], MAX_THUMBNAIL_DIMENSION, MAX_THUMBNAIL_PIXELS)
 
 
 func _thumbnail_dimensions_allowed(width: int, height: int) -> bool:
