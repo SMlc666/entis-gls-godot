@@ -2875,9 +2875,15 @@ func _sync_host_window_canvas() -> bool:
 	if window.focused_sprite != null:
 		var focused_wrapper: Control = host_sprite_controls.get(window.focused_sprite.get_instance_id(), null)
 		if focused_wrapper != null:
-			var focused_button: TextureButton = focused_wrapper.get_node_or_null("NativeButton")
-			if focused_button != null and focused_button.is_visible_in_tree() and not focused_button.disabled and not focused_button.has_focus():
-				focused_button.grab_focus()
+			var focus_target: Control = focused_wrapper.get_node_or_null("NativeButton")
+			if focus_target == null:
+				focus_target = focused_wrapper.get_node_or_null("NativeScroll")
+			var accepts_focus: bool = (
+				(focus_target is TextureButton and not (focus_target as TextureButton).disabled)
+				or (focus_target is Slider and (focus_target as Slider).editable)
+			)
+			if accepts_focus and focus_target.focus_mode != Control.FOCUS_NONE and focus_target.is_visible_in_tree() and not focus_target.has_focus():
+				focus_target.grab_focus()
 	else:
 		var current_focus := get_viewport().gui_get_focus_owner()
 		if current_focus != null and host_window_canvas.is_ancestor_of(current_focus):
@@ -2927,8 +2933,29 @@ func _release_host_sprite_renderer_refs(node: Node) -> void:
 		native_button.texture_hover = null
 		native_button.texture_disabled = null
 		native_button.texture_focused = null
+		_disconnect_projection_input(native_button.pressed)
+		_disconnect_projection_input(native_button.focus_entered)
+	elif node is Slider and node.name == "NativeScroll":
+		var native_scroll := node as Slider
+		native_scroll.visible = false
+		native_scroll.editable = false
+		_disconnect_projection_input(native_scroll.value_changed)
+		for icon_name in ["grabber", "grabber_highlight", "grabber_pressed", "grabber_disabled"]:
+			if native_scroll.has_theme_icon_override(icon_name):
+				native_scroll.remove_theme_icon_override(icon_name)
+		if native_scroll.has_theme_stylebox_override("slider"):
+			native_scroll.remove_theme_stylebox_override("slider")
+		if native_scroll.has_meta("native_scroll_track"):
+			native_scroll.remove_meta("native_scroll_track")
 	for child: Node in node.get_children():
 		_release_host_sprite_renderer_refs(child)
+
+
+func _disconnect_projection_input(source: Signal) -> void:
+	# A queued-for-deletion visual may still be referenced during this frame.
+	# Disconnect immediately so its old binding cannot enqueue a new command.
+	for connection: Dictionary in source.get_connections():
+		source.disconnect(connection["callable"])
 
 
 func _clear_shader_material_texture_refs(material: ShaderMaterial) -> void:
@@ -3263,34 +3290,6 @@ func _sync_host_sprite(sprite: CsxHostClass.HostSprite, parent: Control, seen: D
 		back_color_rect.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 		back_color_rect.mouse_filter = Control.MOUSE_FILTER_IGNORE
 		wrapper.add_child(back_color_rect)
-		if sprite.is_button:
-			var button := TextureButton.new()
-			button.name = "NativeButton"
-			button.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
-			button.ignore_texture_size = true
-			button.stretch_mode = TextureButton.STRETCH_SCALE
-			button.focus_mode = Control.FOCUS_ALL
-			button.mouse_default_cursor_shape = Control.CURSOR_POINTING_HAND
-			button.pressed.connect(_on_host_sprite_button_pressed.bind(sprite))
-			button.focus_entered.connect(_on_host_sprite_focus_entered.bind(sprite))
-			wrapper.add_child(button)
-		elif sprite.fields.get("control_type", "") == "scroll_bar":
-			var scroll_control: Range = VSlider.new() if str(sprite.fields.get("scroll_axis", "horz")) == "vert" else HSlider.new()
-			scroll_control.name = "NativeScroll"
-			scroll_control.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
-			scroll_control.step = 1.0
-			scroll_control.focus_mode = Control.FOCUS_ALL
-			scroll_control.mouse_filter = Control.MOUSE_FILTER_STOP
-			scroll_control.value_changed.connect(_on_native_scroll_changed.bind(sprite))
-			wrapper.add_child(scroll_control)
-		else:
-			var texture_rect := TextureRect.new()
-			texture_rect.name = "NativeTexture"
-			texture_rect.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
-			texture_rect.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
-			texture_rect.stretch_mode = TextureRect.STRETCH_SCALE
-			texture_rect.mouse_filter = Control.MOUSE_FILTER_IGNORE
-			wrapper.add_child(texture_rect)
 		var label := RichTextLabel.new()
 		label.name = "NativeText"
 		label.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
@@ -3315,6 +3314,7 @@ func _sync_host_sprite(sprite: CsxHostClass.HostSprite, parent: Control, seen: D
 			wrapper.add_child(gallery)
 	elif wrapper.get_parent() != parent:
 		wrapper.reparent(parent)
+	_sync_host_sprite_surface(wrapper, sprite)
 	wrapper.position = Vector2(sprite.position - sprite.rev_center)
 	wrapper.pivot_offset = Vector2(sprite.rev_center)
 	wrapper.scale = sprite.magnification
@@ -3340,20 +3340,7 @@ func _sync_host_sprite(sprite: CsxHostClass.HostSprite, parent: Control, seen: D
 	if native_back_color != null:
 		native_back_color.visible = sprite.fill_back_color and not sprite.children.is_empty()
 		native_back_color.color = Color(float((sprite.back_color >> 16) & 0xff) / 255.0, float((sprite.back_color >> 8) & 0xff) / 255.0, float(sprite.back_color & 0xff) / 255.0, 1.0)
-	var form_page_id := str(sprite.fields.get("form_page_id", ""))
-	var is_native_form_page := form_page_id.begins_with("ID_PAGE_")
-	var is_native_confirm_window := _native_sprite_contains_button(sprite, "ID_YES") and _native_sprite_contains_button(sprite, "ID_NO")
-	var is_native_save_load_window := (
-		_native_stack_contains("LoadSaveWindow::run")
-		and sprite.size.x >= 600 and sprite.size.x <= 800
-		and sprite.size.y >= 500 and sprite.size.y <= 600
-		and _native_sprite_contains_button(sprite, "ID_QSAVE")
-	)
-	if parent == host_window_canvas and ((filter_title_depth and sprite.z_order < 52000 and not is_native_form_page and not is_native_confirm_window and not is_native_save_load_window)
-			or (native_appreciation_mode and sprite.z_order >= 52000)):
-		wrapper.visible = false
-	else:
-		wrapper.visible = sprite.is_visible
+	wrapper.visible = _host_sprite_projection_visible(sprite, parent == host_window_canvas, filter_title_depth)
 	wrapper.modulate.a = 1.0 - clampf(float(sprite.transparency) / 256.0, 0.0, 1.0)
 	var native_button: TextureButton = wrapper.get_node_or_null("NativeButton")
 	if native_button != null:
@@ -3602,6 +3589,78 @@ func _sync_host_sprite(sprite: CsxHostClass.HostSprite, parent: Control, seen: D
 			native_label.set_meta("message_style_state", {"style": sprite.message_style.duplicate(true), "border": sprite.font_bordering})
 	if not sprite.children.is_empty():
 		_sync_host_sprite_children(sprite.children, wrapper, seen, filter_title_depth)
+
+
+## Change the owned input/visual control, not the sprite wrapper or its
+## subtree. A staged restore may change kind while retaining HostSprite ID.
+func _sync_host_sprite_surface(wrapper: Control, sprite: CsxHostClass.HostSprite) -> void:
+	var kind: StringName = &"texture"
+	if sprite.is_button:
+		kind = &"button"
+	elif sprite.fields.get("control_type", "") == "scroll_bar":
+		kind = &"scroll_vert" if str(sprite.fields.get("scroll_axis", "horz")) == "vert" else &"scroll_horz"
+	if wrapper.get_meta("native_projection_kind", &"") == kind:
+		return
+	for node_name in ["NativeTexture", "NativeMeshWarp", "NativeButton", "NativeScroll"]:
+		var previous := wrapper.get_node_or_null(node_name)
+		if previous != null:
+			_release_host_sprite_renderer_refs(previous)
+			wrapper.remove_child(previous)
+			previous.queue_free()
+	var surface: Control
+	match kind:
+		&"button":
+			var button := TextureButton.new()
+			button.name = "NativeButton"
+			button.ignore_texture_size = true
+			button.stretch_mode = TextureButton.STRETCH_SCALE
+			button.focus_mode = Control.FOCUS_ALL
+			button.mouse_default_cursor_shape = Control.CURSOR_POINTING_HAND
+			button.pressed.connect(_on_host_sprite_button_pressed.bind(sprite))
+			button.focus_entered.connect(_on_host_sprite_focus_entered.bind(sprite))
+			surface = button
+		&"scroll_horz", &"scroll_vert":
+			var scroll: Slider = VSlider.new() if kind == &"scroll_vert" else HSlider.new()
+			scroll.name = "NativeScroll"
+			scroll.step = 1.0
+			scroll.focus_mode = Control.FOCUS_ALL
+			scroll.mouse_filter = Control.MOUSE_FILTER_STOP
+			scroll.value_changed.connect(_on_native_scroll_changed.bind(sprite))
+			surface = scroll
+		_:
+			var texture_rect := TextureRect.new()
+			texture_rect.name = "NativeTexture"
+			texture_rect.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
+			texture_rect.stretch_mode = TextureRect.STRETCH_SCALE
+			texture_rect.mouse_filter = Control.MOUSE_FILTER_IGNORE
+			surface = texture_rect
+	# Preserve painting/mouse ordering around the background, label and all
+	# subsequent child wrappers. Their geometry/ownership is unchanged.
+	surface.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	wrapper.add_child(surface)
+	wrapper.move_child(surface, 1)
+	wrapper.set_meta("native_projection_kind", kind)
+
+
+func _host_sprite_projection_visible(sprite: CsxHostClass.HostSprite, is_root: bool, filter_title_depth: bool) -> bool:
+	if not sprite.is_visible or not is_root:
+		return sprite.is_visible
+	if native_appreciation_mode and sprite.z_order >= 52000:
+		return false
+	if not filter_title_depth or sprite.z_order >= 52000:
+		return true
+	# Title exceptions are irrelevant to Story and to child sprites. Scope
+	# their subtree and stack scans here rather than once for every wrapper.
+	if str(sprite.fields.get("form_page_id", "")).begins_with("ID_PAGE_"):
+		return true
+	if _native_sprite_contains_button(sprite, "ID_YES") and _native_sprite_contains_button(sprite, "ID_NO"):
+		return true
+	return (
+		sprite.size.x >= 600 and sprite.size.x <= 800
+		and sprite.size.y >= 500 and sprite.size.y <= 600
+		and _native_stack_contains("LoadSaveWindow::run")
+		and _native_sprite_contains_button(sprite, "ID_QSAVE")
+	)
 
 
 func _format_host_message(sprite: CsxHostClass.HostSprite, label: RichTextLabel) -> String:

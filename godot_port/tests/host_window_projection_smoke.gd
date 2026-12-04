@@ -1,0 +1,157 @@
+extends SceneTree
+
+const Player = preload("res://scripts/adv_player.gd")
+const Host = preload("res://scripts/csx_host.gd")
+const VM = preload("res://scripts/csx_vm.gd")
+
+class ProbePlayer extends Player:
+	var scan_count := 0
+
+	func _start_engine() -> void:
+		pass
+
+	func _native_sprite_contains_button(sprite: Host.HostSprite, button_id: String) -> bool:
+		scan_count += 1
+		return super._native_sprite_contains_button(sprite, button_id)
+
+
+var failures := 0
+
+
+func _initialize() -> void:
+	call_deferred("_run")
+
+
+func _run() -> void:
+	var player := ProbePlayer.new()
+	root.add_child(player)
+	player.set_process(false)
+	var host := Host.new("")
+	var vm := VM.new(host)
+	var window := Host.HostWindow.new(host)
+	player.host = host
+	player.vm = vm
+	vm.data_vars.resize(5)
+	vm.data_vars[4] = {"value": window}
+	player.is_title_mode = false
+
+	var sprite := _sprite(host)
+	var child := _sprite(host)
+	sprite.add_sprite(2, child)
+	window.add_sprite(100, sprite)
+	var image := Image.create(4, 4, false, Image.FORMAT_RGBA8)
+	image.fill(Color.WHITE)
+	sprite.texture = ImageTexture.create_from_image(image)
+	player._sync_host_window_canvas()
+	var wrapper: Control = player.host_sprite_controls[sprite.get_instance_id()]
+	var child_wrapper: Control = player.host_sprite_controls[child.get_instance_id()]
+	var retired_texture := wrapper.get_node_or_null("NativeTexture") as TextureRect
+	_expect(retired_texture != null and retired_texture.texture == sprite.texture, "Initial image needs exactly one texture control")
+	_expect(player.scan_count == 0, "Story projection must not search title-only confirmation or save trees")
+
+	# Exercise the actual in-place commit used by staged save restoration.
+	var staged_button := _sprite(host)
+	staged_button.is_button = true
+	staged_button.btn_id = "RETYPE_BUTTON"
+	staged_button.texture = sprite.texture
+	staged_button.z_order = sprite.z_order
+	staged_button.children.append(child)
+	_expect(host._commit_staged_root(sprite, staged_button), "Staged restore must update the existing sprite in place")
+	window.focus_sprite(sprite)
+	player._sync_host_window_canvas()
+	var button := wrapper.get_node_or_null("NativeButton") as TextureButton
+	_expect(button != null and button.has_focus(), "Persistent sprite must become a focusable button")
+	_expect(retired_texture == null or (retired_texture.get_parent() == null and retired_texture.texture == null), "Retyped texture must detach and release its texture immediately")
+	_expect(player.host_sprite_controls[child.get_instance_id()] == child_wrapper and child_wrapper.get_parent() == wrapper, "Retyping must preserve child projection identity")
+	if button != null:
+		button.pressed.emit()
+		var event := host.pop_command_for_window(window.get_instance_id())
+		_expect(event.get("id") == sprite.btn_id, "Replacement button must deliver exactly one native command")
+		_expect(not host.has_pending_commands(), "Replacement button must not connect duplicate callbacks")
+
+	sprite.is_button = false
+	sprite.btn_id = ""
+	sprite.fields["control_type"] = "scroll_bar"
+	sprite.fields["form_item_id"] = "RETYPE_SCROLL"
+	sprite.fields["scroll_axis"] = "horz"
+	sprite.fields["scroll_horz_range"] = 64
+	sprite.fields["scroll_horz_pos"] = 20
+	player._sync_host_window_canvas()
+	var horizontal := wrapper.get_node_or_null("NativeScroll") as HSlider
+	_expect(horizontal != null and horizontal.value == 20 and horizontal.has_focus(), "Button to horizontal slider must project slider value and keep HostWindow focus")
+	if button != null:
+		sprite.btn_id = "STALE_BUTTON_SENTINEL"
+		button.pressed.emit()
+		sprite.btn_id = ""
+		_expect(button.get_parent() == null and not host.has_pending_commands(), "Retired button must not dispatch by deferred signal")
+	sprite.fields["scroll_axis"] = "vert"
+	sprite.fields["scroll_vert_range"] = 40
+	sprite.fields["scroll_vert_pos"] = 13
+	player._sync_host_window_canvas()
+	var vertical := wrapper.get_node_or_null("NativeScroll") as VSlider
+	_expect(vertical != null and vertical.value == 13 and vertical.max_value == 40 and vertical.has_focus(), "Same slider sprite changing axis must become vertical and retain focus")
+	if horizontal != null:
+		horizontal.value_changed.emit(5)
+		_expect(horizontal.get_parent() == null and sprite.fields["scroll_vert_pos"] == 13 and not host.has_pending_commands(), "Retired slider must not dispatch or mutate a new axis")
+	sprite.fields.erase("control_type")
+	player._sync_host_window_canvas()
+	var new_texture := wrapper.get_node_or_null("NativeTexture") as TextureRect
+	_expect(new_texture != null and new_texture.texture == sprite.texture and wrapper.get_node_or_null("NativeScroll") == null, "Slider-to-image must leave only the current visual")
+	_expect(player.host_sprite_controls[sprite.get_instance_id()] == wrapper, "HostSprite projection identity must remain stable across all transitions")
+
+	player.is_title_mode = true
+	player.scan_count = 0
+	player._sync_host_window_canvas()
+	_expect(not wrapper.visible and player.scan_count > 0, "Ordinary low-depth Title root must remain filtered")
+	child.btn_id = "ID_YES"
+	var no := _sprite(host)
+	no.btn_id = "ID_NO"
+	sprite.add_sprite(4, no)
+	player._sync_host_window_canvas()
+	_expect(wrapper.visible, "Low-depth Title confirmation remains visible with nested Yes and No")
+	no.btn_id = ""
+	sprite.size = Vector2i(700, 550)
+	child.btn_id = "ID_QSAVE"
+	vm.call_stack.append(VM.StackFrame.new("LoadSaveWindow::run"))
+	player._sync_host_window_canvas()
+	_expect(wrapper.visible, "Native Title save/load root remains visible in the active CSX stack")
+	vm.call_stack.clear()
+	player._sync_host_window_canvas()
+	_expect(not wrapper.visible, "Save/load exception expires as soon as the script leaves its active stack")
+	sprite.fields["form_page_id"] = "ID_PAGE_TEST"
+	player._sync_host_window_canvas()
+	_expect(wrapper.visible, "Explicit form root is retained despite low depth")
+	sprite.fields.erase("form_page_id")
+	sprite.z_order = 52000
+	player._sync_host_window_canvas()
+	_expect(wrapper.visible, "High-depth Title root remains visible")
+	player.native_appreciation_mode = true
+	player._sync_host_window_canvas()
+	_expect(not wrapper.visible, "Native appreciation still hides Title's high-depth root")
+
+	player.is_title_mode = false
+	player.native_appreciation_mode = false
+	window.detach_all_sprites()
+	player._sync_host_window_canvas()
+	_expect(player.host_sprite_controls.is_empty() and wrapper.get_parent() == null, "Detaching a surface clears the old projection in the same frame")
+	root.remove_child(player)
+	player.free()
+	await process_frame
+	if failures > 0:
+		quit(1)
+		return
+	print("PASS stable HostWindow wrappers retype, preserve focus/ownership, and avoid Story-only title scanning")
+	quit(0)
+
+
+func _sprite(host: Host) -> Host.HostSprite:
+	var s := Host.HostSprite.new(0, host)
+	s.is_visible = true
+	s.size = Vector2i(20, 20)
+	return s
+
+
+func _expect(condition: bool, reason: String) -> void:
+	if not condition:
+		failures += 1
+		printerr("FAIL ", reason)

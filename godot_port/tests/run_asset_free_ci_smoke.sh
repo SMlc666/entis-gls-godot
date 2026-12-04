@@ -25,6 +25,7 @@ case "$mode" in
       host_flush_integration
       host_sprite_release_lifecycle
       host_unsupported_api
+      host_window_projection
       native_alpha_mask_contract
       native_sprite_error_contract
       native_sprite_methods
