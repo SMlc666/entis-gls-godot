@@ -88,20 +88,47 @@ func _run() -> void:
 	DirAccess.make_dir_recursive_absolute(ProjectSettings.globalize_path(test_save_dir))
 	var original_marker := PackedByteArray([0x45, 0x6e, 0x74, 0x69, 0x73, 0x1a, 0, 0, 255, 255, 255, 255, 0, 0, 0, 0])
 	original_marker.append_array("cotomi context file".to_ascii_buffer())
+	# A 32-bit 1×1 BMP followed by the same native context header. The
+	# declared Bitmap file size is the Cotomi context's offset.
+	var bmp_slot := PackedByteArray()
+	bmp_slot.resize(58)
+	bmp_slot[0] = 0x42
+	bmp_slot[1] = 0x4d
+	bmp_slot.encode_u32(2, 58)
+	bmp_slot.encode_u32(10, 54)
+	bmp_slot.encode_u32(14, 40)
+	bmp_slot.encode_u32(18, 1)
+	bmp_slot.encode_u32(22, 1)
+	bmp_slot.encode_u16(26, 1)
+	bmp_slot.encode_u16(28, 32)
+	bmp_slot.encode_u32(34, 4)
+	bmp_slot.append_array(original_marker)
 	var index := 0
-	for suffix in ["", ".bak", ".tmp", ".bak.tmp"]:
-		var slot: String = host.get_save_path("protected_native_%d.dat" % index)
-		index += 1
-		var opened := FileAccess.open(slot + suffix, FileAccess.WRITE)
-		expect(opened != null, "Protected native fixture must be writable for setup")
-		if opened == null:
-			return
-		opened.store_buffer(original_marker)
-		opened.close()
-		expect(not host.write_save_atomically(slot, '{"fixture":1}'), "Must not replace native save component: %s" % suffix)
-		expect(FileAccess.get_file_as_bytes(slot + suffix) == original_marker, "Native bytes must remain identical")
-		if not suffix.is_empty():
-			expect(not FileAccess.file_exists(slot), "Rejected write may not leave a new primary")
+	for native_bytes: PackedByteArray in [original_marker, bmp_slot]:
+		for suffix: String in ["", ".bak", ".tmp", ".bak.tmp"]:
+			var slot: String = host.get_save_path("protected_native_%d.dat" % index)
+			index += 1
+			var opened := FileAccess.open(slot + suffix, FileAccess.WRITE)
+			expect(opened != null, "Protected native fixture must be writable for setup")
+			if opened == null:
+				return
+			opened.store_buffer(native_bytes)
+			opened.close()
+			expect(not host.write_save_atomically(slot, '{"fixture":1}'), "Must not replace native save component: %s" % suffix)
+			expect(FileAccess.get_file_as_bytes(slot + suffix) == native_bytes, "Native bytes must remain identical")
+			if not suffix.is_empty():
+				expect(not FileAccess.file_exists(slot), "Rejected write may not leave a new primary")
+	var unrelated_bmp := bmp_slot.duplicate()
+	unrelated_bmp.encode_u32(2, unrelated_bmp.size() + 64)
+	var decoy_path: String = host.get_save_path("unrelated_bitmap.dat")
+	var decoy := FileAccess.open(decoy_path, FileAccess.WRITE)
+	expect(decoy != null, "Malformed BMP bounds fixture must be writable")
+	if decoy == null:
+		return
+	decoy.store_buffer(unrelated_bmp)
+	decoy.close()
+	expect(not host._is_native_context_file(decoy_path),
+		"An out-of-file BMP offset must not authorize a scan for a context marker")
 	var vm = CsxVMClass.new(host)
 	var thumbnail_source := Image.create(4, 4, false, Image.FORMAT_RGBA8)
 	thumbnail_source.fill(Color.RED)

@@ -4815,7 +4815,24 @@ func _is_native_context_file(path: String) -> bool:
 	var file := FileAccess.open(path, FileAccess.READ)
 	if file == null or file.get_length() < 35:
 		return false
+	var length := file.get_length()
 	var header := file.get_buffer(35)
+	if _is_native_context_header(header):
+		return true
+	if header.size() != 35 or header[0] != 0x42 or header[1] != 0x4d:
+		return false
+	# Native Story slots start with a BMP thumbnail. Its bfSize field gives
+	# the exact context boundary; do not scan arbitrary thumbnail bytes.
+	var context_offset := header.decode_u32(2)
+	var pixel_offset := header.decode_u32(10)
+	var dib_size := header.decode_u32(14)
+	if dib_size < 12 or pixel_offset < 14 + dib_size or context_offset <= pixel_offset or context_offset > length - 35:
+		return false
+	file.seek(context_offset)
+	return _is_native_context_header(file.get_buffer(35))
+
+
+static func _is_native_context_header(header: PackedByteArray) -> bool:
 	return header.size() == 35 and header.slice(0, 8).hex_encode() == "456e7469731a0000" and header.slice(16).get_string_from_ascii() == "cotomi context file"
 
 
