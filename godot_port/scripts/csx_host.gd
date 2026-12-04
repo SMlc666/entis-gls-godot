@@ -114,6 +114,9 @@ var is_waiting_input: bool = false:
 			_input_wait_window_id = -1
 var native_command_dispatch_windows: Dictionary[int, bool] = {}
 var yield_for_sprite_activation: bool = false
+# Only set by NativeRuntimeKernel during a slice; direct tooling and
+# initialization outside the frame retain the normal monotonic clock.
+var runtime_slice_now_usec := -1
 var message_reveal_revision: int = 0
 var is_movie_playing: bool = false
 var movie_current_frame: int = -1
@@ -3547,13 +3550,17 @@ func push_command(
 	return true
 
 
+func runtime_monotonic_usec() -> int:
+	return runtime_slice_now_usec if runtime_slice_now_usec >= 0 else Time.get_ticks_usec()
+
+
 func set_command_cursor_override(position: Variant) -> void:
 	if not (position is Vector2i or position is Vector2):
 		clear_command_cursor_override()
 		return
 	command_cursor_override = Vector2i(roundi(position.x), roundi(position.y))
 	command_cursor_override_valid = true
-	command_cursor_override_expires_usec = Time.get_ticks_usec() + 500000
+	command_cursor_override_expires_usec = runtime_monotonic_usec() + 500000
 
 
 func clear_command_cursor_override() -> void:
@@ -4010,7 +4017,7 @@ func resolve_audio_channel(name: String, archive_hint: String = "") -> String:
 
 func get_cursor_position() -> Vector2i:
 	if command_cursor_override_valid:
-		var now_usec := Time.get_ticks_usec()
+		var now_usec := runtime_monotonic_usec()
 		if now_usec <= command_cursor_override_expires_usec:
 			var position := command_cursor_override
 			clear_command_cursor_override()
@@ -4505,7 +4512,8 @@ func call_host_function(func_name: String, args: Array, vm: RefCounted) -> Dicti
 			if auto_advance:
 				virtual_time_ms += 100
 				return {"handled": true, "result": virtual_time_ms}
-			return {"handled": true, "result": Time.get_ticks_msec()}
+			@warning_ignore("integer_division")
+			return {"handled": true, "result": runtime_monotonic_usec() / 1000}
 		"GetLocalTime":
 			var dt := Time.get_datetime_dict_from_system()
 			var time_obj: Variant = null

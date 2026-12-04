@@ -909,6 +909,10 @@ func resolve_host_confirmation(result: int) -> bool:
 	return true
 
 
+func _runtime_monotonic_usec() -> int:
+	return host.runtime_monotonic_usec() if host != null else Time.get_ticks_usec()
+
+
 func refresh_cooperative_sleep() -> bool:
 	if not is_synchronous_call and _refresh_deferred_window_detach():
 		cooperative_yield_requested = true
@@ -916,7 +920,7 @@ func refresh_cooperative_sleep() -> bool:
 	if cooperative_sleep_deadline_usec <= 0:
 		cooperative_yield_requested = false
 		return false
-	if Time.get_ticks_usec() >= cooperative_sleep_deadline_usec:
+	if _runtime_monotonic_usec() >= cooperative_sleep_deadline_usec:
 		cooperative_sleep_deadline_usec = 0
 		cooperative_yield_requested = false
 		return false
@@ -933,7 +937,7 @@ func _request_cooperative_sleep(arguments: Array) -> void:
 	var duration_ms := floori(clampf(float(requested), 0.0, 2147483647.0))
 	if duration_ms <= 0:
 		return
-	cooperative_sleep_deadline_usec = Time.get_ticks_usec() + duration_ms * 1000
+	cooperative_sleep_deadline_usec = _runtime_monotonic_usec() + duration_ms * 1000
 	cooperative_yield_requested = true
 
 
@@ -2661,7 +2665,7 @@ func _defer_window_detach(window: CsxHostClass.HostWindow, value: Variant) -> bo
 		or sprite.activation_duration_ms <= 0.0 or sprite.activation_duration_ms > MAX_DETACH_ACTIVATION_MS
 	):
 		return false
-	_pending_window_detach = DeferredWindowDetach.new(frame, window, sprite, Time.get_ticks_usec() + DETACH_WATCHDOG_USEC)
+	_pending_window_detach = DeferredWindowDetach.new(frame, window, sprite, _runtime_monotonic_usec() + DETACH_WATCHDOG_USEC)
 	sprite.set_window_exit_input_guard(_pending_window_detach)
 	host.flush_sprite_subtree_commands(sprite)
 	cooperative_yield_requested = true
@@ -2676,7 +2680,7 @@ func _refresh_deferred_window_detach() -> bool:
 	var sprite := pending.sprite_ref.get_ref() as CsxHostClass.HostSprite
 	if (pending.still_owns(window, sprite) and not call_stack.is_empty()
 		and pending.frame_ref.get_ref() == call_stack.back() and _has_live_activation(sprite)
-		and Time.get_ticks_usec() < pending.deadline_usec):
+		and _runtime_monotonic_usec() < pending.deadline_usec):
 		return true
 	_finish_deferred_window_detach()
 	return false

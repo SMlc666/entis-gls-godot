@@ -1,6 +1,7 @@
 extends Control
 
 const NativeUiModal = preload("res://scripts/native_ui_modal.gd")
+const NativeRuntimeKernel = preload("res://scripts/native_runtime_kernel.gd")
 
 const CsxVMReader = preload("res://scripts/csx_vm.gd")
 const CsxHostClass = preload("res://scripts/csx_host.gd")
@@ -119,6 +120,7 @@ var save_dir_override: String = ""
 var csx_script_path: String = ""
 var host: CsxHostClass = null
 var vm: CsxVMReader = null
+var runtime_kernel := NativeRuntimeKernel.new()
 var settings_state = PlayerSettingsState.new()
 var native_config_needs_save := false
 const NATIVE_CONFIG_AUDIO := {
@@ -898,6 +900,12 @@ func _start_engine() -> void:
 
 
 func _process(delta: float) -> void:
+	run_runtime_frame(delta, Time.get_ticks_usec())
+
+
+## Godot supplies ticks in production. Headless replay can supply the same
+## sequence of frame instants without changing script or asset data.
+func run_runtime_frame(delta: float, now_usec: int) -> void:
 	_cleanup_abandoned_movie_owner()
 	_process_mei_movie(delta)
 	if not is_initialized:
@@ -917,16 +925,13 @@ func _process(delta: float) -> void:
 		if not is_running or is_appreciation_open or is_config_open or is_save_load_open or confirm_panel.visible:
 			return
 		host.advance_sprite_animations(delta)
-		_process_native_title()
+		_process_native_title(now_usec)
 		return
 	if _is_story_paused():
 		return
 
 	host.advance_sprite_animations(delta)
-	# The script must service its newly completed draw even while waiting for
-	# a press; never synthesize an input event or advance the story here.
-	if host.is_waiting_input and vm.story_input_poll_needs_settle():
-		host.is_waiting_input = false
+	runtime_kernel.settle_completed_reveal(vm, host)
 	_update_native_dialogue_transform()
 	_update_bustups(false)
 
@@ -951,24 +956,15 @@ func _process(delta: float) -> void:
 	if story_owns_input and skip_mode and host != null and host.is_waiting_input:
 		_advance_line()
 
-	# Activation checks yield for one frame so the script can recheck the sprite.
-	host.yield_for_sprite_activation = false
-	vm.refresh_cooperative_sleep()
-
-	# Run the original CSX until it reaches an input poll/yield.
-	if host != null and (not host.is_waiting_input or _has_pending_native_command()):
-		var executed := 0
-		var limit := steps_per_frame if not skip_mode else steps_per_frame * 3
-		while (not host.is_waiting_input or _has_pending_native_command()) and not host.yield_for_sprite_activation and not vm.cooperative_yield_requested and executed < limit and not vm.is_halted:
-			if not vm.step():
-				is_running = false
-				message_label.text = "[color=#e06c75]VM 执行中断: %s[/color]" % vm.last_error
-				print("[AdvPlayer] VM halted with error: ", vm.last_error)
-				break
-			executed += 1
-		if is_recollect_mode and not recollect_exit_failed and (vm.is_halted or not is_running):
-			_end_scene_recollection()
-			return
+	var limit := steps_per_frame if not skip_mode else steps_per_frame * 3
+	var slice := runtime_kernel.run_slice(vm, host, now_usec, limit, true)
+	if slice.reason == NativeRuntimeKernel.Stop.ERROR:
+		is_running = false
+		message_label.text = "[color=#e06c75]VM 执行中断: %s[/color]" % vm.last_error
+		print("[AdvPlayer] VM halted with error: ", vm.last_error)
+	if slice.runnable and is_recollect_mode and not recollect_exit_failed and (vm.is_halted or not is_running):
+		_end_scene_recollection()
+		return
 	# With the frontend acting as the outer game loop, a normal return from
 	# ScenarioLoop (including confirmed ID_TITLE) must resume the original
 	# Title entry after CSX runs cleanup. Never convert a VM failure into it.
@@ -994,15 +990,6 @@ func _is_story_paused() -> bool:
 	)
 
 
-func _has_pending_native_command() -> bool:
-	if host == null:
-		return false
-	var active_window := vm.native_ui_host_window() as CsxHostClass.HostWindow if vm != null else null
-	if active_window != null:
-		return host.has_pending_commands_for_window(active_window.get_instance_id())
-	return host.has_pending_commands()
-
-
 func _input(event: InputEvent) -> void:
 	if event is InputEventMouse:
 		last_host_input_was_pointer = true
@@ -1024,7 +1011,7 @@ func _input(event: InputEvent) -> void:
 		return
 	var index := NativeUiModal.cancel_index(modal.name)
 	if index >= 0:
-		host.queue_native_modal_cancel(window.get_instance_id(), modal, index)
+		runtime_kernel.submit_modal_cancel(host, window, modal, index)
 		get_viewport().set_input_as_handled()
 
 
@@ -1167,8 +1154,7 @@ func _unhandled_input(event: InputEvent) -> void:
 
 func _advance_line() -> void:
 	if host != null:
-		host.advance_ticks = 1
-		host.is_waiting_input = false
+		runtime_kernel.advance(host)
 		auto_timer = 0.0
 
 
@@ -2768,16 +2754,21 @@ func _activate_runtime_entry(function_name: String, args: Array, context_id: Str
 	if runtime_shutdown or host == null or vm == null:
 		return false
 	var abandoning_confirmation := vm.awaiting_host_confirmation and host.pending_confirmation_active
-	if not vm.start_entry(function_name, args):
+	if not runtime_kernel.begin_entry(vm, host, function_name, args, context_id):
 		return false
 	if abandoning_confirmation and confirm_panel != null:
 		confirm_panel.visible = false
 		confirm_callback = Callable()
-	_reset_story_interaction_state(context_id)
+	_reset_story_controls()
 	return true
 
 
 func _reset_story_interaction_state(context_id: String = "story-transition") -> void:
+	_reset_story_controls()
+	runtime_kernel.reset_interaction(host, context_id)
+
+
+func _reset_story_controls() -> void:
 	auto_mode = false
 	skip_mode = false
 	auto_timer = 0.0
@@ -2785,20 +2776,6 @@ func _reset_story_interaction_state(context_id: String = "story-transition") -> 
 		auto_button.modulate = Color.WHITE
 	if skip_button is TextureButton:
 		skip_button.modulate = Color.WHITE
-	if host == null:
-		return
-	host.advance_requested = false
-	host.advance_ticks = 0
-	host.skip_input_pending = false
-	host.advance_query_count = 0
-	host.is_waiting_input = false
-	host.yield_for_sprite_activation = false
-	host.begin_command_scope(context_id)
-	if host.active_input_filter_ref != null:
-		var active_filter: Variant = host.active_input_filter_ref.get_ref()
-		if active_filter != null and active_filter.has_method("close_filter"):
-			active_filter.close_filter()
-		host.active_input_filter_ref = null
 
 
 func _show_title_screen() -> void:
@@ -2866,36 +2843,26 @@ func _close_native_appreciation() -> void:
 	_start_native_title_script()
 
 
-func _process_native_title() -> void:
+func _process_native_title(now_usec: int = -1) -> void:
 	if vm == null or host == null:
 		return
 	_sync_host_window_canvas()
-	vm.refresh_cooperative_sleep()
-	if _try_resume_native_title_load():
+	var tick := now_usec if now_usec >= 0 else Time.get_ticks_usec()
+	var slice := runtime_kernel.run_slice(vm, host, tick, NATIVE_TITLE_STEPS_PER_FRAME, false,
+		_try_resume_native_title_load, _try_resume_native_title_load)
+	if slice.reason == NativeRuntimeKernel.Stop.HANDOFF:
 		return
-	if vm.is_halted:
-		if native_appreciation_mode:
-			_start_native_title_script()
-		else:
-			_handle_native_title_return()
+	if slice.reason == NativeRuntimeKernel.Stop.ERROR:
+		is_running = false
+		message_label.text = "[color=#e06c75]标题脚本执行中断: %s[/color]" % vm.last_error
+		var frames: Array[String] = []
+		for frame: Variant in vm.call_stack:
+			frames.append(str(frame.name))
+		push_error("[AdvPlayer] Native screen stopped at 0x%X (%s): %s" % [vm.ip, " > ".join(frames), vm.last_error])
 		return
-	var executed := 0
-	host.yield_for_sprite_activation = false
-	while executed < NATIVE_TITLE_STEPS_PER_FRAME and not vm.is_halted and not host.yield_for_sprite_activation and not vm.cooperative_yield_requested:
-		if not vm.step():
-			is_running = false
-			message_label.text = "[color=#e06c75]标题脚本执行中断: %s[/color]" % vm.last_error
-			var frames: Array[String] = []
-			for frame: Variant in vm.call_stack:
-				frames.append(str(frame.name))
-			push_error("[AdvPlayer] Native screen stopped at 0x%X (%s): %s" % [vm.ip, " > ".join(frames), vm.last_error])
-			return
-		executed += 1
-		if _try_resume_native_title_load():
-			return
 	# When Sleep prevented every step, the pre-batch projection above is
 	# still current. Keep the second pass after any executed VM work.
-	if executed > 0:
+	if slice.steps > 0:
 		_sync_host_window_canvas()
 	if vm.is_halted:
 		if native_appreciation_mode:
@@ -4026,8 +3993,8 @@ func _on_native_scroll_changed(value: float, sprite: CsxHostClass.HostSprite) ->
 	sprite.fields["scroll_%s_pos" % axis] = int(round(value))
 	var id := str(sprite.fields.get("form_item_id", ""))
 	if host != null and not id.is_empty():
-		host.push_command(
-			id,
+		runtime_kernel.submit_command(
+			host, id,
 			id,
 			4,
 			int(round(value)),
@@ -4070,8 +4037,8 @@ func _on_host_sprite_button_pressed(sprite: CsxHostClass.HostSprite) -> void:
 func _queue_host_sprite_command(sprite: CsxHostClass.HostSprite, cursor: Vector2i) -> bool:
 	if host == null or not _can_deliver_native_sprite_input(sprite):
 		return false
-	var queued := host.push_command(
-		sprite.btn_id, sprite.full_btn_id, 0, 0, cursor,
+	var queued := runtime_kernel.submit_command(
+		host, sprite.btn_id, sprite.full_btn_id, 0, 0, cursor,
 		sprite.get_root_window(), host.current_command_scope(), "", sprite
 	)
 	if queued and not sprite.apply_form_button_activation():

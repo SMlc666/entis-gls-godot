@@ -42,6 +42,7 @@ case "$mode" in
       resource_lifecycle
       resource_read_limits
       runtime_entry
+      native_runtime_kernel
       save_result_contract
       save_storage_contract
       sprite_activation
