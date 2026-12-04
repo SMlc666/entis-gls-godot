@@ -31,6 +31,7 @@ const EriDecoder = preload("res://scripts/eri_decoder.gd")
 const MioDecoder = preload("res://scripts/mio_decoder.gd")
 const Cp932Decoder = preload("res://scripts/cp932_decoder.gd")
 const BoundedFileReader = preload("res://scripts/bounded_file_reader.gd")
+const NativeSaveContext = preload("res://scripts/native_save_context.gd")
 const SaveThumbnailPng = preload("res://scripts/save_thumbnail_png.gd")
 const HostCommandQueueClass = preload("res://scripts/host_command_queue.gd")
 const MAX_INPUT_CONFIG_BYTES := 4 * 1024 * 1024
@@ -4558,7 +4559,7 @@ func save_thumbnail(filename: String, spr: Variant, w: int = 120, h: int = 90) -
 			return false
 	document["thumbnail_file"] = thumbnail_file
 	document["thumbnail_sha256"] = thumbnail_hash
-	var encoded_document := JSON.stringify(document)
+	var encoded_document := JSON.stringify(document, "", true, true)
 	if encoded_document.to_utf8_buffer().size() > MAX_SAVE_DOCUMENT_BYTES or not write_save_atomically(save_path, encoded_document):
 		if not thumbnail_file.is_empty():
 			DirAccess.remove_absolute(ProjectSettings.globalize_path(save_dir.path_join(thumbnail_file)))
@@ -4727,6 +4728,11 @@ func is_thumbnail_current(filename: String) -> bool:
 	return bool(_decode_thumbnail_png(thumbnail_data).get("ok", false))
 
 func load_thumbnail_image(filename: String) -> Dictionary:
+	var primary := get_save_path(filename)
+	if _is_story_save(primary) and (_is_native_context_file(primary) or _is_native_context_file(primary + ".bak")):
+		var snapshot := read_save_snapshot(primary)
+		if snapshot.get("format") == "cotomi":
+			return NativeSaveContext.read_thumbnail(snapshot["path"])
 	var thumbnail_path := get_thumbnail_path(filename)
 	if thumbnail_path.is_empty():
 		return {"ok": false, "error": "存档没有缩略图。"}
@@ -4793,7 +4799,7 @@ func save_object_file(filename: String, obj: Variant) -> bool:
 		"thumbnail_sha256": thumbnail_hash,
 		"payload": s_data
 	}
-	var json_str := JSON.stringify(document)
+	var json_str := JSON.stringify(document, "", true, true)
 	if json_str.to_utf8_buffer().size() > MAX_SAVE_DOCUMENT_BYTES:
 		if not thumbnail_file.is_empty():
 			DirAccess.remove_absolute(ProjectSettings.globalize_path(save_dir.path_join(thumbnail_file)))
@@ -4919,11 +4925,24 @@ func load_object_file(filename: String, target_obj: Variant, vm: RefCounted = nu
 	var saw_document := false
 	var failures: Array[String] = []
 	for candidate_path in candidate_paths:
-		if _is_native_context_file(candidate_path):
+		var payload: Variant
+		var original := _is_native_context_file(candidate_path)
+		if original:
 			saw_document = true
-			failures.append("%s: 原版 Cotomi 二进制存档不属于 JSON 存档通道" % candidate_path)
-			continue
-		var payload: Variant = _read_save_payload(candidate_path)
+			if candidate_path not in [sp, sp + ".bak"]:
+				continue
+			var native := _read_native_save_payload(candidate_path)
+			if not native.get("ok", false):
+				failures.append("%s: %s" % [candidate_path, native.get("error", "无效的 Cotomi 存档")])
+				continue
+			payload = native["payload"]
+			if _is_story_save(candidate_path) and _requires_story_resume_cursor(candidate_path, target_obj, vm):
+				var cursor: String = payload["fields"]["scenarioCall"]
+				if not vm.get("functions").has("sc" + cursor):
+					failures.append("%s: 原版存档剧情入口不在当前游戏脚本中" % candidate_path)
+					continue
+		else:
+			payload = _read_save_payload(candidate_path)
 		if payload == null:
 			continue
 		saw_document = true
@@ -5246,15 +5265,46 @@ func _register_restored_runtime_bindings(value: Variant, visited: Array) -> void
 		_register_restored_runtime_bindings(value.fields, visited)
 
 
-func read_save_snapshot(path: String, allow_backup: bool = true, object_only: bool = false) -> Dictionary:
+func read_save_snapshot(path: String, allow_backup: bool = true, object_only: bool = false, include_native: bool = true) -> Dictionary:
 	if path.is_empty():
 		return {}
 	var payload: Variant = _read_save_payload(path)
+	var format := "json"
+	if payload == null and include_native and _is_native_context_file(path):
+		var native := _read_native_save_payload(path)
+		if native.get("ok", false):
+			payload = native["payload"]
+			format = "cotomi"
 	if payload != null and (not object_only or payload is Dictionary):
-		return {"path": path, "payload": payload}
+		return {"path": path, "payload": payload, "format": format}
 	if allow_backup:
-		return read_save_snapshot(path + ".bak", false, object_only)
+		return read_save_snapshot(path + ".bak", false, object_only, include_native)
 	return {}
+
+
+func _read_native_save_payload(path: String) -> Dictionary:
+	var filename := path.get_file().trim_suffix(".bak").to_lower()
+	var story := _is_story_save(path)
+	var expected_class := "ScenarioObject" if story else ""
+	if filename == "system.dat":
+		expected_class = "SystemObject"
+	elif filename == "config.dat":
+		expected_class = "ConfigDataBase"
+	if expected_class.is_empty():
+		return {"ok": false, "error": "不是已验证的原版存档类型"}
+	var parsed := NativeSaveContext.read(path)
+	if not parsed.get("ok", false):
+		return parsed
+	var payload: Dictionary = parsed["payload"]
+	if payload["class_name"] != expected_class or not _validate_save_graph(payload):
+		return {"ok": false, "error": "原版存档对象类型或字段结构无效"}
+	if story:
+		var fields: Dictionary = payload["fields"]
+		var cursor: Variant = fields.get("scenarioCall")
+		var step: Variant = fields.get("hitretCount")
+		if not cursor is String or cursor.is_empty() or not step is Dictionary or step.get("__type__") != "Integer" or int(step["value"]) < 0:
+			return {"ok": false, "error": "原版剧情续玩位置无效"}
+	return parsed
 
 
 func _read_save_payload(sp: String) -> Variant:

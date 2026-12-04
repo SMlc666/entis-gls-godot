@@ -1,5 +1,5 @@
 extends RefCounted
-## Read-only inspection of the verified Cotomi SystemObject save subset.
+## Bounded read-only inspection of Cotomi contexts and native Story envelopes.
 
 const BoundedReader = preload("res://scripts/bounded_file_reader.gd")
 const MAX_BYTES := 8 * 1024 * 1024
@@ -29,17 +29,70 @@ static func read(path: String) -> Dictionary:
 	var parsed := parse_payload(raw)
 	if parsed.get("ok", false):
 		parsed["expanded_bytes"] = container["expanded_bytes"]
+		parsed["thumbnail_bytes"] = container["thumbnail_bytes"]
 	return parsed
+
+
+# Story slots observed in the original use a Windows BITMAPINFOHEADER
+# (BI_RGB, 32 bpp). Validate the exact pixel extent before parsing anything
+# after it; do not scan for a magic signature inside arbitrary pixel data.
+static func inspect_thumbnail(data: PackedByteArray) -> Dictionary:
+	if data.size() < 54 or data.slice(0, 2) != PackedByteArray([0x42, 0x4d]):
+		return _failure("Missing native bitmap thumbnail.")
+	var end := data.decode_u32(2)
+	var width := data.decode_s32(18)
+	var height := data.decode_s32(22)
+	if width < 1 or width > 1024 or height < 1 or height > 1024:
+		return _failure("Native thumbnail dimensions outside bounds.")
+	var pixel_bytes := width * height * 4
+	if end > data.size() or end != 54 + pixel_bytes or data.decode_u32(6) != 0 or data.decode_u32(10) != 54 or data.decode_u32(14) != 40 or data.decode_u16(26) != 1 or data.decode_u16(28) != 32 or data.decode_u32(30) != 0 or data.decode_u32(34) not in [0, pixel_bytes]:
+		return _failure("Unsupported or inconsistent native bitmap thumbnail.")
+	return {"ok": true, "end": end, "width": width, "height": height}
+
+
+static func read_thumbnail(path: String) -> Dictionary:
+	var fetched := BoundedReader.read(path, MAX_BYTES)
+	if not fetched.get("ok", false):
+		return fetched
+	var data: PackedByteArray = fetched["data"]
+	var container := inspect_container(data)
+	if not container.get("ok", false):
+		return container
+	if container["thumbnail_bytes"] == 0:
+		return _failure("Native context does not contain a bitmap thumbnail.")
+	var dimensions := inspect_thumbnail(data)
+	var width: int = dimensions["width"]
+	var height: int = dimensions["height"]
+	var rgb := PackedByteArray()
+	rgb.resize(width * height * 3)
+	for y in range(height):
+		var source := 54 + (height - 1 - y) * width * 4
+		var dest := y * width * 3
+		for x in range(width):
+			rgb[dest] = data[source + 2]
+			rgb[dest + 1] = data[source + 1]
+			rgb[dest + 2] = data[source]
+			source += 4
+			dest += 3
+	return {"ok": true, "image": Image.create_from_data(width, height, false, Image.FORMAT_RGB8, rgb)}
 
 
 static func inspect_container(data: PackedByteArray) -> Dictionary:
 	if data.size() < 64 or data.size() > MAX_BYTES:
 		return _failure("Native context file size is outside its bounds.")
-	if data.slice(0, 8).hex_encode() != "456e7469731a0000" or data.decode_u32(8) != 0xffffffff or data.decode_u32(12) != 0 or data.slice(16, 35).get_string_from_ascii() != "cotomi context file":
+	var base := 0
+	if data.slice(0, 2) == PackedByteArray([0x42, 0x4d]):
+		var bitmap := inspect_thumbnail(data)
+		if not bitmap.get("ok", false):
+			return bitmap
+		base = bitmap["end"]
+	if data.size() - base < 64:
+		return _failure("Truncated native context header.")
+	if data.slice(base, base + 8).hex_encode() != "456e7469731a0000" or data.decode_u32(base + 8) != 0xffffffff or data.decode_u32(base + 12) != 0 or data.slice(base + 16, base + 35).get_string_from_ascii() != "cotomi context file":
 		return _failure("Unknown Cotomi context header.")
-	if data.decode_u32(56) != data.size() - 64 or data.decode_u32(60) != 0:
+	if data.decode_u32(base + 56) != data.size() - base - 64 or data.decode_u32(base + 60) != 0:
 		return _failure("Native context body length mismatch.")
-	var cursor := 64
+	var cursor := base + 64
 	var sections := 0
 	var result := {}
 	while cursor < data.size():
@@ -57,7 +110,7 @@ static func inspect_container(data: PackedByteArray) -> Dictionary:
 			var expanded := data.decode_u32(cursor)
 			if expanded < 1 or expanded > MAX_BYTES:
 				return _failure("Native context expanded size is outside its bounds.")
-			result = {"ok": true, "expanded_bytes": expanded, "start": cursor + 4, "end": cursor + length}
+			result = {"ok": true, "expanded_bytes": expanded, "start": cursor + 4, "end": cursor + length, "thumbnail_bytes": base}
 		cursor += length
 	return result if not result.is_empty() else _failure("Missing native context object.")
 
@@ -174,6 +227,15 @@ class PayloadReader extends RefCounted:
 				var value := data.decode_s32(cursor)
 				cursor += 4
 				return {"__type__": "Integer", "value": str(value)}
+			5:
+				if not _available(8):
+					return null
+				var value := data.decode_double(cursor)
+				cursor += 8
+				if not is_finite(value):
+					error = "Native context real is not finite."
+					return null
+				return value
 			6:
 				return _string(65_536)
 		error = "Unsupported native context tag %d." % tag

@@ -5472,7 +5472,7 @@ func load_from_slot(slot: int) -> bool:
 		return false
 	var save_path := _slot_save_path(slot)
 	if _readable_slot_path(slot).is_empty():
-		var error_text := "存档不存在或 JSON 内容无效: %s" % save_path
+		var error_text := "存档不存在或内容无效: %s" % save_path
 		print("[AdvPlayer] Load from Slot %02d failed: %s" % [slot, error_text])
 		message_label.text = "[color=#e06c75]读档失败: %s[/color]" % error_text
 		return false
@@ -5529,7 +5529,7 @@ func _readable_slot_path(slot: int) -> String:
 
 
 func _is_valid_save_document(path: String) -> bool:
-	return not host.read_save_snapshot(path, false, true).is_empty()
+	return not host.read_save_snapshot(path, false, true, false).is_empty()
 
 
 # ==============================================================================

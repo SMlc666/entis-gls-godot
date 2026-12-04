@@ -11,18 +11,22 @@ func _initialize() -> void:
 	_u32(record, 1)
 	_utf16(record, "bookmark")
 	record.append(2)
-	_u32(record, 2)
+	_u32(record, 3)
 	record.append(4)
 	_u32(record, 0xffffffff)
 	record.append(6)
 	_utf16(record, "示例")
+	record.append(5)
+	var real_offset := record.size()
+	record.resize(real_offset + 8)
+	record.encode_double(real_offset, 1.0000000000000002)
 	record.append(255)
 	var parsed := Context.parse_payload(record)
-	if not parsed.get("ok", false) or parsed.get("node_count", 0) != 4:
+	if not parsed.get("ok", false) or parsed.get("node_count", 0) != 5:
 		_fail("native grammar did not parse portable fixture: %s" % str(parsed.get("error", "")))
 		return
 	var items: Array = parsed["payload"]["fields"]["bookmark"]["items"]
-	if items[0] != {"__type__": "Integer", "value": "-1"} or items[1] != "示例":
+	if items[0] != {"__type__": "Integer", "value": "-1"} or items[1] != "示例" or items[2] != 1.0000000000000002:
 		_fail("native signed integer, UTF-16 and Array must preserve shape")
 		return
 	var trailing := record.duplicate()
@@ -30,8 +34,10 @@ func _initialize() -> void:
 	var invalid_tag := record.duplicate()
 	invalid_tag[0] = 99
 	var invalid_string := record.duplicate()
-	invalid_string.encode_u16(record.size() - 3, 0xdc00)
-	for malformed: PackedByteArray in [trailing, record.slice(0, record.size() - 1), invalid_tag, invalid_string]:
+	invalid_string.encode_u16(real_offset - 3, 0xdc00)
+	var nonfinite := record.duplicate()
+	nonfinite.encode_double(real_offset, INF)
+	for malformed: PackedByteArray in [trailing, record.slice(0, record.size() - 1), invalid_tag, invalid_string, nonfinite]:
 		if Context.parse_payload(malformed).get("ok", false):
 			_fail("native parser accepted malformed data")
 			return
@@ -59,6 +65,30 @@ func _initialize() -> void:
 	for malformed: PackedByteArray in [duplicate, overflow, wrong_section]:
 		if Context.inspect_container(malformed).get("ok", false):
 			_fail("native container accepted a duplicate or invalid bound")
+			return
+	var bmp := PackedByteArray([0x42, 0x4d])
+	bmp.resize(58)
+	bmp.encode_u32(2, 58)
+	bmp.encode_u32(10, 54)
+	bmp.encode_u32(14, 40)
+	bmp.encode_s32(18, 1)
+	bmp.encode_s32(22, 1)
+	bmp.encode_u16(26, 1)
+	bmp.encode_u16(28, 32)
+	bmp.append_array(container)
+	inspection = Context.inspect_container(bmp)
+	if not inspection.get("ok", false) or inspection["thumbnail_bytes"] != 58 or inspection["start"] != 142:
+		_fail("native Story thumbnail boundary lost")
+		return
+	var bad_offset := bmp.duplicate()
+	bad_offset.encode_u32(2, 57)
+	var huge_bitmap := bmp.duplicate()
+	huge_bitmap.encode_s32(18, 0x7fffffff)
+	var wrong_format := bmp.duplicate()
+	wrong_format.encode_u32(30, 3)
+	for malformed: PackedByteArray in [bad_offset, huge_bitmap, wrong_format, bmp.slice(0, 58)]:
+		if Context.inspect_container(malformed).get("ok", false):
+			_fail("native Story envelope accepted inconsistent bitmap")
 			return
 	var args := OS.get_cmdline_user_args()
 	if args.size() > 1:
