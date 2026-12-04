@@ -2466,6 +2466,14 @@ func _dispatch_resource_manager_method(manager: CsxHostClass.HostResourceManager
 
 
 func _dispatch_file_method(file: CsxHostClass.HostFile, method: String, args: Array) -> Variant:
+	if not call_stack.is_empty() and call_stack.back().name == "OutputLogText":
+		match method:
+			"Open":
+				return file.open_story_log(str(args[0]), _to_int(args[1])) if args.size() == 2 else 1
+			"Seek":
+				return file.seek_story_log(_to_int(args[0]), _to_int(args[1])) if args.size() == 2 else 1
+			"WriteText":
+				return file.write_story_log(str(args[0])) if args.size() == 1 else 1
 	match method:
 		"Open":
 			var path := str(args[0]) if args.size() > 0 else ""

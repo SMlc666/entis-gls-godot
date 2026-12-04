@@ -2777,11 +2777,16 @@ class HostFile extends RefCounted:
 	# Observed in the original Yosuga CSX Save(filename, ...): mode 5 opens a
 	# save/create path; preserve the project-local 0/1/2 modes as well.
 	const MODE_CREATE_WRITE := 5
+	const MODE_OPEN_LOG_EXISTING := 4
+	const MAX_STORY_LOG_BYTES := 16 * 1024 * 1024
+	const MAX_STORY_LOG_WRITE_BYTES := 1024 * 1024
 	var host: CsxHost = null
 	var vm: RefCounted = null
 	var current_path: String = ""
 	var current_mode: int = 0
 	var is_open: bool = false
+	var _story_log_open := false
+	var _story_log_at_end := false
 
 	func _init(p_host: CsxHost, p_vm: RefCounted = null) -> void:
 		host = p_host
@@ -2803,13 +2808,74 @@ class HostFile extends RefCounted:
 		is_open = true
 		return 0
 
+	# Only the observed OutputLogText bytecode uses this append adapter.
+	# Numeric modes and encoding for other callers are unchanged.
+	func open_story_log(path: String, mode: int) -> int:
+		close()
+		if host == null or host.runtime_shutdown or mode not in [MODE_OPEN_LOG_EXISTING, MODE_CREATE_WRITE]:
+			return 1
+		if path.length() > 120 or path != path.get_file() or path.contains("\\") or path.contains(":") or path.contains("..") or not path.get_extension().to_lower() in ["txt", "log"]:
+			return 1
+		if DirAccess.make_dir_recursive_absolute(ProjectSettings.globalize_path(host.save_dir)) != OK:
+			return 1
+		var directory := DirAccess.open(host.save_dir)
+		if directory == null or directory.is_link(path):
+			return 1
+		var target := host.get_save_path(path)
+		if not FileAccess.file_exists(target):
+			if mode != MODE_CREATE_WRITE:
+				return 1
+			var initial := FileAccess.open(target, FileAccess.WRITE)
+			if initial == null:
+				return 1
+			initial.close()
+		var probe := FileAccess.open(target, FileAccess.READ_WRITE)
+		if probe == null:
+			return 1
+		var within_limit := probe.get_length() <= MAX_STORY_LOG_BYTES
+		probe.close()
+		if not within_limit:
+			return 1
+		current_path = path
+		current_mode = mode
+		is_open = true
+		_story_log_open = true
+		return 0
+
+	func seek_story_log(offset: int, origin: int) -> int:
+		_story_log_at_end = _story_log_open and offset == 0 and origin == 2
+		return 0 if _story_log_at_end else 1
+
+	func write_story_log(text: String) -> int:
+		if not _story_log_open or not _story_log_at_end or host == null or host.runtime_shutdown or text.length() > MAX_STORY_LOG_WRITE_BYTES:
+			return 1
+		var directory := DirAccess.open(host.save_dir)
+		var bytes := text.to_utf8_buffer()
+		if directory == null or directory.is_link(current_path) or bytes.size() > MAX_STORY_LOG_WRITE_BYTES:
+			return 1
+		var file := FileAccess.open(host.get_save_path(current_path), FileAccess.READ_WRITE)
+		if file == null:
+			return 1
+		if file.get_length() > MAX_STORY_LOG_BYTES - bytes.size():
+			file.close()
+			return 1
+		file.seek_end()
+		# Port contract: preserve the caller's line endings and write UTF-8.
+		file.store_buffer(bytes)
+		file.flush()
+		var success := file.get_error() == OK
+		file.close()
+		return 0 if success else 1
+
 	func close() -> int:
+		_story_log_open = false
+		_story_log_at_end = false
 		is_open = false
 		current_path = ""
 		return 0
 
 	func save_object(obj: Variant) -> int:
-		if not is_open or current_mode == MODE_READ or host == null or current_path.is_empty():
+		if not is_open or _story_log_open or current_mode == MODE_READ or host == null or current_path.is_empty():
 			return 1
 		var ok: bool = host.save_object_file(current_path, obj)
 		return 0 if ok else 1
@@ -2821,7 +2887,7 @@ class HostFile extends RefCounted:
 		return 0 if ok else 1
 
 	func save_thumbnail_image(spr: Variant, w: int = 120, h: int = 90) -> int:
-		if not is_open or current_mode == MODE_READ or host == null or current_path.is_empty():
+		if not is_open or _story_log_open or current_mode == MODE_READ or host == null or current_path.is_empty():
 			return 1
 		return 0 if host.save_thumbnail(current_path, spr, w, h) else 1
 
