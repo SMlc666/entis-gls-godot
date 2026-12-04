@@ -35,7 +35,9 @@ class AnimationFixtureHost extends "res://scripts/csx_host.gd":
 		stream.format = AudioStreamWAV.FORMAT_16_BITS
 		stream.mix_rate = 8000
 		stream.stereo = true
-		stream.data.resize(8000 * 2 * 2)
+		var samples := PackedByteArray()
+		samples.resize(8000 * 2 * 2)
+		stream.data = samples
 		return {"ok": true, "stream": stream, "archive": "fixture.noa"}
 
 	func resolve_audio_channel(filename: String, _archive_hint: String = "") -> String:
@@ -278,6 +280,7 @@ func _run() -> void:
 	var audio_source = CsxVMClass.CsxInstance.new("AudioSaveFixture")
 	var audio_resource = CsxHostClass.HostResource.new("SE_TEST_SAVE.mio", "fixture.noa", 0, 0, 0, host)
 	expect(audio_resource.load_sound(audio_resource.name) == 1, "Generated audio fixture must load through HostResource")
+	expect(audio_resource.set_rewinding_portion(1, 8, true) == 1, "SetRewindingPortion fixture must succeed")
 	audio_resource.play_type = CsxHostClass.AUDIO_PLAY_TYPE_MUSIC
 	audio_resource.volume_left = 0.8
 	audio_resource.volume_right = 0.7
@@ -295,6 +298,12 @@ func _run() -> void:
 	if restored_audio_resource is CsxHostClass.HostResource:
 		expect(restored_audio_resource.play_type == CsxHostClass.AUDIO_PLAY_TYPE_MUSIC, "HostResource play type must survive save/load")
 		expect(restored_audio_resource.audio_channel == "se", "Restored audio channel must resolve from its resource descriptor")
+		expect(restored_audio_resource.rewinding_portion_configured and restored_audio_resource.configured_rewind_frame == 1 and restored_audio_resource.configured_end_frame == 8 and restored_audio_resource.configured_repeat, "Configured portion for the next Play must survive nested restore")
+	var direct_audio_target := CsxHostClass.HostResource.new("", "", -1, 0, 0, host)
+	expect(host.save_object_file("audio_direct.json", audio_resource) and host.load_object_file("audio_direct.json", direct_audio_target, vm), "Direct resource round trip must succeed")
+	expect(direct_audio_target.rewinding_portion_configured and direct_audio_target.configured_rewind_frame == 1 and direct_audio_target.configured_end_frame == 8 and direct_audio_target.configured_repeat, "Configured next-Play portion must survive direct restore")
+	direct_audio_target.release()
+	if restored_audio_resource is CsxHostClass.HostResource:
 		expect(restored_audio_resource.volume_envelope.size() == 4 and is_equal_approx(restored_audio_resource.volume_envelope_elapsed_ms, 250.0), "The pending volume envelope and elapsed progress must round-trip")
 		expect(host.active_volume_envelopes.has(restored_audio_resource.get_instance_id()), "A restored pending envelope must register only after object graph commit")
 		host.resource_audio_volume_updates.clear()
@@ -312,6 +321,7 @@ func _run() -> void:
 	# Schema 6 snapshots predate these fields; missing values keep their legacy defaults.
 	var legacy_audio_payload: Dictionary = CsxHostClass.serialize_value(audio_resource)
 	legacy_audio_payload.erase("play_type")
+	legacy_audio_payload.erase("rewinding_portion")
 	legacy_audio_payload.erase("volume_envelope")
 	legacy_audio_payload.erase("volume_envelope_duration_ms")
 	legacy_audio_payload.erase("volume_envelope_elapsed_ms")
@@ -320,6 +330,10 @@ func _run() -> void:
 	legacy_audio_file.close()
 	var legacy_audio_target := CsxHostClass.HostResource.new("", "", -1, 0, 0, host)
 	legacy_audio_target.play_type = CsxHostClass.AUDIO_PLAY_TYPE_VOICE
+	legacy_audio_target.rewinding_portion_configured = true
+	legacy_audio_target.configured_rewind_frame = 10
+	legacy_audio_target.configured_end_frame = 20
+	legacy_audio_target.configured_repeat = true
 	legacy_audio_target.volume_envelope.assign([Vector2.ZERO, Vector2.ONE, Vector2.ONE, Vector2.ZERO])
 	legacy_audio_target.volume_envelope_duration_ms = 2000.0
 	legacy_audio_target.volume_envelope_elapsed_ms = 200.0
@@ -327,6 +341,7 @@ func _run() -> void:
 	expect(host.load_object_file("legacy_audio_v6.json", legacy_audio_target, vm), "A schema 6 audio resource without envelope fields must remain loadable")
 	expect(legacy_audio_target.play_type == CsxHostClass.AUDIO_PLAY_TYPE_NONE and legacy_audio_target.volume_envelope.is_empty() and legacy_audio_target.volume_envelope_duration_ms == 0.0 and legacy_audio_target.volume_envelope_elapsed_ms == 0.0, "Legacy audio restoration must reset newer state to legacy defaults")
 	expect(not host.active_volume_envelopes.has(legacy_audio_target.get_instance_id()), "Legacy audio restoration must unregister a stale target envelope")
+	expect(not legacy_audio_target.rewinding_portion_configured and legacy_audio_target.configured_rewind_frame == -1 and legacy_audio_target.configured_end_frame == -1 and not legacy_audio_target.configured_repeat, "Older snapshots clear a target's stale next-Play portion")
 
 	var restored_cycle: Variant = restored.get_field("cyclic_fields")
 	expect(restored_cycle is Dictionary and is_same(restored_cycle, restored_cycle.get("self")), "Cyclic dictionaries must round-trip without recursion")

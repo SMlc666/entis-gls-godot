@@ -4688,6 +4688,10 @@ func _commit_staged_root(target: Variant, staged: Variant) -> bool:
 		destination.current_position = source.current_position
 		destination.playback_end_frame = source.playback_end_frame
 		destination.playback_rewind_frame = source.playback_rewind_frame
+		destination.rewinding_portion_configured = source.rewinding_portion_configured
+		destination.configured_rewind_frame = source.configured_rewind_frame
+		destination.configured_end_frame = source.configured_end_frame
+		destination.configured_repeat = source.configured_repeat
 		destination.is_repeating = source.is_repeating
 		destination.use_channel_default_loop = source.use_channel_default_loop
 		destination.volume_left = source.volume_left
@@ -5172,6 +5176,14 @@ func _validate_save_graph_node(value: Variant, depth: int, state: Dictionary) ->
 				for field_name in ["volume_left", "volume_right"]:
 					if value.has(field_name) and not _is_save_number(value[field_name]):
 						return false
+				if value.has("rewinding_portion"):
+					var portion: Variant = value["rewinding_portion"]
+					if not portion is Dictionary or portion.size() != 3:
+						return false
+					if not _is_save_integer(portion.get("rewind")) or not _is_save_integer(portion.get("end")) or not portion.get("repeat") is bool:
+						return false
+					if int(portion["rewind"]) < 0 or int(portion["rewind"]) >= int(portion["end"]):
+						return false
 				if value.has("play_type") and (
 						not _is_save_integer(value["play_type"])
 						or int(value["play_type"]) not in [AUDIO_PLAY_TYPE_DEVICE, AUDIO_PLAY_TYPE_NONE, AUDIO_PLAY_TYPE_MUSIC, AUDIO_PLAY_TYPE_SOUND, AUDIO_PLAY_TYPE_VOICE, AUDIO_PLAY_TYPE_SYSTEM]
@@ -5443,6 +5455,8 @@ static func _serialize_value_checked(val: Variant, active_stack: Array, depth: i
 				"volume_envelope_elapsed_ms": resource.volume_envelope_elapsed_ms,
 				"fields": _serialize_value_checked(resource.fields, active_stack, depth + 1, state)
 			}
+			if resource.rewinding_portion_configured:
+				result["rewinding_portion"] = {"rewind": resource.configured_rewind_frame, "end": resource.configured_end_frame, "repeat": resource.configured_repeat}
 		elif val.get_script() != null and val.get("type_name") != null and val.get("fields") is Dictionary:
 			var serialized_fields: Dictionary = {}
 			for key in val.fields.keys():
@@ -5823,6 +5837,11 @@ static func deserialize_into(target: Variant, data: Variant, vm: RefCounted = nu
 			resource.current_position = int(data.get("position_frames", 0))
 			resource.playback_end_frame = int(data.get("playback_end_frame", -1))
 			resource.playback_rewind_frame = int(data.get("playback_rewind_frame", -1))
+			var portion: Variant = data.get("rewinding_portion", {})
+			resource.rewinding_portion_configured = portion is Dictionary and not portion.is_empty()
+			resource.configured_rewind_frame = int(portion.get("rewind", -1)) if portion is Dictionary else -1
+			resource.configured_end_frame = int(portion.get("end", -1)) if portion is Dictionary else -1
+			resource.configured_repeat = bool(portion.get("repeat", false)) if portion is Dictionary else false
 			resource.is_repeating = bool(data.get("is_repeating", false))
 			resource.use_channel_default_loop = bool(data.get("use_channel_default_loop", false))
 			resource.volume_left = clampf(float(data.get("volume_left", 1.0)), 0.0, 1.0)
@@ -5848,6 +5867,9 @@ static func deserialize_into(target: Variant, data: Variant, vm: RefCounted = nu
 					var sound_loaded := resource.load_sound(resource.name) != 0
 					if not sound_loaded and context.get("strict_resources", false):
 						_set_restore_error(context, "无法恢复 HostResource 音频 %s: %s" % [resource.name, resource_host.last_error])
+					if sound_loaded and resource.rewinding_portion_configured:
+						if resource.set_rewinding_portion(resource.configured_rewind_frame, resource.configured_end_frame, resource.configured_repeat) != 1:
+							_set_restore_error(context, "HostResource 的保存循环区间超出已恢复的音频流。")
 					if not data.has("position_frames") and resource.audio_stream != null:
 						var legacy_msec := float(data.get("current_position", 0))
 						resource.current_position = roundi(legacy_msec * resource.audio_stream.mix_rate / 1000.0)
