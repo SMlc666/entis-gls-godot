@@ -984,7 +984,7 @@ func _process(delta: float) -> void:
 	# With the frontend acting as the outer game loop, a normal return from
 	# ScenarioLoop (including confirmed ID_TITLE) must resume the original
 	# Title entry after CSX runs cleanup. Never convert a VM failure into it.
-	if is_running and vm.is_halted and vm.completed_entry_name == "ScenarioLoop" and vm.last_error.is_empty() and vm.has_function("Title"):
+	if is_running and not is_recollect_mode and vm.is_halted and vm.completed_entry_name == "ScenarioLoop" and vm.last_error.is_empty() and vm.has_function("Title"):
 		_show_title_screen()
 		return
 	# Animation and any synchronous CSX mutations are ready to present.
