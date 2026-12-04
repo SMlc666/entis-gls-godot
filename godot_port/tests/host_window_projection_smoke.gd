@@ -5,7 +5,6 @@ const Host = preload("res://scripts/csx_host.gd")
 const VM = preload("res://scripts/csx_vm.gd")
 
 class ProbePlayer extends Player:
-	var scan_count := 0
 	var canvas_sync_count := 0
 	var applied_sprite_count := 0
 
@@ -19,10 +18,6 @@ class ProbePlayer extends Player:
 
 	func _start_engine() -> void:
 		pass
-
-	func _native_sprite_contains_button(sprite: Host.HostSprite, button_id: String) -> bool:
-		scan_count += 1
-		return super._native_sprite_contains_button(sprite, button_id)
 
 
 var failures := 0
@@ -46,6 +41,7 @@ func _run() -> void:
 	player.is_title_mode = false
 	_exercise_modal_parent_and_skin(player, host, window)
 	_exercise_form_checked_choices(player, host, window)
+	_exercise_original_modal_focus_stack(player, host, window)
 
 	var sprite := _sprite(host)
 	var child := _sprite(host)
@@ -59,7 +55,6 @@ func _run() -> void:
 	var child_wrapper: Control = player.host_sprite_controls[child.get_instance_id()]
 	var retired_texture := wrapper.get_node_or_null("NativeTexture") as TextureRect
 	_expect(retired_texture != null and retired_texture.texture == sprite.texture, "Initial image needs exactly one texture control")
-	_expect(player.scan_count == 0, "Story projection must not search title-only confirmation or save trees")
 
 	_exercise_idle_projection_mutations(player, host, window, sprite, child, wrapper, child_wrapper)
 	var original_position: Vector2 = wrapper.position
@@ -198,22 +193,19 @@ func _run() -> void:
 	_expect(not bustup_fallback.visible and bustup_fallback.texture == null, "Shrinking the bustup model must release ghost fallback slots")
 
 	player.is_title_mode = true
-	player.scan_count = 0
 	player._sync_host_window_canvas()
-	_expect(not wrapper.visible and player.scan_count > 0, "Ordinary low-depth Title root must remain filtered")
-	child.btn_id = "ID_YES"
-	var no := _sprite(host)
-	no.btn_id = "ID_NO"
-	sprite.add_sprite(4, no)
+	_expect(not wrapper.visible, "Ordinary low-depth Title root must remain filtered")
+	child.fields["form_page_id"] = "ID_PAGE_CONFIRM"
+	vm.call_stack.append(VM.StackFrame.new("Confirm"))
 	player._sync_host_window_canvas()
-	_expect(wrapper.visible, "Low-depth Title confirmation remains visible with nested Yes and No")
-	no.btn_id = ""
-	sprite.size = Vector2i(700, 550)
-	child.btn_id = "ID_QSAVE"
+	_expect(wrapper.visible, "Low-depth Title confirmation keeps its unmarked root through the nested authored form")
+	vm.call_stack.clear()
+	child.fields["form_page_id"] = "ID_PAGE_LOAD"
 	vm.call_stack.append(VM.StackFrame.new("LoadSaveWindow::run"))
 	player._sync_host_window_canvas()
 	_expect(wrapper.visible, "Native Title save/load root remains visible in the active CSX stack")
 	vm.call_stack.clear()
+	child.fields.erase("form_page_id")
 	player._sync_host_window_canvas()
 	_expect(not wrapper.visible, "Save/load exception expires as soon as the script leaves its active stack")
 	sprite.fields["form_page_id"] = "ID_PAGE_TEST"
@@ -431,6 +423,60 @@ func _exercise_form_checked_choices(player: ProbePlayer, host: Host, window: Hos
 	plain.pressed.emit()
 	_expect(not momentary.fields.has("checked") and player.vm._dispatch_sprite_method(form, "IsButtonChecked", ["MOMENTARY"]) == 0, "A momentary form button must not become a check")
 	host.flush_window_commands(window.get_instance_id())
+	window.detach_all_sprites()
+	player._sync_host_window_canvas()
+
+
+func _exercise_original_modal_focus_stack(player: ProbePlayer, host: Host, window: Host.HostWindow) -> void:
+	var story := _sprite(host)
+	story.is_button = true
+	story.btn_id = "STORY_ACTION"
+	window.add_sprite(12, story)
+	window.focus_sprite(story)
+	player._sync_host_window_canvas()
+	var story_control := (player.host_sprite_controls[story.get_instance_id()] as Control).get_node("NativeButton") as TextureButton
+	_expect(story_control.has_focus(), "Establish native Story focus before opening a dialog")
+
+	var config_page := _sprite(host)
+	config_page.fields["form_page_id"] = "ID_PAGE_CONFIG"
+	var config := _sprite(host)
+	config.is_button = true
+	config.btn_id = "CONFIG_ACTION"
+	config_page.add_sprite(3, config)
+	window.add_sprite(10, config_page)
+	player.vm.call_stack.append(VM.StackFrame.new("ConfigWindow::run"))
+	player._sync_host_window_canvas()
+	var config_control := (player.host_sprite_controls[config.get_instance_id()] as Control).get_node("NativeButton") as TextureButton
+	_expect(story.is_enabled and story_control.disabled and not story_control.has_focus(), "The modal owns projected input without changing Story script Enable")
+	window.focus_sprite(config)
+	player._sync_host_window_canvas()
+	_expect(config_control.has_focus(), "The original modal can select focus")
+
+	var voice_page := _sprite(host)
+	voice_page.fields["form_page_id"] = "ID_PAGE_VOICE_DETAILS"
+	var voice := _sprite(host)
+	voice.is_button = true
+	voice.btn_id = "VOICE_ACTION"
+	voice_page.add_sprite(3, voice)
+	window.add_sprite(9, voice_page)
+	player.vm.call_stack.append(VM.StackFrame.new("ConfigWindow::voiceDetails"))
+	player._sync_host_window_canvas()
+	var voice_control := (player.host_sprite_controls[voice.get_instance_id()] as Control).get_node("NativeButton") as TextureButton
+	window.focus_sprite(voice)
+	player._sync_host_window_canvas()
+	_expect(voice_control.has_focus() and config_control.disabled and story_control.disabled, "Nested modal owns all keyboard and pointer interaction")
+	config_control.focus_entered.emit()
+	config_control.pressed.emit()
+	_expect(window.focused_sprite == voice and not host.has_pending_commands(), "A stale focus or pressed signal cannot escape the front scope")
+
+	window.detach_sprite(voice_page)
+	player.vm.call_stack.pop_back()
+	player._sync_host_window_canvas()
+	_expect(config_control.has_focus() and story_control.disabled and not config_control.disabled, "Closing the nested modal restores the preceding eligible focus")
+	window.detach_sprite(config_page)
+	player.vm.call_stack.pop_back()
+	player._sync_host_window_canvas()
+	_expect(story_control.has_focus() and not story_control.disabled, "Returning to Story restores the Story focus")
 	window.detach_all_sprites()
 	player._sync_host_window_canvas()
 
