@@ -994,6 +994,26 @@ func _input(event: InputEvent) -> void:
 		last_host_input_was_pointer = false
 
 
+	# The script owns its modal stack. Capture cancel before a focused
+	# Godot Control can eat Esc, including a press/release between frames.
+	var wants_cancel: bool = (
+		(event is InputEventKey and event.pressed and not event.echo and event.keycode == KEY_ESCAPE)
+		or (event is InputEventMouseButton and event.pressed and event.button_index == MOUSE_BUTTON_RIGHT)
+	)
+	if not wants_cancel or host == null or vm == null or vm.data_vars.size() <= 4:
+		return
+	if is_config_open or is_voice_details_open or is_save_load_open or is_appreciation_open or (confirm_panel != null and confirm_panel.visible):
+		return
+	var window: Variant = vm.data_vars[4].get("value", null)
+	if window is CsxHostClass.HostWindow:
+		for index in range(vm.call_stack.size() - 1, -1, -1):
+			var frame = vm.call_stack[index]
+			if frame.name == "ConfigWindow::voiceDetails" or frame.name == "ConfigWindow::run":
+				host.queue_native_config_cancel(window.get_instance_id(), frame, frame.name == "ConfigWindow::voiceDetails")
+				get_viewport().set_input_as_handled()
+				return
+
+
 func _gui_input(event: InputEvent) -> void:
 	if is_title_mode or is_save_load_open or (confirm_panel != null and confirm_panel.visible) or is_appreciation_open or (cg_fullscreen_panel != null and cg_fullscreen_panel.visible) or is_config_open or is_voice_details_open:
 		return

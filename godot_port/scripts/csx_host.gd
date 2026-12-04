@@ -99,6 +99,9 @@ var auto_advance: bool = false
 var advance_requested: bool = false
 var advance_ticks: int = 0
 var skip_input_pending: bool = false
+var _native_config_cancel_owner: int = -1
+var _native_config_cancel_frame: WeakRef
+var _native_config_cancel_is_popup := false
 var advance_query_count: int = 0
 # -1 is a legacy wait with no known HostWindow owner.
 var _input_wait_window_id: int = -1
@@ -649,8 +652,15 @@ class HostInputFilter extends RefCounted:
 	func get_stick_position(_vec_ref: Variant, _dev: int = 0) -> int:
 		return 0
 
-	func is_joy_button_pushing(key: int, _dev: int = 0) -> int:
-		return -1 if _is_button_pressed(key) else 0
+	func is_joy_button_pushing(mask: int, _dev: int = 0) -> int:
+		var remaining := mask & 0xffffffff
+		var index := 0
+		while remaining != 0:
+			if (remaining & 1) != 0 and _is_button_pressed(index):
+				return -1
+			remaining >>= 1
+			index += 1
+		return 0
 
 	func _native_dispatch_window_id() -> int:
 		var target_window: Variant = window_ref
@@ -660,19 +670,28 @@ class HostInputFilter extends RefCounted:
 			return target_window.get_instance_id()
 		return -1
 
-	func get_joy_button_pushed(key: int, _dev: int = 0, during_activation: bool = false, window_id: int = -1) -> int:
+	func get_joy_button_pushed(mask: int, _dev: int = 0, during_activation: bool = false, window_id: int = -1) -> int:
+		# Cotopha polls flags (1=advance, 2=cancel, 4=skip). The input XML
+		# numbers the individual buttons from zero, not by flag value.
+		var pushed := 0
 		if host != null:
 			var dispatch_window_id := window_id if window_id != -1 else _native_dispatch_window_id()
-			var host_result := host.poll_advance_button(key, during_activation, dispatch_window_id)
-			if host_result != 0:
-				joy_buttons[key] = _is_button_pressed(key)
-				return host_result
-		var pressed := _is_button_pressed(key)
-		var was_pressed := bool(joy_buttons.get(key, false))
-		joy_buttons[key] = pressed
-		# Entis exposes a press count here, not a CSX Boolean. Original code
-		# compares GetJoyButtonPushed(...) > 0, so a pressed edge must be positive.
-		return 1 if pressed and not was_pressed else 0
+			pushed = host.poll_advance_button(mask, during_activation, dispatch_window_id)
+		var physical_edges := 0
+		var remaining := mask & 0xffffffff
+		var index := 0
+		while remaining != 0:
+			if (remaining & 1) != 0:
+				var pressed := _is_button_pressed(index)
+				var was_pressed := bool(joy_buttons.get(index, false))
+				joy_buttons[index] = pressed
+				if pressed and not was_pressed:
+					physical_edges += 1
+			remaining >>= 1
+			index += 1
+		# A short click can both start and end between VM polls. Avoid
+		# reporting it twice when the captured edge is also still held.
+		return maxi(pushed, physical_edges)
 
 	func flush_joy_button_pushed(_dev: int = 0, _key: int = -1) -> int:
 		if host != null:
@@ -2970,11 +2989,40 @@ class HostFile extends RefCounted:
 		return 0
 
 
+func queue_native_config_cancel(window_id: int, modal_frame: RefCounted, is_popup: bool = false) -> void:
+	if runtime_shutdown or window_id == -1 or modal_frame == null:
+		return
+	_native_config_cancel_owner = window_id
+	_native_config_cancel_frame = weakref(modal_frame)
+	_native_config_cancel_is_popup = is_popup
+	if is_waiting_input and (_input_wait_window_id == -1 or _input_wait_window_id == window_id):
+		is_waiting_input = false
+
+
+func clear_native_config_cancel() -> void:
+	_native_config_cancel_owner = -1
+	_native_config_cancel_frame = null
+	_native_config_cancel_is_popup = false
+
+
+# The original voiceDetails loop exits on InputFilter.GetJoyButtonPushed(5),
+# not the parent window's cancel flag. Scope this optional Escape shortcut
+# to that exact frame so it can neither advance Story nor dismiss the parent.
+func consume_native_voice_details_cancel(modal_frame: RefCounted) -> bool:
+	if not _native_config_cancel_is_popup or _native_config_cancel_frame == null or _native_config_cancel_frame.get_ref() != modal_frame:
+		return false
+	clear_native_config_cancel()
+	return true
 
 
 func poll_advance_button(key: int, during_activation: bool, window_id: int = -1) -> int:
 	if during_activation:
 		yield_for_sprite_activation = true
+	if key == 2 and not _native_config_cancel_is_popup and window_id != -1 and window_id == _native_config_cancel_owner:
+		var live_frame := _native_config_cancel_frame != null and _native_config_cancel_frame.get_ref() != null
+		clear_native_config_cancel()
+		if live_frame:
+			return 1
 	if key == 4:
 		var skip_pressed := skip_input_pending
 		skip_input_pending = false
@@ -3108,6 +3156,7 @@ func begin_command_scope(context_id: String) -> int:
 	if runtime_shutdown:
 		return -1
 	var scope := _command_events.begin_scope(context_id)
+	clear_native_config_cancel()
 	native_command_dispatch_windows.clear()
 	clear_command_cursor_override()
 	command_overflow_reported = false

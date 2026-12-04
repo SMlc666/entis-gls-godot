@@ -2138,6 +2138,10 @@ func _dispatch_input_filter_method(flt: CsxHostClass.HostInputFilter, method: St
 		"GetJoyButtonPushed":
 			var key := int(args[0]) if args.size() > 0 else 0
 			var dev := int(args[1]) if args.size() > 1 else 0
+			if key == 5 and flt.host != null and not call_stack.is_empty():
+				var frame: StackFrame = call_stack.back()
+				if frame.name == "ConfigWindow::voiceDetails" and flt.host.consume_native_voice_details_cancel(frame):
+					return 1
 			return flt.get_joy_button_pushed(key, dev, _is_polling_sprite_activation())
 		"FlushJoyButtonPushed":
 			var dev := int(args[0]) if args.size() > 0 else 0

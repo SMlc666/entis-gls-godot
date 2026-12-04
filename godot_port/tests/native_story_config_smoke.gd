@@ -151,12 +151,49 @@ func _run() -> void:
 		await _fail_after_cleanup(player, save_dir, original_hashes, failure_message)
 		return
 
+	var details_entry := _find_button(config_page.children, "ID_VOICE_DETAILS")
+	var details_wrap: Control = player.host_sprite_controls.get(details_entry.get_instance_id(), null) if details_entry != null else null
+	var details_btn := details_wrap.get_node_or_null("NativeButton") as TextureButton if details_wrap != null else null
+	if details_btn == null:
+		await _fail_after_cleanup(player, save_dir, original_hashes, "Original Config has no projected individual voice entry")
+		return
+	details_btn.pressed.emit()
+	var details: CsxHostClass.HostSprite = null
+	# The original entry activation runs before GetJoyButtonPushed/flush.
+	# Wait for the popup to reach its input loop, not merely exist in the tree.
+	for frame in range(120):
+		await create_timer(0.016).timeout
+		details = _find_form_page(story_window.root_sprites, "ID_PAGE_VOICE_DETAILS")
+		if details != null and _stack_has(player.vm.call_stack, "ConfigWindow::voiceDetails") and player.vm.ip >= 235043 and player.vm.ip <= 235283:
+			break
+	if details == null or not _stack_has(player.vm.call_stack, "ConfigWindow::voiceDetails"):
+		await _fail_after_cleanup(player, save_dir, original_hashes, "Original CSX did not enter voiceDetails")
+		return
+	_send_escape_tap()
+	for frame in range(120):
+		await create_timer(0.016).timeout
+		if not _stack_has(player.vm.call_stack, "ConfigWindow::voiceDetails"):
+			break
+	if _stack_has(player.vm.call_stack, "ConfigWindow::voiceDetails") or not _stack_has(player.vm.call_stack, NATIVE_CONFIG_RUN) or player.config_panel.visible:
+		await _fail_after_cleanup(player, save_dir, original_hashes, "A quick viewport Esc must close only the top original CSX voiceDetails, without creating the fallback Config; pc=%d wait=%s owner=%d stack=%s" % [player.vm.ip, player.host.is_waiting_input, player.host._native_config_cancel_owner, _stack_names(player.vm.call_stack)])
+		return
+
 	await _cleanup(player, save_dir)
 	if not _original_inputs_unchanged(original_hashes):
 		_fail("Original CSX or NOA inputs changed during the read-only Story ConfigWindow smoke")
 		return
-	print("PASS Original Story ID_CONFIG -> AdvScreen::hitret -> ConfigWindow::run -> visible ID_PAGE_CONFIG; event ownership, dispatch wait, and optional .mio probe verified; original hashes unchanged")
+	print("PASS Original Story ID_CONFIG -> AdvScreen::hitret -> ConfigWindow::run -> visible ID_PAGE_CONFIG; event ownership, dispatch wait, optional .mio probe and top-only Escape verified; original hashes unchanged")
 	quit(0)
+
+func _send_escape_tap() -> void:
+	var press := InputEventKey.new()
+	press.keycode = KEY_ESCAPE
+	press.pressed = true
+	root.push_input(press)
+	var release := press.duplicate() as InputEventKey
+	release.pressed = false
+	root.push_input(release)
+
 
 func _find_button(sprites: Array, button_id: String) -> CsxHostClass.HostSprite:
 	for sprite: Variant in sprites:
