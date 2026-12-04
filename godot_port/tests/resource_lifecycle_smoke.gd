@@ -3,6 +3,24 @@ extends SceneTree
 const CsxHostClass = preload("res://scripts/csx_host.gd")
 
 
+class CachedAnimationHost extends CsxHostClass:
+	var cached_sequence: Array[int] = [0, 1, 0]
+	var cached_frames: Array[Image] = [
+		Image.create(2, 2, false, Image.FORMAT_RGBA8),
+		Image.create(2, 2, false, Image.FORMAT_RGBA8),
+	]
+
+	func load_image(_filename: String, _archive_hint: String = "") -> Dictionary:
+		# Like a cache hit in CsxHost: a new dictionary with shared values.
+		return {
+			"ok": true,
+			"image": cached_frames[0],
+			"frames": cached_frames,
+			"frame_sequence": cached_sequence,
+			"total_time_ms": 120,
+		}
+
+
 func _initialize() -> void:
 	call_deferred("_run")
 
@@ -39,8 +57,49 @@ func _run() -> void:
 		_fail("HostResource.Release is not idempotent")
 		return
 
-	print("PASS HostResource.Release clears decoded image/texture/frame references and is idempotent")
+	if not _check_frame_array_ownership():
+		return
+	print("PASS HostResource.Release clears owned frame arrays without corrupting peers or cached sequences")
 	quit(0)
+
+
+func _check_frame_array_ownership() -> bool:
+	var host := CachedAnimationHost.new()
+	var first := CsxHostClass.HostResource.new("", "", -1, 0, 0, host)
+	var second := CsxHostClass.HostResource.new("", "", -1, 0, 0, host)
+	var third := CsxHostClass.HostResource.new("", "", -1, 0, 0, host)
+	var expected: Array[int] = [0, 1, 0]
+	if first.load_image("animation.eri") != 1 or second.load_image("animation.eri") != 1:
+		_fail("Animated resource fixture should load through HostResource")
+		return false
+	first.release()
+	var cache_isolated := (
+		host.cached_sequence == expected and second.image_frame_sequence == expected
+		and third.load_image("animation.eri") == 1 and third.image_frame_sequence == expected
+	)
+	if not cache_isolated:
+		printerr("FAIL Releasing one resource changed a cached or peer frame sequence")
+
+	var source := CsxHostClass.HostResource.new()
+	source.texture = ImageTexture.new()
+	source.image_frames.append(host.cached_frames[0])
+	source.image_frame_sequence.assign(expected)
+	var destination := CsxHostClass.HostResource.new()
+	var staged_refs_shared := (
+		host._commit_staged_root(destination, source)
+		and destination.image_frames.size() == 1
+		and destination.image_frames[0] == source.image_frames[0]
+		and destination.texture == source.texture
+	)
+	destination.release()
+	var staged_isolated := staged_refs_shared and source.image_frames.size() == 1 and source.image_frame_sequence == expected
+	if not staged_isolated:
+		printerr("FAIL Releasing the staged destination changed the source arrays or copied its textures")
+	host.shutdown_runtime()
+	if not cache_isolated or not staged_isolated:
+		quit(1)
+		return false
+	return true
 
 
 func _fail(message: String) -> void:

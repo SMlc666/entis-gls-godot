@@ -232,7 +232,11 @@ class HostResource extends RefCounted:
 				image_frames.clear()
 				for frame in res.get("frames", [image]):
 					image_frames.append((frame as Image).duplicate())
-				image_frame_sequence = res.get("frame_sequence", [])
+				# The decode cache shares its frame sequence across callers.
+				# Releasing this resource must not clear that shared Array.
+				var owned_sequence: Array[int] = []
+				owned_sequence.assign(res.get("frame_sequence", []))
+				image_frame_sequence = owned_sequence
 				image_total_time_ms = int(res.get("total_time_ms", 0))
 				return 1
 		return 0
@@ -4671,8 +4675,9 @@ func _commit_staged_root(target: Variant, staged: Variant) -> bool:
 		destination.audio_channel = source.audio_channel
 		destination.image = source.image
 		destination.texture = source.texture
-		destination.image_frames = source.image_frames
-		destination.image_frame_sequence = source.image_frame_sequence
+		# Keep resource-owned containers; retain existing Image/Texture objects.
+		destination.image_frames = source.image_frames.duplicate()
+		destination.image_frame_sequence = source.image_frame_sequence.duplicate()
 		destination.image_total_time_ms = source.image_total_time_ms
 		destination.host = runtime_host
 		return true
