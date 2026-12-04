@@ -22,6 +22,12 @@ static func encode_system_save(payload: Variant) -> Dictionary:
 	return _encode_context(payload)
 
 
+static func encode_config_save(payload: Variant) -> Dictionary:
+	if not payload is Dictionary or payload.get("__type__") != "CsxInstance" or payload.get("class_name") != "ConfigDataBase" or not payload.get("fields") is Dictionary:
+		return _fail("Config export requires the serialized ConfigDataBase.")
+	return _encode_context(payload)
+
+
 static func _encode_context(payload: Dictionary) -> Dictionary:
 	var packed := pack_payload(payload)
 	if not packed.get("ok", false):

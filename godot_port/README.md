@@ -93,6 +93,8 @@ godot --headless --audio-driver Dummy --path godot_port \
 
 存档 smoke 使用独立的 `user://test_saves/` 目录，不应写入正式 `user://saves`。原始游戏归档应在涉及资源验证的操作前后保持相同 SHA-256。
 
+将已核验原版的设置单独迁入或导出时，见[原版配置迁移](docs/native-config-transfer.md)。工具只输出到新目录，不覆盖现有资料。
+
 ## 无原始游戏资源的 GitHub Actions 回归
 
 [`.github/workflows/asset-free-runtime.yml`](../.github/workflows/asset-free-runtime.yml) 在 Linux x86_64 上运行两条隔离 job：23 个显式扩展无关合成 fixture，以及构建进程内 codec 后的 2 个 native-only 合成 fixture。CI 不下载或暂存商业游戏资源；codec job 只抓取 `codec_build_sources.sh` 固定的公开源码 revisions。
