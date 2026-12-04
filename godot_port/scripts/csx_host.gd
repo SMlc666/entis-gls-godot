@@ -1347,6 +1347,7 @@ class HostSprite extends RefCounted:
 	var tone_filter: HostToneFilter = null
 	var button_image_sources: Dictionary = {}
 	var is_activating: bool = false
+	var activation_generation := 0
 	var activation_duration_ms: float = 0.0
 	var activation_elapsed_ms: float = 0.0
 	var activation_start_alpha: int = 0
@@ -1362,12 +1363,18 @@ class HostSprite extends RefCounted:
 			return _parent_sprite_ref.get_ref() as HostSprite if _parent_sprite_ref != null else null
 		set(value):
 			_parent_sprite_ref = weakref(value) if value != null else null
-	var _root_window_ref: WeakRef = null
+	var _root_window_ref: WeakRef
+	var _window_exit_input_guard: WeakRef
+	var window_attachment_generation := 0
 	var root_window: Variant:
 		get:
 			return _root_window_ref.get_ref() if _root_window_ref != null else null
 		set(value):
+			if (_root_window_ref.get_ref() if _root_window_ref != null else null) == value:
+				return
 			_root_window_ref = weakref(value) if value != null else null
+			window_attachment_generation += 1
+			_window_exit_input_guard = null
 	var form_resources: HostResourceManager
 	var text_content: String = ""
 	var message_style: Dictionary = {}
@@ -1481,12 +1488,27 @@ class HostSprite extends RefCounted:
 			target.is_enabled = enabled
 		return 0
 
+	# The transient guard must not change the original script's Enable state;
+	# ownership/activation replacement removes it without restoring stale data.
+	func set_window_exit_input_guard(request: RefCounted) -> void:
+		_window_exit_input_guard = weakref(request)
+
+	func clear_window_exit_input_guard(request: RefCounted) -> void:
+		if _window_exit_input_guard != null and _window_exit_input_guard.get_ref() == request:
+			_window_exit_input_guard = null
+
+	func _is_exiting_window() -> bool:
+		return _window_exit_input_guard != null and _window_exit_input_guard.get_ref() != null
+
+	func is_locally_input_enabled() -> bool:
+		return is_enabled and not _is_exiting_window()
+
 	# Input inherits disabled ancestors, while IsEnabled still reports the
 	# local script property. Popups registered as separate roots are unaffected.
 	func is_effectively_input_enabled() -> bool:
 		var sprite: HostSprite = self
 		while sprite != null:
-			if not sprite.is_enabled:
+			if not sprite.is_locally_input_enabled():
 				return false
 			sprite = sprite.parent_sprite
 		return true
@@ -1668,7 +1690,12 @@ class HostSprite extends RefCounted:
 		activation_start_alpha = get_blend_degree()
 		activation_elapsed_ms = 0.0
 
+	func invalidate_activation_lease() -> void:
+		activation_generation += 1
+		_window_exit_input_guard = null
+
 	func begin_activation(duration: Variant, action_type: int = 0) -> void:
+		invalidate_activation_lease()
 		activation_start_alpha = get_blend_degree()
 		activation_end_alpha = clampi(activation_target_alpha, 0, 256)
 		activation_durations.clear()
@@ -2048,7 +2075,7 @@ class HostSprite extends RefCounted:
 			return false
 		var ancestor: HostSprite = self
 		while ancestor != null:
-			if not ancestor.is_visible or ancestor.transparency >= 256:
+			if not ancestor.is_visible or ancestor.transparency >= 256 or ancestor._is_exiting_window():
 				return false
 			ancestor = ancestor.parent_sprite
 		return true
@@ -3257,6 +3284,24 @@ func flush_window_commands(window_id: int) -> int:
 
 func flush_sprite_commands(sprite_id: int) -> int:
 	return _command_events.flush_source_sprite(sprite_id, _command_events.scope_generation)
+
+
+## A native window can contain several roots in one command scope. Drop only
+## pending events originating inside the exiting root, not the parent's events.
+func flush_sprite_subtree_commands(root: HostSprite) -> void:
+	var inspected: Dictionary[int, bool] = {}
+	for queued: Dictionary in pending_commands_snapshot():
+		var source_id := int(queued.get("source_sprite_id", -1))
+		if source_id == -1 or inspected.has(source_id):
+			continue
+		inspected[source_id] = true
+		var source_ref: WeakRef = runtime_sprites.get(source_id)
+		var sprite := source_ref.get_ref() as HostSprite if source_ref != null else null
+		while sprite != null:
+			if sprite == root:
+				flush_sprite_commands(source_id)
+				break
+			sprite = sprite.parent_sprite
 
 
 func push_command(
@@ -4857,6 +4902,7 @@ func _commit_staged_root(target: Variant, staged: Variant) -> bool:
 		destination.animation_turn_sequence = source.animation_turn_sequence
 		destination.animation_rewind_sequence = source.animation_rewind_sequence
 		destination.animation_view_frame = source.animation_view_frame
+		destination.invalidate_activation_lease()
 		destination.is_activating = source.is_activating
 		destination.activation_duration_ms = source.activation_duration_ms
 		destination.activation_elapsed_ms = source.activation_elapsed_ms

@@ -18,6 +18,13 @@ const MAX_VM_OBJECT_FIELDS := 65536
 const MAX_VM_ARRAY_ENTRIES := 65536
 const MAX_SYNC_STEPS := 10000000
 const MAX_SYNC_NESTED_DEPTH := 32
+const MAX_DETACH_ACTIVATION_MS := 1000.0
+const DETACH_WATCHDOG_USEC := 1500000
+# Delaying DetachSprite changes when CSX continues. Opt in only after observing
+# a one-shot closing activation followed by immediate detach on the real path.
+const DEFERRED_WINDOW_DETACH_PAGES := {
+	"ConfigWindow::voiceDetails": ["ID_PAGE_VOICE_DETAILS"],
+}
 
 const OPCODES := ["new", "free", "load", "store", "enter", "leave", "jump", "cjump", "call", "return", "element", "element_indirect", "operate", "unary", "compare"]
 const TYPES := ["object", "reference", "array", "hash", "integer", "real", "string"]
@@ -193,6 +200,29 @@ class StackFrame extends RefCounted:
 		return null
 
 
+class DeferredWindowDetach extends RefCounted:
+	var frame_ref: WeakRef
+	var window_ref: WeakRef
+	var sprite_ref: WeakRef
+	var attachment_generation: int
+	var activation_generation: int
+	var deadline_usec: int
+
+	func _init(frame: StackFrame, window: CsxHostClass.HostWindow, sprite: CsxHostClass.HostSprite, deadline: int) -> void:
+		frame_ref = weakref(frame)
+		window_ref = weakref(window)
+		sprite_ref = weakref(sprite)
+		attachment_generation = sprite.window_attachment_generation
+		activation_generation = sprite.activation_generation
+		deadline_usec = deadline
+
+	func still_owns(window: CsxHostClass.HostWindow, sprite: CsxHostClass.HostSprite) -> bool:
+		return (window != null and sprite != null and sprite.root_window == window
+			and sprite.window_attachment_generation == attachment_generation
+			and sprite.activation_generation == activation_generation
+			and window.root_sprites.has(sprite))
+
+
 static func is_truthy(val: Variant) -> bool:
 	if val == null:
 		return false
@@ -244,9 +274,7 @@ var executed_instructions: int = 0
 var max_call_depth: int = 1000
 var cooperative_sleep_deadline_usec: int = 0
 var cooperative_yield_requested: bool = false
-var _voice_close_window: WeakRef
-var _voice_close_sprite: WeakRef
-var _voice_close_was_enabled := true
+var _pending_window_detach: DeferredWindowDetach
 var awaiting_host_confirmation: bool = false
 var host_confirmation_resolved: bool = false
 var host_confirmation_result: Variant = 0
@@ -265,7 +293,7 @@ func _init(p_host: CsxHostClass = null) -> void:
 ## not be resumed. It severs reachable CSX container/object references before
 ## dropping VM roots so RefCounted cycles among those values can be released.
 func shutdown_runtime() -> void:
-	_finish_voice_details_detach()
+	_finish_deferred_window_detach()
 	if host != null and host.has_method("resolve_confirmation"):
 		host.call("resolve_confirmation", 0)
 	var visited: Array[Variant] = []
@@ -757,7 +785,7 @@ func start_entry(func_name: String, args: Array = []) -> bool:
 	if not _is_instruction_boundary(address):
 		last_error = "脚本入口不是有效指令边界：0x%X" % address
 		return false
-	_finish_voice_details_detach()
+	_finish_deferred_window_detach()
 	if awaiting_host_confirmation and not host_confirmation_resolved:
 		host.resolve_confirmation(0)
 	awaiting_host_confirmation = false
@@ -883,13 +911,9 @@ func resolve_host_confirmation(result: int) -> bool:
 
 
 func refresh_cooperative_sleep() -> bool:
-	if not is_synchronous_call and _voice_close_sprite != null:
-		var sprite := _voice_close_sprite.get_ref() as CsxHostClass.HostSprite
-		var window := _voice_close_window.get_ref() as CsxHostClass.HostWindow
-		if sprite != null and window != null and sprite.root_window == window and sprite.is_activating and host != null and host.active_sprites.has(sprite.get_instance_id()):
-			cooperative_yield_requested = true
-			return true
-		_finish_voice_details_detach()
+	if not is_synchronous_call and _refresh_deferred_window_detach():
+		cooperative_yield_requested = true
+		return true
 	if cooperative_sleep_deadline_usec <= 0:
 		cooperative_yield_requested = false
 		return false
@@ -2574,42 +2598,67 @@ func _dispatch_file_method(file: CsxHostClass.HostFile, method: String, args: Ar
 			return null
 
 
-# This original popup starts its one-shot closing activation and requests
-# DetachSprite in the same batch. Yield that specific continuation, keeping
-# both modal input and the original fade timeline until the owned page exits.
-func _defer_voice_details_detach(window: CsxHostClass.HostWindow, value: Variant) -> bool:
-	if is_synchronous_call or call_stack.is_empty() or call_stack.back().name != "ConfigWindow::voiceDetails":
+func _allows_deferred_window_detach(frame_name: String, page_id: String) -> bool:
+	return page_id in DEFERRED_WINDOW_DETACH_PAGES.get(frame_name, [])
+
+
+func _has_live_activation(sprite: CsxHostClass.HostSprite) -> bool:
+	if host == null or sprite.host != host or not sprite.is_activating:
+		return false
+	var active_ref: WeakRef = host.active_sprites.get(sprite.get_instance_id())
+	return active_ref != null and active_ref.get_ref() == sprite
+
+
+func _defer_window_detach(window: CsxHostClass.HostWindow, value: Variant) -> bool:
+	if is_synchronous_call or _pending_window_detach != null or call_stack.is_empty() or window.host != host:
 		return false
 	var sprite := value as CsxHostClass.HostSprite if value is CsxHostClass.HostSprite else null
+	var frame := call_stack.back() as StackFrame
 	if (
 		sprite == null or sprite.root_window != window or not window.root_sprites.has(sprite)
-		or str(sprite.fields.get("form_page_id", "")) != "ID_PAGE_VOICE_DETAILS"
-		or not sprite.is_activating or sprite.activation_action_type != 0
+		or not _allows_deferred_window_detach(frame.name, str(sprite.fields.get("form_page_id", "")))
+		or not _has_live_activation(sprite) or sprite.activation_action_type != 0
 		or not sprite.activation_fade_enabled or sprite.activation_end_alpha != 256
-		or sprite.activation_duration_ms <= 0.0 or sprite.activation_duration_ms > 1000.0
-		or host == null or not host.active_sprites.has(sprite.get_instance_id())
+		or not is_finite(sprite.activation_duration_ms)
+		or sprite.activation_duration_ms <= 0.0 or sprite.activation_duration_ms > MAX_DETACH_ACTIVATION_MS
 	):
 		return false
-	_voice_close_window = weakref(window)
-	_voice_close_sprite = weakref(sprite)
-	_voice_close_was_enabled = sprite.is_enabled
-	sprite.enable(false)
+	_pending_window_detach = DeferredWindowDetach.new(frame, window, sprite, Time.get_ticks_usec() + DETACH_WATCHDOG_USEC)
+	sprite.set_window_exit_input_guard(_pending_window_detach)
+	host.flush_sprite_subtree_commands(sprite)
 	cooperative_yield_requested = true
 	return true
 
 
-func _finish_voice_details_detach() -> void:
-	if _voice_close_sprite == null:
+func _refresh_deferred_window_detach() -> bool:
+	var pending := _pending_window_detach
+	if pending == null:
+		return false
+	var window := pending.window_ref.get_ref() as CsxHostClass.HostWindow
+	var sprite := pending.sprite_ref.get_ref() as CsxHostClass.HostSprite
+	if (pending.still_owns(window, sprite) and not call_stack.is_empty()
+		and pending.frame_ref.get_ref() == call_stack.back() and _has_live_activation(sprite)
+		and Time.get_ticks_usec() < pending.deadline_usec):
+		return true
+	_finish_deferred_window_detach()
+	return false
+
+
+func _finish_deferred_window_detach() -> void:
+	var pending := _pending_window_detach
+	if pending == null:
 		return
-	var sprite := _voice_close_sprite.get_ref() as CsxHostClass.HostSprite
-	var window := _voice_close_window.get_ref() as CsxHostClass.HostWindow
-	_voice_close_sprite = null
-	_voice_close_window = null
-	if sprite != null and window != null and sprite.root_window == window:
+	_pending_window_detach = null
+	var window := pending.window_ref.get_ref() as CsxHostClass.HostWindow
+	var sprite := pending.sprite_ref.get_ref() as CsxHostClass.HostSprite
+	# Finishing is an exact lease: a moved, re-attached, or reanimated sprite
+	# belongs to its new continuation even if it is the same object.
+	if pending.still_owns(window, sprite):
 		if sprite.is_activating:
 			sprite.flush_activation()
 		window.detach_sprite(sprite)
-		sprite.enable(_voice_close_was_enabled)
+	if sprite != null:
+		sprite.clear_window_exit_input_guard(pending)
 
 
 func _dispatch_window_method(win: CsxHostClass.HostWindow, method: String, args: Array) -> Variant:
@@ -2625,7 +2674,7 @@ func _dispatch_window_method(win: CsxHostClass.HostWindow, method: String, args:
 				win.add_sprite(_to_int(args[0]), args[1])
 			return 0
 		"DetachSprite":
-			if args.size() > 0 and not _defer_voice_details_detach(win, args[0]):
+			if args.size() > 0 and not _defer_window_detach(win, args[0]):
 				win.detach_sprite(args[0])
 			return 0
 		"DetachAllSprite":
