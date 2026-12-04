@@ -2984,24 +2984,32 @@ class HostWindow extends RefCounted:
 					return active_filter.flush_joy_button_pushed()
 		return 0
 
-	func flush_command_queue(_flag: int = -1) -> int:
-		# This queue contains complete UI commands already received by Godot,
-		# not raw OS input waiting to be sampled. Dropping it here races clicks
-		# against the original CSX poll/flush loop. Runtime page transitions use
-		# begin_command_scope(); this API is kept separate until its original
-		# Entis semantics are confirmed against the native runtime.
+	var command_queue_enabled := true
+
+	func flush_command_queue(flag: int = -1) -> int:
+		# Native Window::FlushCommandQueue (0x4481F0 -> 0x45B9E0)
+		# toggles future native command admission and clears only this window.
+		command_queue_enabled = flag != 0
+		if host != null:
+			var window_id := get_instance_id()
+			host.flush_window_commands(window_id)
+			host.clear_native_command_dispatch(window_id)
 		return 0
 
-	func get_command(p_cmd: Variant = null, _p1: int = 0, _p2: int = 0, _p3: int = 0, source_guard: Callable = Callable()) -> int:
+	func get_command(p_cmd: Variant = null, _wait_ms: int = -1, consume: int = 1, source_guard: Callable = Callable()) -> int:
 		if host != null:
-			var event: Dictionary = host.pop_command_for_window(get_instance_id())
-			# A sprite click can be queued immediately before opening a modal
-			# on the same HostWindow. Validate upon dispatch, not just at pick.
+			var window_id := get_instance_id()
+			# Godot delivers input between cooperative frames. Do not block its
+			# main thread emulating a native wait; return an empty poll.
+			var event: Dictionary = host.peek_command_for_window(window_id)
 			while not event.is_empty() and source_guard.is_valid():
 				var source_id := int(event.get("source_sprite_id", -1))
 				if source_id == -1 or bool(source_guard.call(source_id)):
 					break
-				event = host.pop_command_for_window(get_instance_id())
+				host.pop_command_for_window(window_id)
+				event = host.peek_command_for_window(window_id)
+			if not event.is_empty() and consume != 0:
+				event = host.pop_command_for_window(window_id)
 			if event.is_empty():
 				host.clear_native_command_dispatch(get_instance_id())
 				return 0
@@ -3019,7 +3027,7 @@ class HostWindow extends RefCounted:
 				var event_cursor: Variant = event.get("cursor_position", null)
 				if event_cursor is Vector2i or event_cursor is Vector2:
 					host.set_command_cursor_override(event_cursor)
-			if p_cmd != null:
+			if p_cmd is Object:
 				if p_cmd.has_method("set_field"):
 					p_cmd.set_field("strID", cmd_id)
 					p_cmd.set_field("strFullID", full_id)
@@ -3455,6 +3463,8 @@ func push_command(
 	var source_window_id := -1
 	if source_window is HostWindow:
 		if source_window.host != self or not runtime_windows.has(source_window.get_instance_id()):
+			return false
+		if not source_window.command_queue_enabled:
 			return false
 		source_window_id = source_window.get_instance_id()
 	if source_sprite is HostSprite:

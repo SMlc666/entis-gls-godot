@@ -34,15 +34,29 @@ func _initialize() -> void:
 		_fail(host, vm, "Accepted Host command must wake the project scheduler and remain queued")
 		return
 
-	# This records the current port policy only. Native FlushCommandQueue semantics
-	# are still unknown and must not be inferred from this self-runtime test.
 	var flush_result: Variant = vm._dispatch_window_method(window, "FlushCommandQueue", [0])
-	if flush_result != 0 or host.pending_command_count() != 1:
-		_fail(host, vm, "Current VM-to-Host dispatch policy should preserve a completed queued UI command")
+	if flush_result != 0 or host.pending_command_count() != 0:
+		_fail(host, vm, "Disabled FlushCommandQueue should clear the target window")
 		return
-
+	if host.push_command("BLOCKED", "", 0, 0, null, window, scope):
+		_fail(host, vm, "A post-flush callback must not enqueue while the target is disabled")
+		return
+	if not host.push_command("OTHER", "", 0, 0, null, other_window, scope):
+		_fail(host, vm, "An unrelated window must remain enabled")
+		return
+	vm._dispatch_window_method(window, "FlushCommandQueue", [-1])
+	if host.pending_command_count() != 1 or not host.has_pending_commands_for_window(other_window.get_instance_id()):
+		_fail(host, vm, "Re-enabling target must preserve other-window events")
+		return
+	host.flush_window_commands(other_window.get_instance_id())
+	if not host.push_command("ID_TEST", "ID_TEST_FULL", 4, 9, Vector2i(17, 23), window, scope):
+		_fail(host, vm, "An enabled window must accept a new command")
+		return
 	var command = CsxVMReader.CsxInstance.new("Command")
-	var get_result: Variant = vm._dispatch_window_method(window, "GetCommand", [command])
+	if vm._dispatch_window_method(window, "GetCommand", [command, 0, 0]) != 1 or host.pending_command_count() != 1 or command.get_field("strID") != "ID_TEST":
+		_fail(host, vm, "A zero final argument peeks without dequeueing")
+		return
+	var get_result: Variant = vm._dispatch_window_method(window, "GetCommand", [command, 0, -1])
 	if get_result != 1 or host.pending_command_count() != 0:
 		_fail(host, vm, "HostWindow GetCommand should consume the queued event exactly once")
 		return
@@ -125,7 +139,7 @@ func _initialize() -> void:
 
 	vm.shutdown_runtime()
 	host.shutdown_runtime()
-	print("PASS VM HostWindow dispatch push -> FlushCommandQueue -> GetCommand integration (self-runtime policy; not native parity)")
+	print("PASS VM HostWindow dispatch push -> FlushCommandQueue -> GetCommand integration (scoped flush/enable and peek/pop)")
 	quit(0)
 
 

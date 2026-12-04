@@ -2725,7 +2725,9 @@ func _dispatch_window_method(win: CsxHostClass.HostWindow, method: String, args:
 			var guard := Callable()
 			if modal != null and win == native_ui_host_window():
 				guard = _modal_allows_queued_source.bind(win, modal.name)
-			return win.get_command(args[0] if args.size() > 0 else null, 0, 0, 0, guard)
+			var wait_ms := _to_int(args[1]) if args.size() > 1 else -1
+			var consume := _to_int(args[2]) if args.size() > 2 else 1
+			return win.get_command(args[0] if args.size() > 0 else null, wait_ms, consume, guard)
 		"FlushCommandQueue":
 			var flg: int = _to_int(args[0]) if args.size() > 0 else -1
 			return win.flush_command_queue(flg)
