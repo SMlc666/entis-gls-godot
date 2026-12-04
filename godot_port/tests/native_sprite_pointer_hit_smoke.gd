@@ -73,6 +73,7 @@ func _test_synthetic_route() -> void:
 	transparent_half.fill_rect(Rect2i(4, 0, 4, 4), Color.TRANSPARENT)
 	var bottom := _new_button(host, 91, "BELOW", opaque)
 	var top := _new_button(host, 92, "ABOVE", transparent_half)
+	top.send_command("", '<basic_flag hit_transparency="false"/>')
 	# Compose a parent transform for the top GUI and CSX rectangle as well.
 	var group := Host.HostSprite.new(93, host)
 	group.is_visible = true
@@ -177,7 +178,9 @@ func _test_original_title_texture(fixture_dir: String) -> void:
 	var scale := projection.size / Vector2(selected.btn_normal_img.get_size())
 	var transparent_point := transform * ((Vector2(transparent_texel) + Vector2(0.5, 0.5)) * scale)
 	var opaque_point := transform * ((Vector2(opaque_texel) + Vector2(0.5, 0.5)) * scale)
-	await _click_and_check(viewport, host, window, transparent_point, "TEST_BELOW", "original title's zero-alpha texel must pass through")
+	await _click_and_check(viewport, host, window, transparent_point, selected.btn_id, "untagged original title button must keep its rectangular click target")
+	selected.send_command("", '<basic_flag hit_transparency="false"/>')
+	await _click_and_check(viewport, host, window, transparent_point, "TEST_BELOW", "an opted-in original title zero-alpha texel must pass through")
 	await _click_and_check(viewport, host, window, opaque_point, selected.btn_id, "original title's opaque texel must queue its original command")
 	print("Original title pointer probe: %s, source image %dx%d, both alpha regions" % [selected.btn_id, selected.btn_normal_img.get_width(), selected.btn_normal_img.get_height()])
 	viewport.free()
