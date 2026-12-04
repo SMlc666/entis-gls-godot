@@ -3235,24 +3235,42 @@ func _host_sprite_has_opaque_surface(sprite: CsxHostClass.HostSprite) -> bool:
 				return false
 		return true
 	if sprite.texture != null:
+		# Updates to an attached resource can reach image pixels before
+		# rendering-server readback. Prefer the exact host source when known.
+		var resource := sprite.attached_resource
+		if resource != null and resource.texture == sprite.texture and resource.image == sprite.image:
+			return _texture_is_opaque(sprite.texture, resource.image)
 		return _texture_is_opaque(sprite.texture)
 	return sprite.fill_back_color and not sprite.children.is_empty()
 
 
-func _texture_is_opaque(texture: Texture2D) -> bool:
+func _texture_is_opaque(texture: Texture2D, source_image: Image = null) -> bool:
 	var texture_id := texture.get_instance_id()
 	var cached: Dictionary = host_texture_opacity_cache.get(texture_id, {})
 	var cached_ref: Variant = cached.get("texture_ref", null)
+	var image_ref: Variant = cached.get("image_ref", null)
 	if cached_ref is WeakRef and cached_ref.get_ref() == texture:
-		return bool(cached.get("opaque", false))
+		if source_image == null or (image_ref is WeakRef and image_ref.get_ref() == source_image):
+			return bool(cached.get("opaque", false))
 	host_texture_opacity_cache_sweep_ticks += 1
 	if host_texture_opacity_cache_sweep_ticks >= 64:
 		host_texture_opacity_cache_sweep_ticks = 0
 		_prune_host_texture_opacity_cache()
-	var image := texture.get_image()
+	var image := source_image if source_image != null else texture.get_image()
 	var opaque := image != null and not image.is_empty() and image.detect_alpha() == Image.ALPHA_NONE
-	host_texture_opacity_cache[texture_id] = {"texture_ref": weakref(texture), "opaque": opaque}
+	host_texture_opacity_cache[texture_id] = {
+		"texture_ref": weakref(texture),
+		"image_ref": weakref(source_image) if source_image != null else null,
+		"opaque": opaque,
+	}
+	var invalidate := _invalidate_host_texture_opacity.bind(texture_id)
+	if not texture.changed.is_connected(invalidate):
+		texture.changed.connect(invalidate, CONNECT_ONE_SHOT)
 	return opaque
+
+
+func _invalidate_host_texture_opacity(texture_id: int) -> void:
+	host_texture_opacity_cache.erase(texture_id)
 
 
 func _prune_host_texture_opacity_cache() -> void:
