@@ -13,8 +13,12 @@ set(GODOTCPP_API_VERSION "4.7" CACHE STRING "Godot GDExtension API version")
 set(GODOTCPP_TARGET "template_release" CACHE STRING "godot-cpp target profile")
 # The codec only registers a RefCounted extension and uses Godot value types.
 # Restrict wrapper generation to its direct API, not the entire engine surface.
-set(GODOTCPP_BUILD_PROFILE "${CMAKE_CURRENT_LIST_DIR}/godot-bindings.json"
-  CACHE FILEPATH "Godot-cpp binding profile for yzk_codec (empty builds all bindings)")
+# The codec uses RefCounted and the variant API, not the full engine class tree.
+# Keep the Android build unmodified until each NDK ABI is verified.
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+  set(GODOTCPP_BUILD_PROFILE "${CMAKE_CURRENT_LIST_DIR}/godot-bindings.json"
+    CACHE FILEPATH "Godot-cpp binding profile for yzk_codec (empty builds all bindings)")
+endif()
 add_subdirectory("${GODOTCPP_SOURCE_DIR}" "${CMAKE_BINARY_DIR}/godot-cpp")
 
 file(GLOB_RECURSE AU_ENTIS_SOURCES CONFIGURE_DEPENDS "${AU_SOURCE_DIR}/src/dec/entis/*.cc")
