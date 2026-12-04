@@ -36,8 +36,8 @@ printf 'synthetic protected CSX fixture\n' > "$GAME_DIR/system/yosuga.csx"
 run_failure_case() {
   local label="$1"
   local godot_bin="$2"
-  local expected_error="$3"
-  local output status run_root
+  local expected_error="$3" watchdog_stage="${4:-}"
+  local output status run_root log hung_pid
   set +e
   output="$(GODOT_BIN="$godot_bin" Y2K_KEEP_TEST_ARTIFACTS=1 "$RUNNER" "$GAME_DIR" 2>&1)"
   status=$?
@@ -77,6 +77,20 @@ run_failure_case() {
     diff -u "$run_root/assets-before.sha256" "$run_root/assets-after-exit.sha256" >&2 || true
     diff -u "$run_root/asset-metadata-before.tsv" "$run_root/asset-metadata-after-exit.tsv" >&2 || true
     return 1
+  fi
+  if [[ -n "$watchdog_stage" ]]; then
+    case "$watchdog_stage" in
+      save) log="$run_root/child1-save.log" ;;
+      restore) log="$run_root/child2-restore.log" ;;
+    esac
+    hung_pid="$(sed -n 's/^SYNTHETIC_HUNG_PID=\([0-9][0-9]*\)$/\1/p' "$log")"
+    if [[ -z "$hung_pid" ]] || kill -0 "$hung_pid" 2>/dev/null \
+        || grep -Fq 'PASS Story save/restore crossed distinct Godot processes' <<< "$output" \
+        || [[ "$watchdog_stage" == save && -e "$run_root/child2-restore.log" ]]; then
+      printf 'FAIL watchdog did not stop the expected child before completing the run: %s\n' "$watchdog_stage" >&2
+      printf '%s\n' "$output" >&2
+      return 1
+    fi
   fi
   printf 'PASS %s failure path rechecked unchanged source content and permission/ownership metadata.\n' "$label"
 }
@@ -198,6 +212,36 @@ if [[ "$status" -eq 0 ]] || ! grep -Fq 'Could not create original game asset met
 fi
 printf 'PASS story runner rejects injected stat failure.\n'
 run_failure_case "child-exit" "/bin/false" "Story save child exited with status"
+
+# Inert stand-ins block at each stage, with a finite fallback in case the
+# runner loses its watchdog. The restore case supplies only synthetic markers
+# and nonempty placeholder files to reach the second process.
+for stage in save restore; do
+  stalled="$FIXTURE_ROOT/godot-stalled-$stage"
+  {
+    printf '#!/usr/bin/env bash\nset -euo pipefail\nhang_stage=%q\n' "$stage"
+    cat <<'STALLED'
+stage="${@: -3:1}"
+if [[ "$stage" == "$hang_stage" ]]; then
+  printf 'SYNTHETIC_HUNG_PID=%s\n' "$$"
+  exec sleep 4
+fi
+[[ "$stage" == save ]]
+save_dir="$XDG_DATA_HOME/synthetic-save"
+mkdir -p -- "$save_dir"
+for file in Save003.dat system.dat story-save-expected.json; do
+  printf 'synthetic\n' > "$save_dir/$file"
+done
+printf 'PASS STORY_SAVE_CHILD CHILD_PID=%s\nCHILD1_SAVE_ABS=%s\nCHILD1_EXPECTED=%s/story-save-expected.json\n' \
+  "$$" "$save_dir" "$save_dir"
+STALLED
+  } > "$stalled"
+  chmod 755 "$stalled"
+  Y2K_STORY_CHILD_TIMEOUT_SECONDS=1 run_failure_case "$stage watchdog" "$stalled" \
+    "Story $stage child exceeded its 1s watchdog" "$stage"
+done
+Y2K_STORY_CHILD_TIMEOUT_SECONDS=0 run_failure_case "invalid watchdog configuration" "/bin/true" \
+  "Y2K_STORY_CHILD_TIMEOUT_SECONDS must be an integer from 1 through 900"
 run_symlink_path_case
 if [[ "$EUID" -eq 0 ]]; then
   set +e

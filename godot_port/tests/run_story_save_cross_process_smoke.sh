@@ -3,6 +3,7 @@ set -euo pipefail
 
 if [[ $# -lt 1 ]]; then
   echo "Usage: $0 <original-game-directory>" >&2
+  echo "Y2K_STORY_CHILD_TIMEOUT_SECONDS bounds each child (1-900 seconds; default 900)." >&2
   exit 2
 fi
 
@@ -231,6 +232,16 @@ if ! command -v "$GODOT_BIN" >/dev/null 2>&1; then
 fi
 GODOT_BIN="$(realpath -e -- "$(command -v "$GODOT_BIN")")"
 
+if ! TIMEOUT_BIN="$(command -v timeout)"; then
+  echo "FAIL GNU timeout is required" >&2
+  exit 2
+fi
+CHILD_TIMEOUT_SECONDS="${Y2K_STORY_CHILD_TIMEOUT_SECONDS-900}"
+if [[ ! "$CHILD_TIMEOUT_SECONDS" =~ ^[1-9][0-9]{0,2}$ ]] || ((CHILD_TIMEOUT_SECONDS > 900)); then
+  echo "FAIL Y2K_STORY_CHILD_TIMEOUT_SECONDS must be an integer from 1 through 900" >&2
+  exit 2
+fi
+
 TEST_USER=""
 TEST_UID="$(id -u)"
 TEST_GID="$(id -g)"
@@ -338,29 +349,23 @@ run_child() {
     echo "FAIL Could not create child log: $log_path" >&2
     return 1
   fi
+  local -a command_line=(
+    env HOME="$RUN_ROOT/home"
+    XDG_CONFIG_HOME="$RUN_ROOT/xdg-config"
+    XDG_DATA_HOME="$RUN_ROOT/xdg-data"
+    XDG_CACHE_HOME="$RUN_ROOT/xdg-cache"
+    GODOT_SILENCE_ROOT_WARNING=1
+    "$TIMEOUT_BIN" --signal=TERM --kill-after=10s "${CHILD_TIMEOUT_SECONDS}s"
+    "$GODOT_BIN" --headless --audio-driver Dummy --path "$PROJECT_COPY"
+    --script "$SCRIPT_COPY" -- "$stage" "$GAME_COPY" "$SAVE_DIR"
+  )
   if [[ "$RUN_AS_UNPRIVILEGED" -eq 1 ]]; then
-    (
-      cd "$PROJECT_COPY"
-      exec runuser -u "$TEST_USER" -- env \
-        HOME="$RUN_ROOT/home" \
-        XDG_CONFIG_HOME="$RUN_ROOT/xdg-config" \
-        XDG_DATA_HOME="$RUN_ROOT/xdg-data" \
-        XDG_CACHE_HOME="$RUN_ROOT/xdg-cache" \
-        GODOT_SILENCE_ROOT_WARNING=1 \
-        "$GODOT_BIN" --headless --audio-driver Dummy --path "$PROJECT_COPY" --script "$SCRIPT_COPY" -- "$stage" "$GAME_COPY" "$SAVE_DIR"
-    )
-  else
-    (
-      cd "$PROJECT_COPY"
-      exec env \
-        HOME="$RUN_ROOT/home" \
-        XDG_CONFIG_HOME="$RUN_ROOT/xdg-config" \
-        XDG_DATA_HOME="$RUN_ROOT/xdg-data" \
-        XDG_CACHE_HOME="$RUN_ROOT/xdg-cache" \
-        GODOT_SILENCE_ROOT_WARNING=1 \
-        "$GODOT_BIN" --headless --audio-driver Dummy --path "$PROJECT_COPY" --script "$SCRIPT_COPY" -- "$stage" "$GAME_COPY" "$SAVE_DIR"
-    )
-  fi > "$log_path" 2>&1 &
+    command_line=(runuser -u "$TEST_USER" -- "${command_line[@]}")
+  fi
+  (
+    cd -- "$PROJECT_COPY" || exit 125
+    exec "${command_line[@]}"
+  ) > "$log_path" 2>&1 &
   LAST_CHILD_PID=$!
 }
 
@@ -381,6 +386,9 @@ set +e
 wait "$CHILD1_RUNNER_PID"
 CHILD1_STATUS=$?
 set -e
+if [[ "$CHILD1_STATUS" -eq 124 ]]; then
+  fail_with_log "Story save child exceeded its ${CHILD_TIMEOUT_SECONDS}s watchdog" "$CHILD1_LOG"
+fi
 if [[ "$CHILD1_STATUS" -ne 0 ]] || ! grep -q '^PASS STORY_SAVE_CHILD ' "$CHILD1_LOG"; then
   fail_with_log "Story save child exited with status $CHILD1_STATUS" "$CHILD1_LOG"
 fi
@@ -417,6 +425,9 @@ set +e
 wait "$CHILD2_RUNNER_PID"
 CHILD2_STATUS=$?
 set -e
+if [[ "$CHILD2_STATUS" -eq 124 ]]; then
+  fail_with_log "Story restore child exceeded its ${CHILD_TIMEOUT_SECONDS}s watchdog" "$CHILD2_LOG"
+fi
 if [[ "$CHILD2_STATUS" -ne 0 ]] || ! grep -q '^PASS STORY_RESTORE_CHILD ' "$CHILD2_LOG"; then
   fail_with_log "Story restore child exited with status $CHILD2_STATUS" "$CHILD2_LOG"
 fi
