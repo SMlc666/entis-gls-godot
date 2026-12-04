@@ -2063,12 +2063,7 @@ func _escape_native_message_brackets(text: String) -> String:
 
 
 func _format_native_message(sprite: CsxHostClass.HostSprite) -> String:
-	var text := _escape_native_message_brackets(sprite.display_text())
-	if not sprite.message_pending or sprite.message_fade_ms <= 0:
-		return text
-	if message_label.custom_effects.is_empty():
-		message_label.install_effect(NativeMessageFadeEffect.new())
-	return "[native_fade interval_ms=%d fade_ms=%d]%s[/native_fade]" % [sprite.message_char_speed_ms, sprite.message_fade_ms, text]
+	return _format_host_message(sprite, message_label)
 
 
 func _clear_native_message_fade_effect() -> void:
@@ -3751,8 +3746,15 @@ func _host_sprite_projection_visible(sprite: CsxHostClass.HostSprite, is_root: b
 func _format_host_message(sprite: CsxHostClass.HostSprite, label: RichTextLabel) -> String:
 	var content := _escape_native_message_brackets(sprite.display_text())
 	if sprite.message_pending and sprite.message_fade_ms > 0:
-		if label.custom_effects.is_empty():
-			label.install_effect(NativeMessageFadeEffect.new())
+		var fade_effect: NativeMessageFadeEffect
+		for effect: RichTextEffect in label.custom_effects:
+			if effect is NativeMessageFadeEffect:
+				fade_effect = effect
+				break
+		if fade_effect == null:
+			fade_effect = NativeMessageFadeEffect.new()
+			label.install_effect(fade_effect)
+		fade_effect.follow_host_message(sprite)
 		return "[native_fade interval_ms=%d fade_ms=%d]%s[/native_fade]" % [sprite.message_char_speed_ms, sprite.message_fade_ms, content]
 	if not label.custom_effects.is_empty():
 		label.custom_effects = []

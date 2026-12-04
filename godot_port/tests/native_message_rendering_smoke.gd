@@ -64,6 +64,9 @@ func _run() -> void:
 		return
 	fade_label.free()
 
+	if not _test_fade_uses_host_timeline(player):
+		quit(1)
+		return
 	if not _test_root_outline(player):
 		quit(1)
 		return
@@ -84,6 +87,44 @@ func _message_sprite(text: String) -> CsxHostClass.HostSprite:
 	sprite.text_content = text
 	sprite.message_style = {"id": MESSAGE_STYLE_ID, "font": {"size": "18"}, "shadow": {"color": "000000H"}}
 	return sprite
+
+
+func _test_fade_uses_host_timeline(player: Node) -> bool:
+	var sprite := _message_sprite("scene already showing")
+	sprite.message_char_speed_ms = 30
+	sprite.message_fade_ms = 90
+	sprite.output_message(sprite.text_content)
+	sprite.advance_message(75.0)
+	var replacement_label := RichTextLabel.new()
+	replacement_label.bbcode_enabled = true
+	player.message_label.text = player._format_native_message(sprite)
+	replacement_label.text = player._format_host_message(sprite, replacement_label)
+	var passes := true
+	for label: RichTextLabel in [player.message_label, replacement_label]:
+		var x := CharFXTransform.new()
+		x.env = {"interval_ms": 30, "fade_ms": 90}
+		x.relative_index = 1
+		x.elapsed_time = 0.001
+		x.color = Color(1.0, 1.0, 1.0, 0.8)
+		var effect: RichTextEffect = label.custom_effects[0]
+		effect.call("_process_custom_fx", x)
+		if not _expect(is_equal_approx(x.color.a, 0.4), "A new message label must not restart a half-faded original glyph (alpha=%f)" % x.color.a):
+			passes = false
+	sprite.advance_message(22.5)
+	var next := CharFXTransform.new()
+	next.env = {"interval_ms": 30, "fade_ms": 90}
+	next.relative_index = 1
+	next.color = Color(1.0, 1.0, 1.0, 0.8)
+	replacement_label.custom_effects[0].call("_process_custom_fx", next)
+	if not _expect(is_equal_approx(next.color.a, 0.6), "Existing glyph effect must advance with HostSprite even without reformatting"):
+		passes = false
+	var sprite_ref: WeakRef = weakref(sprite)
+	sprite = null
+	if not _expect(sprite_ref.get_ref() == null, "Text projection must not own the faded HostSprite"):
+		passes = false
+	replacement_label.free()
+	player._clear_native_message_fade_effect()
+	return passes
 
 
 func _test_root_outline(player: Node) -> bool:
