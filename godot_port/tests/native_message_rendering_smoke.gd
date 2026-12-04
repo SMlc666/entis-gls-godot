@@ -64,6 +64,9 @@ func _run() -> void:
 		return
 	fade_label.free()
 
+	if not _test_caret_layout(player):
+		quit(1)
+		return
 	if not _test_fade_uses_host_timeline(player):
 		quit(1)
 		return
@@ -87,6 +90,42 @@ func _message_sprite(text: String) -> CsxHostClass.HostSprite:
 	sprite.text_content = text
 	sprite.message_style = {"id": MESSAGE_STYLE_ID, "font": {"size": "18"}, "shadow": {"color": "000000H"}}
 	return sprite
+
+
+func _test_caret_layout(player: Node) -> bool:
+	var sprite := _message_sprite("")
+	sprite.size = Vector2i(320, 140)
+	sprite.message_style["arrange"] = {"line_height": 30}
+	sprite.message_char_speed_ms = 20
+	sprite.output_message("Alpha [Beta]!")
+	var first := sprite.get_message_cursor_pos()
+	player._sync_host_sprite(sprite, player.host_window_canvas, {}, false)
+	var wrapper := player.host_sprite_controls[sprite.get_instance_id()] as Control
+	var label := wrapper.get_node("NativeText") as RichTextLabel
+	if not _expect(sprite.message_visible_count == 0 and first.x > 0 and first.y == 0, "A synchronous caret is required before the first reveal tick"):
+		return false
+	label.visible_characters = -1
+	if not _expect(absi(label.get_content_width() - first.x) <= 1, "The measured end must match the projected text width including literal brackets"):
+		return false
+	sprite.output_message("Alpha [Beta]!\n尾")
+	var new_line := sprite.get_message_cursor_pos()
+	if not _expect(new_line.x > 0 and new_line.x < first.x and absi(new_line.y - 30) <= 1, "Explicit CJK tail line needs its own logical caret and authored line height"):
+		return false
+	sprite.size.x = 48
+	sprite.output_message("Alpha [Beta]! More words.")
+	var wrapped := sprite.get_message_cursor_pos()
+	player._sync_host_sprite(sprite, player.host_window_canvas, {}, false)
+	label.visible_characters = -1
+	var last := label.get_line_count() - 1
+	if not _expect(last >= 1 and absi(label.get_line_width(last) - wrapped.x) <= 1 and absi(label.get_line_offset(last) - wrapped.y) <= 1,
+		"Wrapped caret must agree with projected final line: caret=%s line=%d width=%d offset=%d" % [wrapped, last, label.get_line_width(last), label.get_line_offset(last)]):
+		return false
+	sprite.move_message_cursor_pos(3, 7)
+	sprite.flush_message()
+	if not _expect(sprite.get_message_cursor_pos() == Vector2i(3, 7), "Explicit MoveCursorPos survives a reveal flush"):
+		return false
+	sprite.clear_message()
+	return _expect(sprite.get_message_cursor_pos() == Vector2i.ZERO, "Clearing a message resets its insertion point")
 
 
 func _test_fade_uses_host_timeline(player: Node) -> bool:

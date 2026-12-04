@@ -545,6 +545,7 @@ func _build_ui() -> void:
 	message_label.install_effect(NativeMessageFadeEffect.new())
 	message_label.scroll_active = false
 	message_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	message_label.visible_characters_behavior = TextServer.VC_CHARS_AFTER_SHAPING
 	message_label.position = Vector2(39, 38)
 	message_label.size = Vector2(684, 82)
 	message_label.add_theme_font_size_override("normal_font_size", 18)
@@ -3473,6 +3474,7 @@ func _sync_host_sprite(sprite: CsxHostClass.HostSprite, parent: Control, seen: D
 		label.scroll_active = false
 		label.fit_content = false
 		label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+		label.visible_characters_behavior = TextServer.VC_CHARS_AFTER_SHAPING
 		label.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
 		label.mouse_filter = Control.MOUSE_FILTER_IGNORE
 		wrapper.add_child(label)

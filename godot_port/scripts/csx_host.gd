@@ -1,6 +1,8 @@
 extends RefCounted
 class_name CsxHost
 
+const NativeTextStyle = preload("res://scripts/native_text_style.gd")
+
 const AUDIO_PLAY_TYPE_DEVICE := -2147483648
 const AUDIO_PLAY_TYPE_NONE := -1
 const AUDIO_PLAY_TYPE_MUSIC := 0
@@ -1548,6 +1550,7 @@ class HostSprite extends RefCounted:
 
 	func clear_message() -> int:
 		text_content = ""
+		message_cursor_position = Vector2i.ZERO
 		message_pending = false
 		message_visible_count = 0
 		if host != null:
@@ -1559,7 +1562,9 @@ class HostSprite extends RefCounted:
 		flush_message()
 		text_content = text
 		message_elapsed_ms = 0.0
-		var count := display_text().length()
+		var content := display_text()
+		message_cursor_position = NativeTextStyle.message_end(content, size.x, message_style)
+		var count := content.length()
 		message_pending = count > 0 and (message_char_speed_ms > 0 or message_fade_ms > 0)
 		message_visible_count = 0 if message_pending else count
 		if host != null:
