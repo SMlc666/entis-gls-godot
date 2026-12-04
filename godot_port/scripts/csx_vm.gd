@@ -20,11 +20,6 @@ const MAX_SYNC_STEPS := 10000000
 const MAX_SYNC_NESTED_DEPTH := 32
 const MAX_DETACH_ACTIVATION_MS := 1000.0
 const DETACH_WATCHDOG_USEC := 1500000
-# Delaying DetachSprite changes when CSX continues. Opt in only after observing
-# a one-shot closing activation followed by immediate detach on the real path.
-const DEFERRED_WINDOW_DETACH_PAGES := {
-	"ConfigWindow::voiceDetails": ["ID_PAGE_VOICE_DETAILS"],
-}
 
 const OPCODES := ["new", "free", "load", "store", "enter", "leave", "jump", "cjump", "call", "return", "element", "element_indirect", "operate", "unary", "compare"]
 const TYPES := ["object", "reference", "array", "hash", "integer", "real", "string"]
@@ -2599,7 +2594,7 @@ func _dispatch_file_method(file: CsxHostClass.HostFile, method: String, args: Ar
 
 
 func _allows_deferred_window_detach(frame_name: String, page_id: String) -> bool:
-	return page_id in DEFERRED_WINDOW_DETACH_PAGES.get(frame_name, [])
+	return NativeUiModal.defers_active_exit(frame_name, page_id)
 
 
 func _has_live_activation(sprite: CsxHostClass.HostSprite) -> bool:

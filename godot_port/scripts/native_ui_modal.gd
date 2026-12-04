@@ -18,6 +18,7 @@ const MODALS := {
 	},
 	"ConfigWindow::voiceDetails": {
 		"pages": ["ID_PAGE_VOICE_DETAILS"], "cancel_input": FILTER_INPUT, "cancel_key": 5,
+		"defer_active_exit": true,
 	},
 	"HistoryWindow::run": {
 		"pages": ["ID_PAGE_HISTORY"], "cancel_input": FILTER_INPUT, "cancel_key": 5,
@@ -72,3 +73,9 @@ static func cancel_input(frame_name: String) -> StringName:
 
 static func cancel_key(frame_name: String) -> int:
 	return MODALS.get(frame_name, {}).get("cancel_key", -1)
+
+
+static func defers_active_exit(frame_name: String, page_id: String) -> bool:
+	# Changes the point at which CSX resumes after DetachSprite. Opt in
+	# only for a witnessed immediate detach during an authored fade.
+	return bool(MODALS.get(frame_name, {}).get("defer_active_exit", false)) and pages(frame_name).has(page_id)
