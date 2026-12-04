@@ -1044,9 +1044,14 @@ func _native_modal_name() -> String:
 
 
 func _native_window_ready_for_input(window: CsxHostClass.HostWindow) -> bool:
-	return window.accepts_command_ingress() and (
-		not is_title_mode or native_appreciation_mode or window.has_polled_command_scope()
-	)
+	if not window.accepts_command_ingress():
+		return false
+	if is_title_mode and not native_appreciation_mode and not window.has_polled_command_scope():
+		return false
+	var modal := vm.front_native_modal_frame() if vm != null else null
+	# Confirm displays enabled authored sprites during its opening fade,
+	# but flushes before accepting the first Yes/No command.
+	return modal == null or modal.name != "Confirm" or modal.has_native_command_poll
 
 
 func _can_deliver_native_sprite_input(sprite: CsxHostClass.HostSprite) -> bool:

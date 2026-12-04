@@ -170,6 +170,7 @@ class StackFrame extends RefCounted:
 	var block_locals: Array[int] = []
 	var last_new_var_name: String = ""
 	var last_new_stack_size: int = -1
+	var has_native_command_poll := false
 
 	func _init(p_name: String, p_return_ip: int = -1, p_this: Variant = null) -> void:
 		name = p_name
@@ -2761,6 +2762,7 @@ func _dispatch_window_method(win: CsxHostClass.HostWindow, method: String, args:
 			var modal := front_native_modal_frame()
 			var guard := Callable()
 			if modal != null and win == native_ui_host_window():
+				modal.has_native_command_poll = true
 				guard = _modal_allows_queued_source.bind(win, modal.name)
 			var wait_ms := _to_int(args[1]) if args.size() > 1 else -1
 			var consume := _to_int(args[2]) if args.size() > 2 else 1
