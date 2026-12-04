@@ -141,6 +141,27 @@ func _run() -> void:
 	player._sync_host_window_canvas()
 	_expect(not player.adv_temp_controls.has(temp_id) and not player.adv_temp_materials.has(temp_id), "Removing temp from Adv must retire its fallback in the same projection")
 
+	var bustup_manager := VM.CsxInstance.new("BustupManager")
+	adv.set_field("bustupMan", bustup_manager)
+	var bustup := _sprite(host)
+	bustup.texture = sprite.texture
+	bustup_manager.set_field("spr", [bustup])
+	player._sync_host_window_canvas()
+	var bustup_fallback := player.bustup_rects[0]
+	_expect(bustup_fallback.is_visible_in_tree() and bustup_fallback.texture == bustup.texture, "Detached bustup must get a visible fallback in the same projection")
+	# Give the old player a fallback so attaching also proves the stale duplicate.
+	if bustup_fallback.texture == null:
+		player._update_bustups()
+	window.add_sprite(124, bustup)
+	player._sync_host_window_canvas()
+	_expect(not bustup_fallback.visible and bustup_fallback.texture == null and player.host_sprite_controls.has(bustup.get_instance_id()), "Attaching a bustup must immediately retire the fallback's visibility and texture")
+	window.detach_sprite(bustup)
+	player._sync_host_window_canvas()
+	_expect(bustup_fallback.is_visible_in_tree() and bustup_fallback.texture == bustup.texture and not player.host_sprite_controls.has(bustup.get_instance_id()), "Detaching a bustup must restore only its fallback in the same projection")
+	bustup_manager.set_field("spr", [])
+	player._sync_host_window_canvas()
+	_expect(not bustup_fallback.visible and bustup_fallback.texture == null, "Shrinking the bustup model must release ghost fallback slots")
+
 	player.is_title_mode = true
 	player.scan_count = 0
 	player._sync_host_window_canvas()

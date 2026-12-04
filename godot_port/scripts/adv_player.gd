@@ -907,7 +907,7 @@ func _process(delta: float) -> void:
 
 	host.advance_sprite_animations(delta)
 	_update_native_dialogue_transform()
-	_update_bustups()
+	_update_bustups(false)
 	_sync_host_window_canvas()
 
 	# Handle blinking advance indicator
@@ -1098,7 +1098,7 @@ func _update_native_dialogue_transform() -> void:
 				return
 
 
-func _update_bustups() -> void:
+func _update_bustups(project_sprite_views: bool = true) -> void:
 	if vm == null:
 		return
 	var adv = vm.globals_by_name.get("adv", null)
@@ -1106,6 +1106,58 @@ func _update_bustups() -> void:
 		return
 	var base_sprite: Variant = adv.get_field("sprAdvBase")
 	_sync_adv_cg_sprite(adv.get_field("sprCg"))
+	# Adv/HostWindow share tone data. Synchronize this before HostWindow
+	# draws so the exact owner still receives the current material parameters.
+	var active_tone_filter: CsxHostClass.HostToneFilter = base_sprite.tone_filter if base_sprite is CsxHostClass.HostSprite else null
+	if tone_material != null and active_tone_filter != null:
+		tone_material.set_shader_parameter("tone_lut", active_tone_filter.get_tone_texture())
+		tone_material.set_shader_parameter("tone_flags", active_tone_filter.tone_flags)
+		tone_material.set_shader_parameter("use_tone_lut", true)
+	elif tone_material != null:
+		tone_material.set_shader_parameter("use_tone_lut", false)
+		tone_material.set_shader_parameter("tone_lut", null)
+	if project_sprite_views:
+		_sync_bustup_sprite_views(adv)
+
+
+func _sync_bustup_sprite_views(adv: CsxVMReader.CsxInstance, projected_sprites: Variant = null) -> void:
+	var manager: Variant = adv.get_field("bustupMan") if adv != null else null
+	var sprites: Variant = manager.get_field("spr") if manager is CsxVMReader.CsxInstance else null
+	var viewport_applied := false
+	for i in bustup_rects.size():
+		var view: TextureRect = bustup_rects[i]
+		var source: Variant = sprites[i] if sprites is Array and i < sprites.size() else null
+		var needs_fallback := false
+		if source is CsxHostClass.HostSprite and source.is_visible and source.texture != null:
+			if projected_sprites is Dictionary:
+				needs_fallback = not projected_sprites.has(source.get_instance_id())
+			else:
+				needs_fallback = not (story_window_compositor_active and _host_window_contains_sprite(source))
+		if not needs_fallback:
+			if view.visible:
+				view.hide()
+			if view.texture != null:
+				view.texture = null
+			continue
+		if not viewport_applied:
+			_sync_bustup_container_transform(adv.get_field("sprAdvBase"))
+			viewport_applied = true
+		view.show()
+		if view.texture != source.texture:
+			view.texture = source.texture
+		var tex_w: int = source.texture.get_width()
+		var tex_h: int = source.texture.get_height()
+		view.size = Vector2(tex_w, tex_h)
+		var origin_x: float = source.rev_center.x if source.rev_center != Vector2i.ZERO else tex_w / 2.0
+		var origin_y: float = source.rev_center.y if source.rev_center != Vector2i.ZERO else float(tex_h)
+		view.position = Vector2(source.position.x - origin_x, source.position.y - origin_y)
+		view.pivot_offset = Vector2(source.rev_center)
+		view.scale = source.magnification
+		view.rotation_degrees = source.rotation_degrees
+		view.modulate.a = 1.0 - (float(source.transparency) / 256.0)
+
+
+func _sync_bustup_container_transform(base_sprite: Variant) -> void:
 	var viewport_size := get_viewport_rect().size
 	var logical_scale := minf(viewport_size.x / 800.0, viewport_size.y / 600.0)
 	var canvas_origin := (viewport_size - Vector2(800, 600) * logical_scale) * 0.5
@@ -1116,40 +1168,9 @@ func _update_bustups() -> void:
 		bustup_container.pivot_offset = Vector2(base_sprite.rev_center)
 		bustup_container.scale *= base_sprite.magnification
 		bustup_container.modulate.a = 1.0 - clampf(float(base_sprite.transparency) / 256.0, 0.0, 1.0)
-	var active_tone_filter: CsxHostClass.HostToneFilter = base_sprite.tone_filter if base_sprite is CsxHostClass.HostSprite else null
-	if tone_material != null and active_tone_filter != null:
-		tone_material.set_shader_parameter("tone_lut", active_tone_filter.get_tone_texture())
-		tone_material.set_shader_parameter("tone_flags", active_tone_filter.tone_flags)
-		tone_material.set_shader_parameter("use_tone_lut", true)
-	elif tone_material != null:
-		tone_material.set_shader_parameter("use_tone_lut", false)
-		tone_material.set_shader_parameter("tone_lut", null)
-	var bm = adv.get_field("bustupMan")
-	if not (bm is CsxVMReader.CsxInstance):
-		return
-	var sprs: Array = bm.get_field("spr")
-	for i in range(mini(sprs.size(), bustup_rects.size())):
-		var spr = sprs[i]
-		var b_rect: TextureRect = bustup_rects[i]
-		if spr is CsxHostClass.HostSprite and spr.is_visible and spr.texture != null:
-			if story_window_compositor_active and _host_window_contains_sprite(spr):
-				b_rect.visible = false
-				continue
-			b_rect.visible = true
-			if b_rect.texture != spr.texture:
-				b_rect.texture = spr.texture
-			var tex_w: int = spr.texture.get_width()
-			var tex_h: int = spr.texture.get_height()
-			b_rect.size = Vector2(tex_w, tex_h)
-			var ox: float = spr.rev_center.x if spr.rev_center != Vector2i.ZERO else (tex_w / 2.0)
-			var oy: float = spr.rev_center.y if spr.rev_center != Vector2i.ZERO else float(tex_h)
-			b_rect.position = Vector2(spr.position.x - ox, spr.position.y - oy)
-			b_rect.pivot_offset = Vector2(spr.rev_center)
-			b_rect.scale = spr.magnification
-			b_rect.rotation_degrees = spr.rotation_degrees
-			b_rect.modulate.a = 1.0 - (float(spr.transparency) / 256.0)
-		else:
-			b_rect.visible = false
+	else:
+		bustup_container.pivot_offset = Vector2.ZERO
+		bustup_container.modulate.a = 1.0
 
 
 func _host_window_contains_sprite(target: CsxHostClass.HostSprite) -> bool:
@@ -3050,10 +3071,14 @@ func _sync_current_adv_surfaces(projected_sprites: Dictionary) -> void:
 	if adv is CsxVMReader.CsxInstance:
 		if not is_title_mode:
 			_sync_adv_temp_sprites(adv, projected_sprites)
-		elif adv_temp_layer != null:
-			adv_temp_layer.hide()
+			_sync_bustup_sprite_views(adv, projected_sprites)
+		else:
+			if adv_temp_layer != null:
+				adv_temp_layer.hide()
+			_sync_bustup_sprite_views(null)
 		_sync_adv_cg_sprite(adv.get_field("sprCg"))
 	else:
+		_sync_bustup_sprite_views(null)
 		if not adv_temp_controls.is_empty() or not adv_temp_materials.is_empty():
 			_release_adv_temp_renderer_refs()
 		if adv_cg_layer != null:
