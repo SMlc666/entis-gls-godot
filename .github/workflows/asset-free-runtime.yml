@@ -71,6 +71,9 @@ jobs:
       - name: Test save runner failure guards
         run: ./godot_port/tests/asset_readonly_guard_failure_smoke.sh
 
+      - name: Test bounded Story lifecycle profiling with synthetic child processes
+        run: python3 -B ./godot_port/tests/profile_story_lifecycle_test.py
+
       - name: Test rendered-pixel asset-isolation guard
         run: ./godot_port/tests/tone_pixel_asset_guard_smoke.sh
 
