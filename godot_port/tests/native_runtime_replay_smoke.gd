@@ -87,9 +87,36 @@ func _record(game: String) -> Variant:
 	var encoded := JSON.stringify(trace)
 	_expect(encoded.length() > 256 and encoded.contains("ID_VOICE_DETAILS")
 		and encoded.contains("ID_CONFIG"), "Production trace must contain both authored inputs")
+	var audio_refs := _capture_audio_refs()
+	_expect(not audio_refs.is_empty(), "Real opening must cover an audio resource in teardown")
 	await _teardown()
+	# AudioServer retires stopped playback on its own mix cycle. Quitting
+	# on the same frame can leave a WAV/playback pair in the Dummy mixer.
+	# Assert that the resources actually retire, rather than ignoring it.
+	for frame in range(90):
+		if not _has_live_audio_refs(audio_refs):
+			break
+		await process_frame
+	_expect(not _has_live_audio_refs(audio_refs), "Stopped test audio was not released after session teardown")
 	return trace
 
+
+func _capture_audio_refs() -> Array[WeakRef]:
+	var refs: Array[WeakRef] = []
+	for node in player.find_children("*", "AudioStreamPlayer", true, false):
+		var audio := node as AudioStreamPlayer
+		if audio.stream != null:
+			refs.append(weakref(audio.stream))
+		if audio.has_stream_playback():
+			refs.append(weakref(audio.get_stream_playback()))
+	return refs
+
+
+func _has_live_audio_refs(refs: Array[WeakRef]) -> bool:
+	for ref in refs:
+		if ref.get_ref() != null:
+			return true
+	return false
 
 func _at_input(index: int, ready: Callable, label: String) -> bool:
 	if replaying:
