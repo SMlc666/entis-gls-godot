@@ -66,6 +66,9 @@ func _run() -> void:
 	if not _require(native_window.focused_sprite == null and native_window.get_focus().is_empty(), "Removing a focused Sprite subtree must clear native focus"): return
 	var focus_start_wrapper: Control = player.host_sprite_controls.get(start_sprite.get_instance_id(), null)
 	var focus_continue_wrapper: Control = player.host_sprite_controls.get(continue_sprite.get_instance_id(), null)
+	var title_menu_back := focus_start_wrapper.get_parent().get_node_or_null("NativeBackColor") as ColorRect
+	if not _require(title_menu_back != null and not title_menu_back.visible,
+		"The original text/button-only title layout must not paint an implicit black rectangle"): return
 	var focus_start_button: TextureButton = focus_start_wrapper.get_node_or_null("NativeButton") if focus_start_wrapper != null else null
 	var focus_continue_button: TextureButton = focus_continue_wrapper.get_node_or_null("NativeButton") if focus_continue_wrapper != null else null
 	if not _require(focus_start_button != null and focus_continue_button != null, "Original title commands must expose focusable buttons"): return
@@ -331,14 +334,36 @@ func _run() -> void:
 		_fail("Native Exit button did not quit the game")
 		return
 
-	var gallery_entry: Button = player.host_window_layer.find_child("NativeTitleGalleryEntry", true, false)
-	if not _require(gallery_entry != null and gallery_entry.is_visible_in_tree(), "Title must expose the original appreciation flow"): return
+	if not _require(player.host_window_layer.find_child("NativeTitleGalleryEntry", true, false) == null,
+		"Original Title may not contain a Godot-owned gallery shortcut"): return
+	if not _require(_find_button_sprite(native_window.root_sprites, "ID_APPRECIATION") == null,
+		"A fresh isolated save must not unlock the original gallery button"): return
+	var unlock: Dictionary = player.vm.call_function_sync("OnGameClear", [], 100000)
+	if not _require(unlock.get("ok", false) and player._start_native_title_script(),
+		"Use the original clear state to reopen the authored unlocked menu"): return
+	var gallery_entry: TextureButton = null
+	for tick in range(600):
+		await process_frame
+		if player.vm.data_vars.size() <= 4:
+			continue
+		var gallery_window: Variant = player.vm.data_vars[4].get("value", null)
+		if not gallery_window is CsxHostClass.HostWindow or not _native_stack_has(player.vm.call_stack, "GetCommand"):
+			continue
+		var sprite: CsxHostClass.HostSprite = _find_button_sprite(gallery_window.root_sprites, "ID_APPRECIATION")
+		if sprite == null:
+			continue
+		var wrapper: Control = player.host_sprite_controls.get(sprite.get_instance_id(), null)
+		gallery_entry = wrapper.get_node_or_null("NativeButton") as TextureButton if wrapper != null else null
+		if gallery_entry != null and gallery_entry.is_visible_in_tree() and not gallery_entry.disabled:
+			break
+	if not _require(gallery_entry != null and gallery_entry.is_visible_in_tree() and not gallery_entry.disabled,
+		"Unlocked title must expose the original ID_APPRECIATION command"): return
 	_click(gallery_entry)
 	frames = 0
 	var native_app_window = null
 	var rec_tab_sprite = null
 	var cg_item_sprite = null
-	while frames < 60:
+	while frames < 600:
 		await process_frame
 		frames += 1
 		if player.native_appreciation_mode and player.vm.data_vars.size() > 4:

@@ -346,6 +346,12 @@ func _exercise_modal_parent_and_skin(player: ProbePlayer, host: Host, window: Ho
 	var button := _sprite(host)
 	button.is_button = true
 	button.btn_id = "PARENT_CHILD"
+	var source_art := Image.create(4, 4, false, Image.FORMAT_RGBA8)
+	source_art.fill(Color.GREEN)
+	var disabled_art := source_art.duplicate()
+	disabled_art.fill(Color.RED)
+	button.btn_normal_tex = ImageTexture.create_from_image(source_art)
+	button.btn_disabled_tex = ImageTexture.create_from_image(disabled_art)
 	var slider := _sprite(host)
 	slider.fields["form_item_id"] = "PARENT_SLIDER"
 	slider.fields["control_type"] = "scroll_bar"
@@ -368,6 +374,15 @@ func _exercise_modal_parent_and_skin(player: ProbePlayer, host: Host, window: Ho
 	form.enable(false)
 	player._sync_host_window_canvas()
 	_expect(button_control.disabled and not slider_control.editable and not popup_control.disabled, "Ancestor enable gates buttons and sliders, not an unrelated top-level popup")
+	_expect(button_control.texture_disabled == button.btn_normal_tex, "An inherited gate must not switch the button to authored disabled art")
+	button.enable(false)
+	player._sync_host_window_canvas()
+	_expect(button_control.texture_disabled == button.btn_disabled_tex, "A locally disabled control must still show authored disabled art")
+	button.enable(true)
+	form.texture = null
+	form.fields.erase("back_color_override")
+	player._sync_host_window_canvas()
+	_expect(not back_color.visible, "A layout-only group with children and no image must still stay transparent")
 	button_control.pressed.emit()
 	slider_control.value_changed.emit(23)
 	_expect(not host.has_pending_commands() and not slider.fields.has("scroll_horz_pos"), "Disabled ancestor must guard queued click/value signals as well")
@@ -401,20 +416,22 @@ func _exercise_form_checked_choices(player: ProbePlayer, host: Host, window: Hos
 	var hover_image := Image.create(4, 4, false, Image.FORMAT_RGBA8)
 	hover_image.fill(Color.RED)
 	switch.btn_focus_tex = ImageTexture.create_from_image(hover_image)
+	var checked_hover_image := Image.create(4, 4, false, Image.FORMAT_RGBA8)
+	checked_hover_image.fill(Color.BLUE)
+	switch.button_extra_textures["pushed_focus"] = ImageTexture.create_from_image(checked_hover_image)
 	player.vm._dispatch_sprite_method(form, "CheckButton", ["FIRST", -1])
 	player.vm._dispatch_sprite_method(form, "CheckButton", ["SWITCH", -1])
 	player._sync_host_window_canvas()
 	var sw := (player.host_sprite_controls[switch.get_instance_id()] as Control).get_node("NativeButton") as TextureButton
 	var peer := (player.host_sprite_controls[second.get_instance_id()] as Control).get_node("NativeButton") as TextureButton
 	var plain := (player.host_sprite_controls[momentary.get_instance_id()] as Control).get_node("NativeButton") as TextureButton
-	_expect(sw.texture_normal == switch.btn_pushed_tex and sw.texture_hover == switch.btn_pushed_tex, "Checked art must remain checked under hover")
+	_expect(sw.texture_normal == switch.btn_pushed_tex and sw.texture_hover == switch.button_extra_textures["pushed_focus"], "Checked hover must select independent authored art")
 	sw.mouse_entered.emit()
-	_expect(sw.self_modulate.r > 1.0 and switch.is_button_checked(), "Hover highlights the checked glyph without changing selection")
 	sw.mouse_exited.emit()
-	_expect(sw.self_modulate == Color.WHITE, "Moving the pointer away restores the selected glyph's normal tint")
+	_expect(switch.is_button_checked() and not host.has_pending_commands(), "Hover changes presentation without changing selection or posting a command")
 	sw.pressed.emit()
 	player._sync_host_window_canvas()
-	_expect(player.vm._dispatch_sprite_method(form, "IsButtonChecked", ["SWITCH"]) == 0 and sw.texture_hover == switch.btn_focus_tex and sw.texture_pressed == switch.btn_pushed_tex, "A singleton check toggles independently; hover and press stay transient")
+	_expect(player.vm._dispatch_sprite_method(form, "IsButtonChecked", ["SWITCH"]) == 0 and sw.texture_hover == switch.btn_focus_tex and sw.texture_pressed == switch.button_extra_textures["pushed_focus"], "A singleton check toggles independently; transient press falls back to authored selected-hover art")
 	sw.pressed.emit()
 	_expect(player.vm._dispatch_sprite_method(form, "IsButtonChecked", ["SWITCH"]) == -1, "A second click restores the singleton check")
 	peer.pressed.emit()

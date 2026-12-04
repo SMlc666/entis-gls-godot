@@ -997,7 +997,7 @@ class HostResourceManager extends RefCounted:
 						current_style["arrange"] = attrs
 				elif nname in ["font", "text", "shadow"] and not current_style.is_empty():
 					current_style[nname] = attrs
-				elif nname in ["normal", "pushed", "focus", "disabled", "mask", "tracking"]:
+				elif nname in ["normal", "pushed", "focus", "disabled", "pushed_focus", "push_disabled", "active_pushed", "mask", "tracking"]:
 					if not current_style.is_empty():
 						if attrs.has("image"):
 							current_style[nname] = attrs["image"]
@@ -1219,6 +1219,14 @@ class HostResourceManager extends RefCounted:
 			if not disabled_info.is_empty():
 				btn_spr.btn_disabled_img = disabled_info["image"]
 				btn_spr.btn_disabled_tex = disabled_info["texture"]
+			for state_name: String in HostSprite.EXTRA_BUTTON_ART:
+				var spec := str(style.get(state_name, ""))
+				if spec.is_empty():
+					continue
+				var art := _resolve_skin_image(spec)
+				if not art.is_empty():
+					btn_spr.button_image_sources[state_name] = _skin_image_descriptor(spec)
+					btn_spr.button_extra_textures[state_name] = art["texture"]
 
 			btn_spr.is_visible = true
 			btn_spr.transparency = 0
@@ -1345,6 +1353,8 @@ class HostSprite extends RefCounted:
 	var animation_view_frame: int = -1
 	var tone_filter: HostToneFilter = null
 	var button_image_sources: Dictionary = {}
+	const EXTRA_BUTTON_ART := ["pushed_focus", "push_disabled", "active_pushed"]
+	var button_extra_textures: Dictionary = {}
 	var is_activating: bool = false
 	var activation_generation := 0
 	var activation_duration_ms: float = 0.0
@@ -2349,13 +2359,10 @@ class HostSprite extends RefCounted:
 		return 0
 
 	func has_visible_back_fill() -> bool:
-		# A textured form supplies its own backdrop, including transparent
-		# corners. Use the implicit container fill only when no form skin is
-		# present; an explicit SetBackColor remains authoritative.
-		return (
-			fill_back_color and not children.is_empty()
-			and (texture == null or not fields.has("form_page_id") or bool(fields.get("back_color_override", false)))
-		)
+		# A sprite that groups children is not an opaque surface. Only an
+		# authored SetBackColor can create a backdrop independent of skin alpha.
+		return fill_back_color and bool(fields.get("back_color_override", false))
+
 
 	func set_back_color(rgb: int, enable: bool) -> int:
 		fields["back_color_override"] = true
@@ -3430,6 +3437,7 @@ func shutdown_runtime() -> void:
 		sprite.btn_focus_img = null
 		sprite.btn_pushed_img = null
 		sprite.btn_disabled_img = null
+		sprite.button_extra_textures.clear()
 		sprite.host = null
 	for resource_ref: WeakRef in runtime_resources.values():
 		var resource: Variant = resource_ref.get_ref()
@@ -4937,6 +4945,7 @@ func _commit_staged_root(target: Variant, staged: Variant) -> bool:
 		if destination.alpha_resource != null and destination.alpha_resource.host == null:
 			destination.alpha_resource.host = runtime_host
 		destination.button_image_sources = source.button_image_sources
+		destination.button_extra_textures = source.button_extra_textures
 		destination.host = runtime_host
 		destination.detach_all_sprites()
 		destination.children = source.children
@@ -5269,7 +5278,7 @@ func _validate_encoded_button_sources(value: Variant, state: Dictionary) -> bool
 	if not sources is Dictionary:
 		return false
 	for state_name in sources.keys():
-		if state_name not in ["normal", "focus", "pushed", "disabled"]:
+		if state_name not in ["normal", "focus", "pushed", "disabled"] and state_name not in HostSprite.EXTRA_BUTTON_ART:
 			return false
 		var descriptor: Variant = sources[state_name]
 		if descriptor is Dictionary and descriptor.get("__type__") == "Dictionary":
@@ -6246,7 +6255,7 @@ static func _restore_sprite_button_images(sprite: HostSprite, context: Dictionar
 		if context.get("strict_resources", false):
 			_set_restore_error(context, "无法恢复 HostSprite 按钮图像：VM 未绑定 Host。")
 		return
-	for state_name in ["normal", "focus", "pushed", "disabled"]:
+	for state_name in ["normal", "focus", "pushed", "disabled"] + HostSprite.EXTRA_BUTTON_ART:
 		var descriptor: Variant = sprite.button_image_sources.get(state_name, {})
 		if not descriptor is Dictionary or descriptor.is_empty():
 			continue
@@ -6277,6 +6286,8 @@ static func _restore_sprite_button_images(sprite: HostSprite, context: Dictionar
 			"disabled":
 				sprite.btn_disabled_img = restored_image
 				sprite.btn_disabled_tex = restored_texture
+			_:
+				sprite.button_extra_textures[state_name] = restored_texture
 	sprite.set_button_state(sprite.btn_state)
 
 

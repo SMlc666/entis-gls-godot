@@ -190,6 +190,13 @@ func _exercise_native_voice_details(
 		return "A synthetic pointer click must open the original Voice Details page and wait loop"
 	if config_page.is_enabled or bgm_slider.editable or not launch_control.disabled or modal.parent_sprite != null or not modal.is_enabled:
 		return "Original Voice Details must inhibit its parent buttons/sliders without disabling the independent modal root"
+	var bgm_toggle := _find_button(config_page.children, "ID_CHECK_BGM")
+	var bgm_view := _projected_button(player, bgm_toggle)
+	if bgm_toggle == null or bgm_view == null or not bgm_view.disabled or not bgm_toggle.is_enabled:
+		return "Nested Voice Details must gate parent BGM input without changing the BGM switch's local state"
+	var live_art := bgm_toggle.btn_pushed_tex if bgm_toggle.is_button_checked() else bgm_toggle.btn_normal_tex
+	if live_art == null or bgm_view.texture_disabled != live_art:
+		return "The parent BGM waveform/checked art must survive modal input suppression"
 	if not _has_transparent_skin_corner(player, modal):
 		return "The original translucent Voice Details skin must retain its transparent corners"
 
@@ -213,8 +220,9 @@ func _exercise_native_voice_details(
 			var expected: bool = not original_values[verify_index] if verify_index <= index else original_values[verify_index]
 			if controls[verify_index].is_button_checked() != expected:
 				return "Voice switch %s affected the wrong choice or did not flip" % item.btn_id
-		if item.is_button_checked() and (button.texture_normal != item.btn_pushed_tex or button.texture_hover != item.btn_pushed_tex):
-			return "A checked voice switch must keep its selected artwork while hovered"
+		var selected_hover: Texture2D = item.button_extra_textures.get("pushed_focus", item.btn_pushed_tex)
+		if item.is_button_checked() and button.texture_hover != selected_hover:
+			return "A checked voice switch must use its authored selected-hover art"
 
 	# The original CSX writes cnfObj.voiceDetails only when this modal returns.
 	# Use the native Escape mapping, and keep the original parent config open.

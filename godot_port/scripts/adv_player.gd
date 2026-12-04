@@ -6,6 +6,7 @@ const CsxVMReader = preload("res://scripts/csx_vm.gd")
 const CsxHostClass = preload("res://scripts/csx_host.gd")
 const PlayerSettingsState = preload("res://scripts/player_settings_state.gd")
 const CgThumbnailCache = preload("res://scripts/cg_thumbnail_cache.gd")
+const NativeButtonView = preload("res://scripts/native_button_view.gd")
 const NativeTextStyle = preload("res://scripts/native_text_style.gd")
 const NativeMessageFadeEffect = preload("res://scripts/native_message_fade_effect.gd")
 const BoundedFileReader = preload("res://scripts/bounded_file_reader.gd")
@@ -23,25 +24,6 @@ const SAVE_LOAD_SYNC_STEP_BUDGET := 1_000_000
 # a transparent pixel allows an underlying control to receive the pointer.
 class NativeSpriteButton extends TextureButton:
 	var sprite_ref: WeakRef
-	var keep_checked_art := false
-	var pointer_hover := false
-
-	func _ready() -> void:
-		mouse_entered.connect(_set_pointer_hover.bind(true))
-		mouse_exited.connect(_set_pointer_hover.bind(false))
-
-	func _set_pointer_hover(hovered: bool) -> void:
-		pointer_hover = hovered
-		show_checked_highlight(keep_checked_art)
-
-	func show_checked_highlight(checked: bool) -> void:
-		keep_checked_art = checked
-		# The authored focus image alone can carry an unchecked glyph.
-		# Brighten the selected image without substituting that glyph.
-		var tint := Color(1.16, 1.16, 1.16) if keep_checked_art and pointer_hover and not disabled else Color.WHITE
-		if self_modulate != tint:
-			self_modulate = tint
-
 	func _has_point(point: Vector2) -> bool:
 		var sprite := sprite_ref.get_ref() as CsxHostClass.HostSprite if sprite_ref != null else null
 		return sprite != null and sprite.accepts_projected_button_pointer(point, size)
@@ -3351,6 +3333,9 @@ func _host_sprite_has_opaque_surface(sprite: CsxHostClass.HostSprite) -> bool:
 			sprite.btn_pushed_tex,
 			sprite.btn_disabled_tex,
 		]
+		for art in sprite.button_extra_textures.values():
+			if art is Texture2D:
+				button_textures.append(art)
 		for texture: Texture2D in button_textures:
 			if texture == null or not _texture_is_opaque(texture):
 				return false
@@ -3362,7 +3347,7 @@ func _host_sprite_has_opaque_surface(sprite: CsxHostClass.HostSprite) -> bool:
 		if resource != null and resource.texture == sprite.texture and resource.image == sprite.image:
 			return _texture_is_opaque(sprite.texture, resource.image)
 		return _texture_is_opaque(sprite.texture)
-	return sprite.fill_back_color and not sprite.children.is_empty()
+	return sprite.has_visible_back_fill()
 
 
 func _texture_is_opaque(texture: Texture2D, source_image: Image = null) -> bool:
@@ -3492,14 +3477,7 @@ func _sync_host_sprite(sprite: CsxHostClass.HostSprite, parent: Control, seen: D
 		label.mouse_filter = Control.MOUSE_FILTER_IGNORE
 		wrapper.add_child(label)
 		parent.add_child(wrapper)
-		if filter_title_depth and sprite.fields.get("form_page_id") == "ID_PAGE_MENU":
-			var gallery := Button.new()
-			gallery.name = "NativeTitleGalleryEntry"
-			gallery.text = "鉴赏与回想"
-			gallery.position = Vector2(25, 126)
-			gallery.size = Vector2(127, 24)
-			gallery.pressed.connect(_start_native_appreciation_script)
-			wrapper.add_child(gallery)
+
 	elif wrapper.get_parent() != parent:
 		wrapper.reparent(parent)
 		wrapper.remove_meta("native_simple_projection")
@@ -3538,6 +3516,10 @@ func _simple_story_projection_unchanged(wrapper: Control, sprite: CsxHostClass.H
 			input_enabled, sprite.btn_state, sprite.has_window_focus, sprite.is_button_checked(), last_host_input_was_pointer,
 			_projection_texture_id(sprite.btn_normal_tex), _projection_texture_id(sprite.btn_focus_tex),
 			_projection_texture_id(sprite.btn_pushed_tex), _projection_texture_id(sprite.btn_disabled_tex),
+			_projection_texture_id(sprite.button_extra_textures.get("pushed_focus")),
+			_projection_texture_id(sprite.button_extra_textures.get("push_disabled")),
+			_projection_texture_id(sprite.button_extra_textures.get("active_pushed")),
+			sprite.is_enabled,
 		])
 	var previous: Array = wrapper.get_meta("native_simple_projection", [])
 	if previous.size() == 2 and previous[0] == key and previous[1] == sprite.message_style:
@@ -3581,22 +3563,7 @@ func _apply_host_sprite_projection(wrapper: Control, sprite: CsxHostClass.HostSp
 	wrapper.modulate.a = 1.0 - clampf(float(sprite.transparency) / 256.0, 0.0, 1.0)
 	var native_button: TextureButton = wrapper.get_node_or_null("NativeButton")
 	if native_button != null:
-		var checked := sprite.is_button_checked()
-		var normal := sprite.btn_normal_tex if sprite.btn_normal_tex != null else sprite.texture
-		var selected := sprite.btn_pushed_tex if sprite.btn_pushed_tex != null else normal
-		var hover := sprite.btn_focus_tex if sprite.btn_focus_tex != null else normal
-		var keyboard_focus := sprite.has_window_focus and not last_host_input_was_pointer
-		native_button.texture_normal = selected if checked else (hover if keyboard_focus or sprite.btn_state == "focus" else normal)
-		# Hover must not paint a selected option as unchecked. Pressed art
-		# remains a transient Godot button state, not a logical check.
-		native_button.texture_hover = selected if checked else hover
-		native_button.texture_pressed = sprite.btn_pushed_tex if sprite.btn_pushed_tex != null else hover
-		native_button.texture_disabled = sprite.btn_disabled_tex
-		native_button.disabled = not input_enabled or sprite.btn_state == "disabled"
-		if native_button is NativeSpriteButton:
-			(native_button as NativeSpriteButton).show_checked_highlight(checked and sprite.fields.has("checked"))
-		native_button.mouse_filter = Control.MOUSE_FILTER_IGNORE if sprite.transparency >= 256 or native_button.disabled else Control.MOUSE_FILTER_STOP
-		native_button.focus_mode = Control.FOCUS_NONE if sprite.transparency >= 256 or native_button.disabled else Control.FOCUS_ALL
+		NativeButtonView.apply(native_button, sprite, input_enabled, last_host_input_was_pointer)
 	var native_texture: TextureRect = wrapper.get_node_or_null("NativeTexture")
 	if native_texture != null:
 		native_texture.texture = sprite.texture
@@ -4018,9 +3985,6 @@ func _on_host_sprite_button_pressed(sprite: CsxHostClass.HostSprite) -> void:
 		return
 	if is_title_mode and not native_appreciation_mode:
 		match sprite.btn_id:
-			"ID_APPRECIATION", "ID_APPLICIATION":
-				_start_native_appreciation_script()
-				return
 			"ID_EXITGAME":
 				get_tree().quit(0)
 				return
