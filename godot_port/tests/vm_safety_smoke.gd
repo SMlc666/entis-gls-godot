@@ -13,6 +13,13 @@ func _run() -> void:
 	var vm = VmClass.new()
 	var bytecode = BytecodeClass.new()
 
+	_check(not vm._is_instruction_boundary(0), "empty boundary index must reject all addresses", failures)
+	vm.instruction_starts = PackedInt32Array([0, 7, 32771, 0x7fff_ffff])
+	for hit: int in [0, 7, 32771, 0x7fff_ffff]:
+		_check(vm._is_instruction_boundary(hit), "index must find boundary at %d" % hit, failures)
+	for miss: int in [-1, 1, 8, 32770, 32772, 0x8000_0000, 0x1_0000_0000, -0x1_0000_0000]:
+		_check(not vm._is_instruction_boundary(miss), "index must reject non-boundary at %d" % miss, failures)
+
 	var conststr := PackedByteArray()
 	_append_u32(conststr, 1)
 	var string_bytes := "Sora".to_utf16_buffer()

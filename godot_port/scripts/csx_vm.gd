@@ -529,18 +529,12 @@ func _decode_conststr_section(bytes: PackedByteArray) -> Dictionary:
 
 
 func _is_instruction_boundary(address: int) -> bool:
-	var low := 0
-	var high := instruction_starts.size() - 1
-	while low <= high:
-		var middle := (low + high) >> 1
-		var candidate := instruction_starts[middle]
-		if candidate == address:
-			return true
-		if candidate < address:
-			low = middle + 1
-		else:
-			high = middle - 1
-	return false
+	# Validation produces a sorted PackedInt32Array. Reject out-of-range
+	# addresses before bsearch narrows the query to a signed 32-bit integer.
+	if address < -0x8000_0000 or address > 0x7fff_ffff:
+		return false
+	var index := instruction_starts.bsearch(address)
+	return index < instruction_starts.size() and instruction_starts[index] == address
 
 
 func _set_member_field(target: Variant, field_name: String, value: Variant) -> bool:
