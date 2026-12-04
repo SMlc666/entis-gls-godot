@@ -57,7 +57,7 @@ func _run() -> void:
 		_fail("HostResource.Release is not idempotent")
 		return
 
-	if not _check_frame_array_ownership():
+	if not _check_frame_array_ownership() or not _check_weak_registry_churn():
 		return
 	print("PASS HostResource.Release clears owned frame arrays without corrupting peers or cached sequences")
 	quit(0)
@@ -100,6 +100,42 @@ func _check_frame_array_ownership() -> bool:
 		quit(1)
 		return false
 	return true
+
+
+func _check_weak_registry_churn() -> bool:
+	var host := CsxHostClass.new()
+	var live: Array[RefCounted] = [
+		CsxHostClass.HostResource.new("", "", -1, 0, 0, host),
+		CsxHostClass.HostSprite.new(7, host),
+		CsxHostClass.HostWindow.new(host),
+		CsxHostClass.HostInputFilter.new(host),
+	]
+	for index in 420:
+		_create_ephemeral_host_objects(host, index)
+	var registries := [host.runtime_resources, host.runtime_sprites, host.runtime_windows, host.runtime_services]
+	for index in live.size():
+		var entries: Dictionary = registries[index]
+		var live_key := live[index].get_instance_id()
+		if entries.size() >= 100 or not entries.has(live_key) or entries[live_key].get_ref() != live[index]:
+			host.shutdown_runtime()
+			_fail("Weak runtime registries must evict dead entries while retaining live participants")
+			return false
+	host.shutdown_runtime()
+	for object in live:
+		if object.get("host") != null:
+			_fail("Live registry participants must still detach from the host on shutdown")
+			return false
+	return true
+
+
+func _create_ephemeral_host_objects(host: CsxHostClass, id: int) -> void:
+	var ephemeral: Array[RefCounted] = [
+		CsxHostClass.HostResource.new("", "", -1, 0, 0, host),
+		CsxHostClass.HostSprite.new(id, host),
+		CsxHostClass.HostWindow.new(host),
+		CsxHostClass.HostInputFilter.new(host),
+	]
+	ephemeral.clear()
 
 
 func _fail(message: String) -> void:

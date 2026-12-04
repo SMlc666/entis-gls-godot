@@ -143,6 +143,8 @@ var runtime_sprites: Dictionary[int, WeakRef] = {}
 var runtime_resources: Dictionary[int, WeakRef] = {}
 var runtime_windows: Dictionary[int, WeakRef] = {}
 var runtime_services: Dictionary[int, WeakRef] = {}
+const RUNTIME_REGISTRY_MIN_SWEEP := 64
+var _runtime_registry_sweep_at: Dictionary = {}
 var runtime_shutdown: bool = false
 var save_dir: String = "user://saves"
 const SAVE_SCHEMA_VERSION := 7
@@ -190,7 +192,7 @@ class HostResource extends RefCounted:
 		payload_offset = p_offset
 		host = p_host
 		if host != null and not host.runtime_shutdown:
-			host.runtime_resources[get_instance_id()] = weakref(self)
+			host._register_runtime_member(&"resources", host.runtime_resources, self)
 
 	func load_sound(filename: String, _threshold: int = -1) -> int:
 		name = filename
@@ -512,7 +514,7 @@ class HostInputFilter extends RefCounted:
 	func _init(p_host: CsxHost) -> void:
 		host = p_host
 		if host != null and not host.runtime_shutdown:
-			host.runtime_services[get_instance_id()] = weakref(self)
+			host._register_runtime_member(&"services", host.runtime_services, self)
 
 	func load_input_filter(filename: String) -> int:
 		filter_file = filename
@@ -718,7 +720,7 @@ class HostToneFilter extends RefCounted:
 	func _init(p_host: CsxHost) -> void:
 		host = p_host
 		if host != null and not host.runtime_shutdown:
-			host.runtime_services[get_instance_id()] = weakref(self)
+			host._register_runtime_member(&"services", host.runtime_services, self)
 		red_table = _tone_table(0, 0)
 		green_table = _tone_table(0, 0)
 		blue_table = _tone_table(0, 0)
@@ -903,7 +905,7 @@ class HostResourceManager extends RefCounted:
 	func _init(p_host: CsxHost) -> void:
 		host = p_host
 		if host != null and not host.runtime_shutdown:
-			host.runtime_services[get_instance_id()] = weakref(self)
+			host._register_runtime_member(&"services", host.runtime_services, self)
 
 	func load_resource(archive_filename: String) -> int:
 		loaded_archive_name = archive_filename
@@ -1384,7 +1386,7 @@ class HostSprite extends RefCounted:
 		sprite_id = p_id
 		host = p_host
 		if host != null and not host.runtime_shutdown:
-			host.runtime_sprites[get_instance_id()] = weakref(self)
+			host._register_runtime_member(&"sprites", host.runtime_sprites, self)
 
 	func _release_owned_movie() -> void:
 		if host == null or host.movie_owner_instance_id != get_instance_id():
@@ -2547,7 +2549,7 @@ class HostWindow extends RefCounted:
 	func _init(p_host: CsxHost) -> void:
 		host = p_host
 		if host != null and not host.runtime_shutdown:
-			host.runtime_windows[get_instance_id()] = weakref(self)
+			host._register_runtime_member(&"windows", host.runtime_windows, self)
 
 	func add_sprite(z: int, spr: Variant) -> void:
 		if spr is HostSprite:
@@ -2784,7 +2786,7 @@ class HostFile extends RefCounted:
 		host = p_host
 		vm = p_vm
 		if host != null and not host.runtime_shutdown:
-			host.runtime_services[get_instance_id()] = weakref(self)
+			host._register_runtime_member(&"services", host.runtime_services, self)
 
 	func open(path: String, mode: int = 2) -> int:
 		is_open = false
@@ -2980,6 +2982,20 @@ func _prune_native_command_dispatch_windows() -> void:
 			stale_window_ids.append(window_id)
 	for window_id: int in stale_window_ids:
 		native_command_dispatch_windows.erase(window_id)
+
+
+func _register_runtime_member(kind: StringName, registry: Dictionary, member: RefCounted) -> void:
+	# Shutdown uses these registries to break live references. WeakRef itself
+	# still takes memory after its target dies; long sessions must retire those
+	# entries without a per-frame scan of all live objects.
+	var sweep_at := int(_runtime_registry_sweep_at.get(kind, RUNTIME_REGISTRY_MIN_SWEEP))
+	if registry.size() >= sweep_at:
+		for key: int in registry.keys():
+			var entry: WeakRef = registry[key]
+			if entry.get_ref() == null:
+				registry.erase(key)
+		_runtime_registry_sweep_at[kind] = maxi(RUNTIME_REGISTRY_MIN_SWEEP, maxi(registry.size() * 2, registry.size() + RUNTIME_REGISTRY_MIN_SWEEP))
+	registry[member.get_instance_id()] = weakref(member)
 
 
 func begin_command_scope(context_id: String) -> int:
@@ -3227,6 +3243,7 @@ func shutdown_runtime() -> void:
 	active_volume_envelopes.clear()
 	runtime_windows.clear()
 	runtime_services.clear()
+	_runtime_registry_sweep_at.clear()
 	runtime_sprites.clear()
 	runtime_resources.clear()
 	_archive_vfs.clear()
