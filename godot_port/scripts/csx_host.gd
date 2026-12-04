@@ -148,6 +148,7 @@ var runtime_services: Dictionary[int, WeakRef] = {}
 const RUNTIME_REGISTRY_MIN_SWEEP := 64
 var _runtime_registry_sweep_at: Dictionary = {}
 var runtime_shutdown: bool = false
+var runtime_redraw_revision: int = 0
 var save_dir: String = "user://saves"
 const SAVE_SCHEMA_VERSION := 7
 const MAX_SAVE_DOCUMENT_BYTES := 16 * 1024 * 1024
@@ -2568,6 +2569,7 @@ class HostSprite extends RefCounted:
 class HostWindow extends RefCounted:
 	var host: CsxHost
 	var viewport_size: Vector2i = Vector2i(800, 600)
+	var redraw_revision: int = 0
 	var root_sprites: Array[HostSprite] = []
 	var fields: Dictionary = {}
 	var focused_sprite: HostSprite = null
@@ -2741,8 +2743,15 @@ class HostWindow extends RefCounted:
 	func change_display(_fullscreen: int) -> int:
 		return 0
 
-	func update_rect() -> int:
+	func request_redraw() -> int:
+		if host != null and not host.runtime_shutdown:
+			redraw_revision += 1
 		return 0
+
+	func update_rect() -> int:
+		# A whole-window invalidation is conservative for this Godot adapter.
+		# VM code cannot reenter the renderer; the next projection consumes it.
+		return request_redraw()
 
 	func flush_joy_button_pushed() -> int:
 		if host != null:
@@ -4206,6 +4215,8 @@ func call_host_function(func_name: String, args: Array, vm: RefCounted) -> Dicti
 		"HitWait":
 			return {"handled": true, "result": 0}
 		"UpdateWindow", "Window::UpdateWindow":
+			if not runtime_shutdown:
+				runtime_redraw_revision += 1
 			return {"handled": true, "result": 0}
 		"IsLoad":
 			return {"handled": true, "result": 0}

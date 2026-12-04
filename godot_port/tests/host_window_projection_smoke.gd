@@ -60,6 +60,19 @@ func _run() -> void:
 	_expect(player.scan_count == 0, "Story projection must not search title-only confirmation or save trees")
 
 	_exercise_idle_projection_mutations(player, host, window, sprite, child, wrapper, child_wrapper)
+	var original_position: Vector2 = wrapper.position
+	var background_window := Host.HostWindow.new(host)
+	wrapper.position += Vector2(5, 5)
+	vm._dispatch_window_method(background_window, "Refresh", [])
+	player._sync_host_window_canvas()
+	_expect(wrapper.position != original_position, "Background window refresh must not invalidate active projection")
+	vm._dispatch_window_method(window, "UpdateRect", [])
+	player._sync_host_window_canvas()
+	_expect(wrapper.position == original_position, "Active UpdateRect must invalidate the cached view")
+	wrapper.position += Vector2(5, 5)
+	host.call_host_function("UpdateWindow", [], vm)
+	player._sync_host_window_canvas()
+	_expect(wrapper.position == original_position, "Global UpdateWindow must invalidate the attached projection")
 
 	# Exercise the actual in-place commit used by staged save restoration.
 	var staged_button := _sprite(host)

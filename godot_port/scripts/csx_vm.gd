@@ -2555,10 +2555,8 @@ func _dispatch_window_method(win: CsxHostClass.HostWindow, method: String, args:
 			return win.lock()
 		"Unlock":
 			return win.unlock()
-		"UpdateWindow":
-			return 0
-		"Refresh":
-			return 0
+		"UpdateWindow", "Refresh":
+			return win.request_redraw()
 		"CreateDisplay":
 			var m = _to_int(args[0]) if args.size() > 0 else 0
 			var d = _to_int(args[1]) if args.size() > 1 else 0

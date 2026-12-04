@@ -237,6 +237,9 @@ var last_host_input_was_pointer: bool = false
 var native_title_result_handled: bool = false
 var native_title_load_pending: bool = false
 var host_window_last_viewport_size: Vector2 = Vector2.ZERO
+var _projected_redraw_window_id: int = 0
+var _projected_redraw_window_revision: int = -1
+var _projected_redraw_host_revision: int = -1
 
 # Confirmation Dialog
 var confirm_panel: PanelContainer
@@ -2873,6 +2876,15 @@ func _sync_host_window_canvas() -> bool:
 		_sync_story_background_visibility()
 		return false
 	var window: CsxHostClass.HostWindow = window_value as CsxHostClass.HostWindow
+	var redraw_host := host.runtime_redraw_revision if host != null else -1
+	var window_id := window.get_instance_id()
+	if window_id != _projected_redraw_window_id or window.redraw_revision != _projected_redraw_window_revision or redraw_host != _projected_redraw_host_revision:
+		_projected_redraw_window_id = window_id
+		_projected_redraw_window_revision = window.redraw_revision
+		_projected_redraw_host_revision = redraw_host
+		for wrapper in host_sprite_controls.values():
+			if is_instance_valid(wrapper) and wrapper.has_meta("native_simple_projection"):
+				wrapper.remove_meta("native_simple_projection")
 	var filter_title_depth := is_title_mode and not native_appreciation_mode
 	var seen: Dictionary = {}
 	_sync_host_sprite_children(window.root_sprites, host_window_canvas, seen, filter_title_depth)
