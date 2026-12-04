@@ -1,5 +1,7 @@
 extends Control
 
+const NativeUiModal = preload("res://scripts/native_ui_modal.gd")
+
 const CsxVMReader = preload("res://scripts/csx_vm.gd")
 const CsxHostClass = preload("res://scripts/csx_host.gd")
 const PlayerSettingsState = preload("res://scripts/player_settings_state.gd")
@@ -256,6 +258,9 @@ var native_title_result_handled: bool = false
 var native_title_load_pending: bool = false
 var host_window_last_viewport_size: Vector2 = Vector2.ZERO
 var _projected_redraw_window_id: int = 0
+var _modal_focus_window_id := -1
+var _modal_focus_stack: Array[Dictionary] = []
+var _last_projected_native_focus: WeakRef
 var _projected_redraw_window_revision: int = -1
 var _projected_redraw_host_revision: int = -1
 
@@ -948,7 +953,8 @@ func _process(delta: float) -> void:
 		indicator.visible = false
 
 	# Auto advance handling
-	if auto_mode and host.is_waiting_input:
+	var story_owns_input := _native_modal_name().is_empty()
+	if story_owns_input and auto_mode and host.is_waiting_input:
 		auto_timer += delta
 		if voice_player != null and voice_player.playing:
 			auto_timer = 0.0
@@ -957,7 +963,7 @@ func _process(delta: float) -> void:
 			_advance_line()
 
 	# Skip mode handling
-	if skip_mode and host != null and host.is_waiting_input:
+	if story_owns_input and skip_mode and host != null and host.is_waiting_input:
 		_advance_line()
 
 	# Activation checks yield for one frame so the script can recheck the sprite.
@@ -1014,28 +1020,51 @@ func _input(event: InputEvent) -> void:
 		last_host_input_was_pointer = false
 
 
-	# The script owns its modal stack. Capture cancel before a focused
-	# Godot Control can eat Esc, including a press/release between frames.
+	# Capture a quick cancel tap before the focused Godot Control can eat
+	# it. The source frame and device query decide where it can be read.
 	var wants_cancel: bool = (
 		(event is InputEventKey and event.pressed and not event.echo and event.keycode == KEY_ESCAPE)
 		or (event is InputEventMouseButton and event.pressed and event.button_index == MOUSE_BUTTON_RIGHT)
 	)
-	if not wants_cancel or host == null or vm == null or vm.data_vars.size() <= 4:
+	if not wants_cancel or host == null or vm == null or _project_ui_owns_input():
 		return
-	if is_config_open or is_voice_details_open or is_save_load_open or is_appreciation_open or (confirm_panel != null and confirm_panel.visible):
+	var modal = vm.front_native_modal_frame()
+	var window := vm.native_ui_host_window() as CsxHostClass.HostWindow
+	if modal == null or window == null:
 		return
-	var window: Variant = vm.data_vars[4].get("value", null)
-	if window is CsxHostClass.HostWindow:
-		for index in range(vm.call_stack.size() - 1, -1, -1):
-			var frame = vm.call_stack[index]
-			if frame.name in ["ConfigWindow::voiceDetails", "ConfigWindow::run", "HistoryWindow::run"]:
-				host.queue_native_modal_cancel(window.get_instance_id(), frame, frame.name != "ConfigWindow::run")
-				get_viewport().set_input_as_handled()
-				return
+	var source := NativeUiModal.cancel_input(modal.name)
+	var key := NativeUiModal.cancel_key(modal.name)
+	if source != &"" and key >= 0:
+		host.queue_native_modal_cancel(window.get_instance_id(), modal, source, key)
+		get_viewport().set_input_as_handled()
+
+
+func _project_ui_owns_input() -> bool:
+	return (
+		is_config_open or is_voice_details_open or is_save_load_open or is_appreciation_open or is_backlog_open
+		or (confirm_panel != null and confirm_panel.visible)
+		or (cg_fullscreen_panel != null and cg_fullscreen_panel.visible)
+	)
+
+
+func _native_modal_name() -> String:
+	if vm == null:
+		return ""
+	var modal = vm.front_native_modal_frame()
+	return modal.name if modal != null else ""
+
+
+func _can_deliver_native_sprite_input(sprite: CsxHostClass.HostSprite) -> bool:
+	if not sprite.is_effectively_input_enabled() or _project_ui_owns_input():
+		return false
+	var modal_name := _native_modal_name()
+	if modal_name.is_empty():
+		return true
+	return vm.native_ui_host_window() == sprite.get_root_window() and NativeUiModal.contains_sprite(modal_name, sprite)
 
 
 func _gui_input(event: InputEvent) -> void:
-	if _native_stack_contains("HistoryWindow::run"):
+	if not _native_modal_name().is_empty():
 		return
 	if is_title_mode or is_save_load_open or (confirm_panel != null and confirm_panel.visible) or is_appreciation_open or (cg_fullscreen_panel != null and cg_fullscreen_panel.visible) or is_config_open or is_voice_details_open:
 		return
@@ -1065,7 +1094,7 @@ func _gui_input(event: InputEvent) -> void:
 
 
 func _unhandled_input(event: InputEvent) -> void:
-	if _native_stack_contains("HistoryWindow::run"):
+	if not _native_modal_name().is_empty() and not _project_ui_owns_input():
 		return
 	if event is InputEventKey and event.pressed and not event.echo and event.keycode == KEY_CTRL:
 		if host != null and not _is_story_paused():
@@ -2928,12 +2957,15 @@ func _sync_host_window_canvas() -> bool:
 				wrapper.remove_meta("native_simple_projection")
 	var filter_title_depth := is_title_mode and not native_appreciation_mode
 	var seen: Dictionary = {}
-	_sync_host_sprite_children(window.root_sprites, host_window_canvas, seen, filter_title_depth)
+	var modal_frames: Array = vm.native_modal_frames()
+	var modal_name: String = modal_frames.back().name if not modal_frames.is_empty() else ""
+	var restore_focus := _track_native_modal_focus(window, modal_frames)
+	_sync_host_sprite_children(window.root_sprites, host_window_canvas, seen, filter_title_depth, not _project_ui_owns_input(), modal_name)
 	var has_story_tree := not is_title_mode and not window.root_sprites.is_empty()
 	_set_story_window_compositor_active(has_story_tree)
 	if not is_title_mode:
 		host_window_layer.visible = has_story_tree
-	_sync_host_window_focus(window, seen)
+	_sync_host_window_focus(window, seen, restore_focus)
 	_remove_stale_host_sprite_wrappers(seen)
 	# Reconcile fallback owners against this projection, including mutations
 	# made during a VM batch. Outgoing wrappers have already retired.
@@ -2942,27 +2974,63 @@ func _sync_host_window_canvas() -> bool:
 	return true
 
 
-func _sync_host_window_focus(window: CsxHostClass.HostWindow, seen: Dictionary) -> void:
-	var focus_target: Control
-	if window.focused_sprite != null:
-		var id := window.focused_sprite.get_instance_id()
-		var wrapper: Control = host_sprite_controls.get(id, null) if seen.has(id) else null
-		if wrapper != null:
-			var candidate: Control = wrapper.get_node_or_null("NativeButton")
-			if candidate == null:
-				candidate = wrapper.get_node_or_null("NativeScroll")
-			var accepts_focus: bool = (
-				(candidate is TextureButton and not (candidate as TextureButton).disabled)
-				or (candidate is Slider and (candidate as Slider).editable)
-			)
-			if accepts_focus and candidate.focus_mode != Control.FOCUS_NONE and candidate.is_visible_in_tree():
-				focus_target = candidate
+# A parent focus bookmark is only a fallback when CSX did not choose an
+# eligible destination. Weak references never keep retired controls alive.
+func _track_native_modal_focus(window: CsxHostClass.HostWindow, frames: Array) -> CsxHostClass.HostSprite:
+	if window.get_instance_id() != _modal_focus_window_id:
+		_modal_focus_window_id = window.get_instance_id()
+		_modal_focus_stack.clear()
+		_last_projected_native_focus = null
+	var common := 0
+	while common < mini(_modal_focus_stack.size(), frames.size()):
+		var saved_frame: WeakRef = _modal_focus_stack[common]["frame"]
+		if saved_frame.get_ref() != frames[common]:
+			break
+		common += 1
+	var restore_ref: WeakRef
+	while _modal_focus_stack.size() > common:
+		restore_ref = _modal_focus_stack.pop_back()["previous"]
+	var new_scope := common < frames.size()
+	for index in range(common, frames.size()):
+		var previous := _last_projected_native_focus if index == common else null
+		_modal_focus_stack.append({"frame": weakref(frames[index]), "previous": previous})
+	return restore_ref.get_ref() as CsxHostClass.HostSprite if not new_scope and restore_ref != null else null
+
+
+func _projected_native_focus_control(sprite: CsxHostClass.HostSprite, seen: Dictionary) -> Control:
+	if sprite == null:
+		return null
+	var id := sprite.get_instance_id()
+	var wrapper: Control = host_sprite_controls.get(id, null) if seen.has(id) else null
+	if wrapper == null:
+		return null
+	var candidate: Control = wrapper.get_node_or_null("NativeButton")
+	if candidate == null:
+		candidate = wrapper.get_node_or_null("NativeScroll")
+	var accepts_focus: bool = (
+		(candidate is TextureButton and not (candidate as TextureButton).disabled)
+		or (candidate is Slider and (candidate as Slider).editable)
+	)
+	if accepts_focus and candidate.focus_mode != Control.FOCUS_NONE and candidate.is_visible_in_tree():
+		return candidate
+	return null
+
+
+func _sync_host_window_focus(window: CsxHostClass.HostWindow, seen: Dictionary, restore: CsxHostClass.HostSprite = null) -> void:
+	var target := window.focused_sprite
+	var focus_target := _projected_native_focus_control(target, seen)
+	if focus_target == null and restore != null:
+		focus_target = _projected_native_focus_control(restore, seen)
+		if focus_target != null:
+			window.focus_sprite(restore)
+			target = restore
+	# Script-selected, visible and enabled focus always takes precedence.
 	if focus_target != null:
+		_last_projected_native_focus = weakref(target)
 		if not focus_target.has_focus():
 			focus_target.grab_focus()
 		return
-	# The CSX may request a detached/hidden/disabled control. Don't leave an
-	# unrelated old button keyboard-active, or steal focus from other UI.
+	_last_projected_native_focus = null
 	var current_focus := get_viewport().gui_get_focus_owner()
 	if current_focus != null and host_window_canvas.is_ancestor_of(current_focus):
 		current_focus.release_focus()
@@ -3362,7 +3430,7 @@ func _get_host_cursor_position() -> Vector2i:
 	return Vector2i(roundi(logical_position.x), roundi(logical_position.y))
 
 
-func _sync_host_sprite_children(sprites: Array, parent: Control, seen: Dictionary, filter_title_depth: bool, ancestors_enabled: bool = true) -> void:
+func _sync_host_sprite_children(sprites: Array, parent: Control, seen: Dictionary, filter_title_depth: bool, ancestors_enabled: bool = true, modal_name: String = "", inside_modal: bool = false) -> void:
 	# Keep painting and mouse hit order consistent with the source depth.
 	var ordered := sprites
 	if sprites.size() > 1:
@@ -3374,15 +3442,17 @@ func _sync_host_sprite_children(sprites: Array, parent: Control, seen: Dictionar
 			next_index = child.get_index()
 			break
 	for sprite: CsxHostClass.HostSprite in ordered:
-		_sync_host_sprite(sprite, parent, seen, filter_title_depth, ancestors_enabled)
+		_sync_host_sprite(sprite, parent, seen, filter_title_depth, ancestors_enabled, modal_name, inside_modal)
 		var wrapper: Control = host_sprite_controls[sprite.get_instance_id()]
 		if wrapper.get_index() != next_index:
 			parent.move_child(wrapper, next_index)
 		next_index += 1
 
 
-func _sync_host_sprite(sprite: CsxHostClass.HostSprite, parent: Control, seen: Dictionary, filter_title_depth: bool, ancestors_enabled: bool = true) -> void:
-	var input_enabled := ancestors_enabled and sprite.is_enabled
+func _sync_host_sprite(sprite: CsxHostClass.HostSprite, parent: Control, seen: Dictionary, filter_title_depth: bool, ancestors_enabled: bool = true, modal_name: String = "", inside_modal: bool = false) -> void:
+	var tree_enabled := ancestors_enabled and sprite.is_enabled
+	var modal_allows := modal_name.is_empty() or inside_modal or NativeUiModal.matches_surface(modal_name, sprite)
+	var input_enabled := tree_enabled and modal_allows
 	var instance_id := sprite.get_instance_id()
 	seen[instance_id] = true
 	var wrapper: Control = host_sprite_controls.get(instance_id, null)
@@ -3428,7 +3498,7 @@ func _sync_host_sprite(sprite: CsxHostClass.HostSprite, parent: Control, seen: D
 	# Topology/order and picked-surface ownership must still be reconciled when
 	# a local view is unchanged: source arrays can mutate in place during a load.
 	if not sprite.children.is_empty():
-		_sync_host_sprite_children(sprite.children, wrapper, seen, filter_title_depth, input_enabled)
+		_sync_host_sprite_children(sprite.children, wrapper, seen, filter_title_depth, tree_enabled, modal_name, modal_allows)
 
 
 func _simple_story_projection_unchanged(wrapper: Control, sprite: CsxHostClass.HostSprite, filter_title_depth: bool, input_enabled: bool) -> bool:
@@ -3817,14 +3887,9 @@ func _host_sprite_projection_visible(sprite: CsxHostClass.HostSprite, is_root: b
 	# their subtree and stack scans here rather than once for every wrapper.
 	if str(sprite.fields.get("form_page_id", "")).begins_with("ID_PAGE_"):
 		return true
-	if _native_sprite_contains_button(sprite, "ID_YES") and _native_sprite_contains_button(sprite, "ID_NO"):
-		return true
-	return (
-		sprite.size.x >= 600 and sprite.size.x <= 800
-		and sprite.size.y >= 500 and sprite.size.y <= 600
-		and _native_stack_contains("LoadSaveWindow::run")
-		and _native_sprite_contains_button(sprite, "ID_QSAVE")
-	)
+	# Some original dialogs use an unmarked parent root. Retain that root
+	# by its registered form subtree, not dimensions or a button guess.
+	return NativeUiModal.subtree_has_surface(_native_modal_name(), sprite)
 
 
 func _format_host_message(sprite: CsxHostClass.HostSprite, label: RichTextLabel) -> String:
@@ -3844,15 +3909,6 @@ func _format_host_message(sprite: CsxHostClass.HostSprite, label: RichTextLabel)
 		label.custom_effects = []
 		label.reload_effects()
 	return content
-
-
-func _native_sprite_contains_button(sprite: CsxHostClass.HostSprite, button_id: String) -> bool:
-	if sprite.btn_id == button_id:
-		return true
-	for child: CsxHostClass.HostSprite in sprite.children:
-		if _native_sprite_contains_button(child, button_id):
-			return true
-	return false
 
 
 func _native_stack_contains(function_name: String) -> bool:
@@ -3917,7 +3973,7 @@ func _build_native_mesh_warp(sprite: CsxHostClass.HostSprite) -> ArrayMesh:
 
 
 func _on_native_scroll_changed(value: float, sprite: CsxHostClass.HostSprite) -> void:
-	if not sprite.is_effectively_input_enabled():
+	if not _can_deliver_native_sprite_input(sprite):
 		return
 	var axis := str(sprite.fields.get("scroll_axis", "horz"))
 	sprite.fields["scroll_%s_pos" % axis] = int(round(value))
@@ -3983,7 +4039,7 @@ func _native_text_color(attributes: Dictionary) -> Color:
 
 
 func _on_host_sprite_focus_entered(sprite: CsxHostClass.HostSprite) -> void:
-	if vm == null or vm.data_vars.size() <= 4:
+	if vm == null or vm.data_vars.size() <= 4 or not _can_deliver_native_sprite_input(sprite):
 		return
 	var window: Variant = vm.data_vars[4].get("value", null)
 	if window is CsxHostClass.HostWindow:
@@ -3991,9 +4047,7 @@ func _on_host_sprite_focus_entered(sprite: CsxHostClass.HostSprite) -> void:
 
 
 func _on_host_sprite_button_pressed(sprite: CsxHostClass.HostSprite) -> void:
-	if not sprite.is_effectively_input_enabled() or sprite.btn_state == "disabled":
-		return
-	if is_config_open or is_save_load_open or is_appreciation_open or confirm_panel.visible:
+	if not _can_deliver_native_sprite_input(sprite) or sprite.btn_state == "disabled":
 		return
 	if native_appreciation_mode and sprite.btn_id == "ID_CLOSE":
 		_close_native_appreciation()
@@ -4016,6 +4070,8 @@ func _on_host_sprite_button_pressed(sprite: CsxHostClass.HostSprite) -> void:
 
 
 func _queue_host_sprite_command(sprite: CsxHostClass.HostSprite, cursor: Vector2i) -> bool:
+	if host == null or not _can_deliver_native_sprite_input(sprite):
+		return false
 	var queued := host.push_command(
 		sprite.btn_id, sprite.full_btn_id, 0, 0, cursor,
 		sprite.get_root_window(), host.current_command_scope(), "", sprite
@@ -4028,10 +4084,7 @@ func _queue_host_sprite_command(sprite: CsxHostClass.HostSprite, cursor: Vector2
 
 
 func _native_story_menu_modal_active() -> bool:
-	return not is_title_mode and (
-		_native_stack_contains("ConfigWindow::run") or _native_stack_contains("LoadSaveWindow::run")
-		or _native_stack_contains("HistoryWindow::run")
-	)
+	return not is_title_mode and not _native_modal_name().is_empty()
 
 
 ## True means the verified native path owns this Story menu request. A
@@ -4039,12 +4092,8 @@ func _native_story_menu_modal_active() -> bool:
 func _try_open_native_story_menu(command_id: String) -> bool:
 	if is_title_mode or not story_window_compositor_active or host == null or vm == null or vm.data_vars.size() <= 4:
 		return false
-	var native_entry := "LoadSaveWindow::run"
-	if command_id == "ID_CONFIG":
-		native_entry = "ConfigWindow::run"
-	elif command_id == "ID_HISTORY":
-		native_entry = "HistoryWindow::run"
-	if not vm.has_function(native_entry):
+	var native_entry: String = NativeUiModal.STORY_MENU.get(command_id, "")
+	if native_entry.is_empty() or not vm.has_function(native_entry):
 		return false
 	var window := vm.data_vars[4].get("value", null) as CsxHostClass.HostWindow
 	if window == null:
