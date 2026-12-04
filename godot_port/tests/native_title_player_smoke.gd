@@ -382,7 +382,8 @@ func _run() -> void:
 				cg_item_sprite = _find_button_sprite(native_app_window.root_sprites, "ID_CGSEL1")
 			if (rec_tab_sprite != null and cg_item_sprite != null
 			and player.host_sprite_controls.has(rec_tab_sprite.get_instance_id())
-			and player.host_sprite_controls.has(cg_item_sprite.get_instance_id())):
+			and player.host_sprite_controls.has(cg_item_sprite.get_instance_id())
+			and native_app_window.has_polled_command_scope()):
 				break
 	if not _require(player.is_title_mode and player.native_appreciation_mode, "Native CSX Appreciation() must start"): return
 	if not _require(native_app_window is CsxHostClass.HostWindow, "Appreciation() must create its native HostWindow"): return
@@ -410,7 +411,7 @@ func _run() -> void:
 	if not _require(rows.size() == original_tags.size(), "Original character rows must not overlap at their animation destinations"): return
 	var rec_tab_wrapper: Control = player.host_sprite_controls.get(rec_tab_sprite.get_instance_id(), null)
 	var native_rec_tab_button: TextureButton = rec_tab_wrapper.get_node_or_null("NativeButton") if rec_tab_wrapper != null else null
-	if not _require(native_rec_tab_button != null, "Native recollection tab must render as a TextureButton"): return
+	if not _require(native_rec_tab_button != null and not native_rec_tab_button.disabled, "Native recollection tab must render and accept its first authored command"): return
 	if not _require(rec_tab_sprite.full_btn_id == "ID_PAGE_TAG1\\\\ID_REC", "Nested Appreciation button must preserve its full CSX command path"): return
 	var rec_captures: Array = []
 	if not _require(player.vm._is_match_usage(rec_tab_sprite.full_btn_id, "&ID_PAGE_TAG&(<0-9>*)&\\\\ID_REC&", rec_captures) == "" and rec_captures == ["1"], "CSX IsMatchUsage must preserve digit captures as strings"): return
@@ -425,7 +426,7 @@ func _run() -> void:
 	if not _require(appreciation_view != null, "Appreciation() must retain its native AppreciationView instance"): return
 	_click(native_rec_tab_button)
 	frames = 0
-	while frames < 60:
+	while frames < 300 and int(appreciation_view.get_field("selPage")) != 3:
 		await process_frame
 		frames += 1
 	if not _require(not player.host.has_pending_commands() and not player.vm.is_halted and player.vm.last_error.is_empty(), "Native appreciation tab command must reach the running CSX loop"): return
