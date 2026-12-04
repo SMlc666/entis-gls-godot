@@ -98,7 +98,13 @@ var advance_requested: bool = false
 var advance_ticks: int = 0
 var skip_input_pending: bool = false
 var advance_query_count: int = 0
-var is_waiting_input: bool = false
+# -1 is a legacy wait with no known HostWindow owner.
+var _input_wait_window_id: int = -1
+var is_waiting_input: bool = false:
+	set(waiting):
+		is_waiting_input = waiting
+		if not waiting:
+			_input_wait_window_id = -1
 var native_command_dispatch_windows: Dictionary[int, bool] = {}
 var yield_for_sprite_activation: bool = false
 var is_movie_playing: bool = false
@@ -2876,6 +2882,8 @@ func poll_advance_button(key: int, during_activation: bool, window_id: int = -1)
 	# GetCommand poll is reached.
 	if not is_native_command_dispatch_pending(window_id):
 		is_waiting_input = not pushed and not during_activation
+		if is_waiting_input:
+			_input_wait_window_id = window_id
 	return 1 if pushed else 0
 
 
@@ -2997,7 +3005,7 @@ func has_pending_commands() -> bool:
 
 
 func has_pending_commands_for_window(window_id: int) -> bool:
-	return not _command_events.peek_for_window(window_id, _command_events.scope_generation).is_empty()
+	return _command_events.has_for_window(window_id)
 
 
 func peek_command_for_window(window_id: int) -> Dictionary:
@@ -3063,9 +3071,10 @@ func push_command(
 			push_warning("Host command queue rejected an event (capacity=%d, scope=%d, rejected=%d)" % [_command_events.capacity, _command_events.scope_generation, command_overflow_count])
 		return false
 	# The Story scheduler pauses the VM after an empty advance-button poll.
-	# A native window command must resume the original CSX command loop without
-	# synthesizing an advance tick; the script decides what that command means.
-	if is_waiting_input:
+	# Only the window that owns this wait (or a legacy unbound command)
+	# can wake it. A queued background command must remain available without
+	# simulating an advance or waking the foreground script.
+	if is_waiting_input and (_input_wait_window_id == -1 or source_window_id == -1 or _input_wait_window_id == source_window_id):
 		is_waiting_input = false
 	return true
 

@@ -10,7 +10,20 @@ func _initialize() -> void:
 	var window = CsxHostClass.HostWindow.new(host)
 	var other_window = CsxHostClass.HostWindow.new(host)
 	var scope: int = host.begin_command_scope("flush-integration-smoke")
-	host.is_waiting_input = true
+	# Reproduce a native empty advance poll, not a manually toggled flag.
+	if window.get_joy_button_pushed(1, 0) != 0 or not host.is_waiting_input:
+		_fail(host, vm, "The active window's empty poll should wait")
+		return
+	if not host.push_command("ID_BACKGROUND", "", 0, 0, null, other_window, scope):
+		_fail(host, vm, "The other live window's command should still be queued")
+		return
+	if not host.is_waiting_input or host.has_pending_commands_for_window(window.get_instance_id()):
+		_fail(host, vm, "A background window command must not wake the window waiting on input")
+		return
+	if not host.has_pending_commands_for_window(other_window.get_instance_id()):
+		_fail(host, vm, "The background command should remain visible to its own window")
+		return
+	host.flush_window_commands(other_window.get_instance_id())
 	if not host.push_command("ID_TEST", "ID_TEST_FULL", 4, 9, Vector2i(17, 23), window, scope):
 		_fail(host, vm, "Host rejected command before FlushCommandQueue")
 		return
