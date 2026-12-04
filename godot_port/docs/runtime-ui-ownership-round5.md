@@ -12,7 +12,11 @@ not Godot Z order or a list of buttons, chooses the foreground. This
 currently covers Config, Voice Details, History, Save/Load, and the
 nested original Confirm form. Some forms are embedded inside an unmarked
 HostSprite root; recurse to the registered form instead of guessing from
-window dimensions or button captions.
+window dimensions or button captions. Enable inheritance starts at the
+registered foreground form, for example when a second Title Continue
+encounters a stale disabled layout wrapper above the locally enabled
+Load form. Disable inside the form, an outgoing ancestor guard, and
+an independent Godot modal still block input.
 
 Godot masks pointer, focus, and control signals outside the active form
 while leaving the original HostSprite Enable state intact. A modal may
@@ -33,7 +37,9 @@ It masks only the exiting root and removes commands originating in that
 subtree. Replacement/reparenting and entry restart cannot detach a new
 owner by mistake. The normal synchronous path stays immediate. Only the
 observed Voice Details immediate-detach sequence is opted in; this is
-not a global delay added to native `DetachSprite` calls.
+not a global delay added to native `DetachSprite` calls. Raw original CSX
+already calls `WaitUntilSpriteActive` on animated Config, History,
+Save/Load, and Confirm exit paths. They keep those authored waits.
 
 ## Compatibility UI
 
@@ -42,6 +48,13 @@ Voice Details, History, or Save/Load panels or their skins. A separate
 compatibility path creates the requested panel lazily and reuses it only
 if an applicable original entry is unavailable. Host-owned confirmations
 and CG/appreciation features that are not duplicate menus are preserved.
+
+Confirmed Story Return to Title completes the original `ScenarioLoop`
+cleanup normally. The VM reports completion provenance independently
+of errors and synchronous calls. Godot resumes native `Title` on that
+return, rather than leaving a halted black Story view. Original
+`Starting` similarly returns to Title after ScenarioLoop, with an
+intervening Logo phase; this port still does not replay that logo here.
 
 ## Reproduction
 
@@ -52,6 +65,7 @@ the pinned codec/Godot build, run the full original UI matrix:
     bash godot_port/tests/run_native_real_resource_smokes.sh --ui-matrix /absolute/original-game
 
 It takes the same read-only staging and source-manifest path as regular
-real-material tests. Story menu tests use viewport key taps to check
+real-material tests and initializes the built codec registry in that
+staged copy even from a fresh source checkout. Story menu tests use viewport key taps to check
 correct Escape close; no game data is needed in CI. Frame tests measure
 headless projected alpha, not desktop GPU output or physical device input.
