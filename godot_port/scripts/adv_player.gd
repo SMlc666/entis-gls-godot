@@ -1003,10 +1003,9 @@ func _is_story_paused() -> bool:
 func _has_pending_native_command() -> bool:
 	if host == null:
 		return false
-	if vm != null and vm.data_vars.size() > 4:
-		var active_window: Variant = vm.data_vars[4].get("value", null)
-		if active_window is CsxHostClass.HostWindow:
-			return host.has_pending_commands_for_window(active_window.get_instance_id())
+	var active_window := vm.native_ui_host_window() as CsxHostClass.HostWindow if vm != null else null
+	if active_window != null:
+		return host.has_pending_commands_for_window(active_window.get_instance_id())
 	return host.has_pending_commands()
 
 
@@ -4039,10 +4038,10 @@ func _native_text_color(attributes: Dictionary) -> Color:
 
 
 func _on_host_sprite_focus_entered(sprite: CsxHostClass.HostSprite) -> void:
-	if vm == null or vm.data_vars.size() <= 4 or not _can_deliver_native_sprite_input(sprite):
+	if vm == null or not _can_deliver_native_sprite_input(sprite):
 		return
-	var window: Variant = vm.data_vars[4].get("value", null)
-	if window is CsxHostClass.HostWindow:
+	var window := vm.native_ui_host_window() as CsxHostClass.HostWindow
+	if window != null and sprite.get_root_window() == window:
 		window.focus_sprite(sprite)
 
 
@@ -4095,7 +4094,7 @@ func _try_open_native_story_menu(command_id: String) -> bool:
 	var native_entry: String = NativeUiModal.STORY_MENU.get(command_id, "")
 	if native_entry.is_empty() or not vm.has_function(native_entry):
 		return false
-	var window := vm.data_vars[4].get("value", null) as CsxHostClass.HostWindow
+	var window := vm.native_ui_host_window() as CsxHostClass.HostWindow
 	if window == null:
 		return false
 	var window_id := window.get_instance_id()
