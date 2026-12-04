@@ -23,6 +23,7 @@ signal tone_filter_updated(filter_type: String)
 signal confirmation_requested(prompt: String)
 
 const NoaArchiveReader = preload("res://scripts/noa_archive.gd")
+const ArchiveVfs = preload("res://scripts/archive_vfs.gd")
 const EriDecoder = preload("res://scripts/eri_decoder.gd")
 const MioDecoder = preload("res://scripts/mio_decoder.gd")
 const Cp932Decoder = preload("res://scripts/cp932_decoder.gd")
@@ -36,10 +37,20 @@ const MAX_THUMBNAIL_PIXELS := 4 * 1024 * 1024
 const DEFAULT_CACHED_MEDIA_BUDGET_BYTES := 192 * 1024 * 1024
 
 var game_dir: String = ""
-var archives: Dictionary = {} # canonical archive path -> NoaArchiveReader
-var vfs_index: Dictionary = {} # normalized entry path -> ordered candidate Array[Dictionary]
-var vfs_conflicts: Array[Dictionary] = []
-var vfs_warned_conflicts: Dictionary = {}
+var _archive_vfs := ArchiveVfs.new()
+# Read access for diagnostics and lifecycle tests; the index owns mutation.
+var archives: Dictionary:
+	get:
+		return _archive_vfs.archives
+var vfs_index: Dictionary:
+	get:
+		return _archive_vfs.vfs_index
+var vfs_conflicts: Array[Dictionary]:
+	get:
+		return _archive_vfs.conflict_report()
+var vfs_warned_conflicts: Dictionary:
+	get:
+		return _archive_vfs.vfs_warned_conflicts
 var image_cache: Dictionary = {} # archive + entry identity -> { "image": Image, "texture": ImageTexture }
 var sound_cache: Dictionary = {} # archive + entry identity -> AudioStreamWAV
 var image_cache_lru: Array[String] = []
@@ -3205,10 +3216,7 @@ func shutdown_runtime() -> void:
 	runtime_services.clear()
 	runtime_sprites.clear()
 	runtime_resources.clear()
-	archives.clear()
-	vfs_index.clear()
-	vfs_conflicts.clear()
-	vfs_warned_conflicts.clear()
+	_archive_vfs.clear()
 	clear_resource_caches()
 	current_bg_texture = null
 
@@ -3228,157 +3236,28 @@ func init_vfs() -> void:
 
 
 func get_or_open_archive(archive_filename: String) -> NoaArchiveReader:
-	var normalized_request := archive_filename.replace("\\", "/")
-	var archive_file := normalized_request.get_file()
-	var candidate_paths: Array[String] = []
-	# An explicitly supplied path is authoritative. Searching the standard
-	# basename fallbacks first can silently open a different archive with the
-	# same filename (for example game_dir/system/foo.noa instead of game_dir/foo.noa).
-	if normalized_request.is_absolute_path() or normalized_request.begins_with("res://") or normalized_request.begins_with("user://"):
-		candidate_paths.append(normalized_request)
-	candidate_paths.append_array([
-		game_dir.path_join("system").path_join(archive_file),
-		game_dir.path_join(archive_file),
-		"res://assets/system/".path_join(archive_file),
-		"res://assets/".path_join(archive_file),
-		"user://game/system/".path_join(archive_file),
-		"user://game/".path_join(archive_file),
-		"user://assets/system/".path_join(archive_file),
-		"user://assets/".path_join(archive_file)
-	])
-	if not candidate_paths.has(normalized_request):
-		candidate_paths.append(normalized_request)
-	var found_path := ""
-	for path in candidate_paths:
-		if FileAccess.file_exists(path):
-			found_path = path
-			break
-
-	if found_path.is_empty():
-		last_error = "未找到资源归档: %s" % archive_filename
-		return null
-	# Keep filesystem identity case-sensitive. Virtual entry names are normalized
-	# separately; lowercasing a physical archive path aliases distinct Linux files.
-	var canonical_path := ProjectSettings.globalize_path(found_path).simplify_path()
-	if archives.has(canonical_path):
-		return archives[canonical_path]
-
-	var noa := NoaArchiveReader.new()
-	var res: Dictionary = noa.inspect(found_path)
-	if not res.get("ok", false):
-		last_error = "无法读取资源归档 %s: %s" % [found_path, res.get("error", "未知错误")]
-		return null
-
-	archives[canonical_path] = noa
-	for i in range(noa.entries.size()):
-		var entry: Dictionary = noa.entries[i]
-		if str(entry.get("kind", "")) != "file":
-			continue
-		var en := _normalize_vfs_path(str(entry.get("name", "")))
-		if en.is_empty():
-			continue
-		var candidate := {
-			"reader": noa,
-			"index": i,
-			"archive": canonical_path,
-			"entry_name": en,
-		}
-		var candidates: Array = vfs_index.get(en, [])
-		candidates.append(candidate)
-		vfs_index[en] = candidates
-		if candidates.size() > 1:
-			var conflict_index := -1
-			for conflict_pos in range(vfs_conflicts.size()):
-				if str(vfs_conflicts[conflict_pos].get("entry", "")) == en:
-					conflict_index = conflict_pos
-					break
-			var conflict := {"entry": en, "candidates": _describe_vfs_candidates(candidates)}
-			if conflict_index < 0:
-				vfs_conflicts.append(conflict)
-			else:
-				vfs_conflicts[conflict_index] = conflict
-	return noa
+	var reader := _archive_vfs.mount(game_dir, archive_filename)
+	if reader == null:
+		last_error = _archive_vfs.last_error
+	return reader
 
 
 func _normalize_vfs_path(path: String) -> String:
-	return path.replace("\\", "/").simplify_path().trim_prefix("./").to_lower()
-
-
-func _describe_vfs_candidates(candidates: Array) -> Array[Dictionary]:
-	var descriptions: Array[Dictionary] = []
-	for candidate: Dictionary in candidates:
-		descriptions.append({
-			"archive": str(candidate.get("archive", "")),
-			"entry": str(candidate.get("entry_name", "")),
-			"index": int(candidate.get("index", -1)),
-		})
-	return descriptions
+	return ArchiveVfs.normalize_path(path)
 
 
 func get_vfs_conflict_report() -> Array[Dictionary]:
-	var report: Array[Dictionary] = []
-	for conflict: Dictionary in vfs_conflicts:
-		report.append(conflict.duplicate(true))
-	return report
+	return _archive_vfs.conflict_report()
 
 
 func _vfs_cache_key(entry: Dictionary) -> String:
-	return "%s::%s#%d" % [
-		str(entry.get("archive", "")),
-		str(entry.get("entry_name", "")),
-		int(entry.get("index", -1)),
-	]
-
-
-func _archive_matches_hint(archive_path: String, archive_hint: String) -> bool:
-	var normalized_hint := archive_hint.replace("\\", "/").simplify_path()
-	if normalized_hint.is_empty():
-		return false
-	var canonical_archive := archive_path.replace("\\", "/").simplify_path()
-	var is_physical_hint := normalized_hint.is_absolute_path() or normalized_hint.begins_with("res://") or normalized_hint.begins_with("user://") or FileAccess.file_exists(normalized_hint)
-	if is_physical_hint:
-		var physical_hint := ProjectSettings.globalize_path(normalized_hint).replace("\\", "/").simplify_path()
-		return canonical_archive == physical_hint
-	var folded_hint := normalized_hint.to_lower()
-	var folded_archive := canonical_archive.to_lower()
-	if folded_hint.contains("/"):
-		return folded_archive == folded_hint or folded_archive.ends_with("/" + folded_hint)
-	return folded_archive.get_file() == folded_hint.get_file()
+	return ArchiveVfs.candidate_key(entry)
 
 
 func find_vfs_entries(filename: String, archive_hint: String = "") -> Array[Dictionary]:
-	var raw := _normalize_vfs_path(filename)
-	var base := raw.get_file()
-	var candidates: Array[String] = [
-		raw,
-		raw + ".eri",
-		raw + ".mio",
-		base,
-		base + ".eri",
-		base + ".mio"
-	]
-	var matches: Array[Dictionary] = []
-	var seen: Dictionary = {}
-	var saw_candidate := false
-	for c in candidates:
-		if vfs_index.has(c):
-			saw_candidate = true
-			var entries: Array = vfs_index[c] if vfs_index[c] is Array else [vfs_index[c]]
-			if archive_hint.is_empty() and entries.size() > 1 and not vfs_warned_conflicts.has(c):
-				vfs_warned_conflicts[c] = true
-				push_warning("VFS 条目有多个归档候选，按加载顺序选择首项: %s；请查阅 get_vfs_conflict_report()" % c)
-			for entry: Dictionary in entries:
-				if not archive_hint.is_empty() and not _archive_matches_hint(str(entry.get("archive", "")), archive_hint):
-					continue
-				var cache_key := _vfs_cache_key(entry)
-				if not seen.has(cache_key):
-					seen[cache_key] = true
-					matches.append(entry)
+	var matches := _archive_vfs.lookup(filename, archive_hint)
 	if matches.is_empty():
-		if not archive_hint.is_empty() and saw_candidate:
-			last_error = "VFS 归档提示与条目候选不匹配: %s (%s)" % [filename, archive_hint]
-		else:
-			last_error = "VFS entry not found: %s" % filename
+		last_error = _archive_vfs.last_error
 	return matches
 
 
@@ -3388,30 +3267,14 @@ func find_vfs_entry(filename: String, archive_hint: String = "") -> Dictionary:
 
 
 func _read_vfs_candidate(entry: Dictionary) -> Dictionary:
-	var reader: NoaArchiveReader = entry.get("reader")
-	if reader == null:
-		return {"ok": false, "error": "VFS 候选没有有效归档读取器。"}
-	var result: Dictionary = reader.read_entry(int(entry.get("index", -1)))
-	if result.get("ok", false):
-		result["archive"] = str(entry.get("archive", ""))
-		result["entry_name"] = str(entry.get("entry_name", ""))
-		result["entry_index"] = int(entry.get("index", -1))
-		result["cache_key"] = _vfs_cache_key(entry)
-	return result
+	return _archive_vfs.read_candidate(entry)
 
 
 func read_vfs_entry(filename: String, archive_hint: String = "") -> Dictionary:
-	var entries := find_vfs_entries(filename, archive_hint)
-	if entries.is_empty():
-		return {"ok": false, "error": last_error if not last_error.is_empty() else "VFS entry not found: %s" % filename}
-	var last_read_error := ""
-	for entry in entries:
-		var result := _read_vfs_candidate(entry)
-		if result.get("ok", false):
-			return result
-		last_read_error = str(result.get("error", "VFS candidate read failed"))
-	last_error = last_read_error
-	return {"ok": false, "error": last_read_error}
+	var result := _archive_vfs.read(filename, archive_hint)
+	if not result.get("ok", false):
+		last_error = _archive_vfs.last_error
+	return result
 
 
 func get_save_path(filename: String) -> String:
