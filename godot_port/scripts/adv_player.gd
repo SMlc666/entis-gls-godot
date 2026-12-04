@@ -6,8 +6,14 @@ const PlayerSettingsState = preload("res://scripts/player_settings_state.gd")
 const CgThumbnailCache = preload("res://scripts/cg_thumbnail_cache.gd")
 const NativeMessageFadeEffect = preload("res://scripts/native_message_fade_effect.gd")
 const BoundedFileReader = preload("res://scripts/bounded_file_reader.gd")
+const MeiGroupDecoder = preload("res://scripts/mei_group_decoder.gd")
+const MeiSeekDecoder = preload("res://scripts/mei_seek_decoder.gd")
 const MAX_MEI_FILE_BYTES := 128 * 1024 * 1024
 const MAX_MEI_GOP_BUFFER_BYTES := 64 * 1024 * 1024
+const MEI_MAX_DECODES_PER_TICK := 3
+const MEI_MAX_INDEX_STEPS_PER_TICK := 256
+const MEI_MAX_ADVANCES_PER_TICK := 8
+const MEI_SOFT_TICK_BUDGET_USEC := 6_000
 const SAVE_LOAD_SYNC_STEP_BUDGET := 1_000_000
 
 const CG_CATEGORIES: Array[Dictionary] = [
@@ -295,6 +301,8 @@ var mei_movie_decoded: Dictionary = {}
 var mei_movie_bytes := PackedByteArray()
 var mei_movie_frames: Array = []
 var mei_movie_queue: Array[Dictionary] = []
+var _mei_group_job: MeiGroupDecoder
+var _mei_loop_seek_job: MeiSeekDecoder
 var mei_movie_anchor_rgba := PackedByteArray()
 var mei_movie_first_rgba := PackedByteArray()
 var mei_movie_first_reference_rgba := PackedByteArray()
@@ -340,9 +348,9 @@ const MEI_PLAY_FLAG_NO_SKIP_FRAME := 0x0004
 const MEI_PLAY_FLAG_NO_LOOP_FILTER := 0x0400
 const MEI_PLAY_FLAG_USE_LOOP_FILTER := 0x0800
 const MEI_FRAME_LOOP_FILTER_MASK := 0x0c
-const MEI_GROUP_DECODE_ERROR := -1
-const MEI_GROUP_END_OF_STREAM := 0
-const MEI_GROUP_READY := 1
+const MEI_GROUP_DECODE_ERROR := MeiGroupDecoder.ERROR
+const MEI_GROUP_END_OF_STREAM := MeiGroupDecoder.END_OF_STREAM
+const MEI_GROUP_READY := MeiGroupDecoder.READY
 
 
 func _ready() -> void:
@@ -1457,6 +1465,8 @@ func _open_native_mei_movie(path: String) -> bool:
 	mei_movie_anchor_rgba = first_reference_rgba
 	mei_movie_anchor_index = 0
 	mei_movie_queue.clear()
+	_mei_group_job = null
+	_mei_loop_seek_job = null
 	var frame_count := int(decoded.get("frame_count", frames.size()))
 	var duration_ms := int(decoded.get("duration_ms", 0))
 	mei_movie_frame_duration = float(duration_ms) / 1000.0 / maxf(1.0, float(frame_count)) if duration_ms > 0 else 1.0 / 30.0
@@ -1555,6 +1565,8 @@ func _start_native_mei_movie(path: String, play_mode: int = 0, rewind_frame: int
 		video_player.visible = false
 	mei_movie_active = false
 	mei_movie_queue.clear()
+	_mei_group_job = null
+	_mei_loop_seek_job = null
 	mei_movie_elapsed = 0.0
 	mei_movie_play_flags = play_mode
 	mei_movie_instance_id = movie_instance_id
@@ -1657,40 +1669,44 @@ func _update_mei_audio_clock_frame(position_seconds: float) -> int:
 	return mei_movie_audio_clock_frame
 
 
-func _process_mei_movie(delta: float) -> void:
-	if not mei_movie_active:
-		return
-	var due_frames := 0
-	var audio_clock_active := (
+func _has_mei_audio_clock() -> bool:
+	return (
 		mei_movie_audio_clock_enabled
 		and mei_audio_player != null
 		and mei_audio_player.stream != null
 		and mei_audio_player.playing
 	)
+
+
+func _process_mei_movie(delta: float) -> void:
+	if not mei_movie_active:
+		return
+	if _mei_loop_seek_job != null:
+		_advance_mei_rewind(_new_mei_tick_budget())
+		return
+	var due_frames := 0
+	var audio_clock_active := _has_mei_audio_clock()
 	if audio_clock_active:
 		var audio_target_frame := _mei_audio_target_frame()
 		due_frames = maxi(0, audio_target_frame - mei_movie_displayed_index)
-		if mei_movie_no_skip_frame:
-			due_frames = mini(due_frames, 1)
-		else:
-			due_frames = mini(due_frames, mei_movie_frames.size())
-		if due_frames <= 0:
-			return
 	else:
-		mei_movie_elapsed += delta
-		if mei_movie_elapsed < mei_movie_frame_duration:
-			return
-		due_frames = maxi(1, int(floor(mei_movie_elapsed / mei_movie_frame_duration)))
-		if mei_movie_no_skip_frame:
-			due_frames = 1
-			mei_movie_elapsed -= mei_movie_frame_duration
-		else:
-			due_frames = mini(due_frames, mei_movie_frames.size())
-			mei_movie_elapsed = fposmod(mei_movie_elapsed, mei_movie_frame_duration)
+		mei_movie_elapsed += maxf(0.0, delta)
+		# Repeated subtraction across ticks may leave exact debt a few ulps
+		# short of a whole frame. Do not postpone that frame another tick.
+		due_frames = maxi(0, floori(mei_movie_elapsed / mei_movie_frame_duration + 1.0e-9))
+	# Keep overdue delta ticks until their frames are consumed. An audio target
+	# instead remains outstanding relative to the last presented frame.
+	var advance_limit := 1 if mei_movie_no_skip_frame else MEI_MAX_ADVANCES_PER_TICK
+	due_frames = mini(due_frames, advance_limit)
+	if due_frames <= 0:
+		return
+	var budget := _new_mei_tick_budget()
 	var frame_to_display: Dictionary = {}
 	for _step: int in range(due_frames):
 		if mei_movie_queue.is_empty():
-			var group_status := _prepare_next_mei_group()
+			var group_status := _prepare_next_mei_group(budget)
+			if group_status == MeiGroupDecoder.PENDING:
+				break
 			if group_status == MEI_GROUP_DECODE_ERROR:
 				if not mei_movie_last_decode_error.is_empty():
 					push_error("MEI playback halted: %s" % mei_movie_last_decode_error)
@@ -1698,13 +1714,8 @@ func _process_mei_movie(delta: float) -> void:
 				return
 			if group_status == MEI_GROUP_END_OF_STREAM:
 				if mei_movie_loop:
-					if not _on_movie_seek_requested(mei_movie_loop_start_frame):
-						_stop_mei_movie()
-						return
-					frame_to_display.clear()
-					# A seek resets both clocks. Discard overdue ticks from the old
-					# timeline instead of advancing the newly looped segment immediately.
-					break
+					_advance_mei_rewind(budget)
+					return
 				if not frame_to_display.is_empty():
 					mei_movie_displayed_index = int(frame_to_display["index"])
 					if host != null:
@@ -1717,11 +1728,8 @@ func _process_mei_movie(delta: float) -> void:
 		# exclusive loop/end boundary (including an I-frame at that position).
 		if int(mei_movie_queue.front().get("index", -1)) >= mei_movie_loop_end_frame:
 			if mei_movie_loop:
-				if not _on_movie_seek_requested(mei_movie_loop_start_frame):
-					_stop_mei_movie()
-					return
-				frame_to_display.clear()
-				break
+				_advance_mei_rewind(budget)
+				return
 			if not frame_to_display.is_empty():
 				_show_mei_frame(
 					frame_to_display["rgba"],
@@ -1732,6 +1740,8 @@ func _process_mei_movie(delta: float) -> void:
 			_finish_mei_movie()
 			return
 		frame_to_display = mei_movie_queue.pop_front()
+		if not audio_clock_active:
+			mei_movie_elapsed = maxf(0.0, mei_movie_elapsed - mei_movie_frame_duration)
 	if mei_movie_active and not frame_to_display.is_empty():
 		_show_mei_frame(
 			frame_to_display["rgba"],
@@ -1741,72 +1751,81 @@ func _process_mei_movie(delta: float) -> void:
 		)
 
 
+func _new_mei_tick_budget() -> MeiGroupDecoder.TickBudget:
+	return MeiGroupDecoder.TickBudget.new(MEI_MAX_DECODES_PER_TICK, MEI_MAX_INDEX_STEPS_PER_TICK, MEI_SOFT_TICK_BUDGET_USEC)
+
+
 func _on_movie_seek_requested(frame_index: int) -> bool:
-	if host != null and host.movie_owner_instance_id != -1 and host.movie_resource_request_instance_id != host.movie_owner_instance_id:
+	if not _mei_seek_owner_matches():
 		return false
 	if host != null:
 		host.movie_seek_result = false
+	var seek := _new_mei_seek(frame_index)
+	if seek == null:
+		return false
+	var status := seek.step(mei_movie_codec, mei_movie_bytes, mei_movie_frames, mei_movie_decode_flags)
+	if status != MEI_GROUP_READY:
+		push_error("MEI seek failed: %s" % seek.error)
+		return false
+	return _commit_mei_seek(seek)
+
+
+func _mei_seek_owner_matches() -> bool:
+	return host == null or host.movie_owner_instance_id == -1 or host.movie_resource_request_instance_id == host.movie_owner_instance_id
+
+
+func _new_mei_seek(frame_index: int) -> MeiSeekDecoder:
 	if mei_movie_open_path.is_empty() or mei_movie_codec == null or frame_index < 0 or mei_movie_frames.is_empty():
-		return false
-	var was_playing := mei_movie_active
-	# FileHdr.dwFrameCount can be one larger than the number of stored frame
-	# records; the SDK reports the header count, while its decoder clamps the
-	# terminal seek to the final available image record.
+		return null
+	# FileHdr.dwFrameCount may include the first index past the last image.
 	var target_index := mini(frame_index, mei_movie_frames.size() - 1)
-	if target_index < 0:
-		return false
-	var preceding_i := -1
-	for index: int in range(target_index, -1, -1):
-		if str(mei_movie_frames[index].get("picture_type", "")) == "I":
-			preceding_i = index
-			break
-	if preceding_i < 0:
-		return false
-	var result: Variant = mei_movie_codec.call("decode_mei_i_frame", mei_movie_bytes, preceding_i, mei_movie_decode_flags)
-	if not _is_valid_mei_frame_result(result, mei_movie_width, mei_movie_height, true):
-		push_error("MEI seek I-frame %d failed: %s" % [preceding_i, result.get("error", "invalid result") if result is Dictionary else "invalid result"])
-		return false
-	var candidate_anchor_index := preceding_i
-	var candidate_anchor_rgba: PackedByteArray = result.get("reference_rgba", result.get("rgba", PackedByteArray()))
-	var candidate_queue: Array[Dictionary] = []
-	var selected_frame: Dictionary = {
-		"rgba": result["rgba"],
-		"width": mei_movie_width,
-		"height": mei_movie_height,
-		"index": target_index
-	}
-	if target_index == preceding_i:
-		pass
-	else:
-		var target_found := false
-		while candidate_anchor_index < target_index:
-			var group: Dictionary = _decode_next_mei_group(candidate_anchor_index, candidate_anchor_rgba)
-			var group_status := int(group.get("status", MEI_GROUP_DECODE_ERROR))
-			if group_status != MEI_GROUP_READY:
-				push_error("MEI seek could not decode display frame %d: %s" % [target_index, group.get("error", "unexpected end of stream")])
-				return false
-			candidate_anchor_index = int(group["anchor_index"])
-			candidate_anchor_rgba = group["anchor_rgba"]
-			var group_frames: Array = group["frames"]
-			for queue_index: int in group_frames.size():
-				if int(group_frames[queue_index].get("index", -1)) == target_index:
-					selected_frame = group_frames[queue_index]
-					for remaining_index: int in range(queue_index + 1, group_frames.size()):
-						candidate_queue.append(group_frames[remaining_index])
-					target_found = true
-					break
-			if target_found:
-				break
-		if not target_found:
-			return false
-	mei_movie_queue = candidate_queue
-	mei_movie_anchor_index = candidate_anchor_index
-	mei_movie_anchor_rgba = candidate_anchor_rgba
+	return MeiSeekDecoder.new(target_index, mei_movie_width, mei_movie_height, MAX_MEI_GOP_BUFFER_BYTES)
+
+
+func _advance_mei_rewind(budget: MeiGroupDecoder.TickBudget) -> void:
+	if not mei_movie_loop:
+		_finish_mei_movie()
+		return
+	if _mei_loop_seek_job == null or _mei_loop_seek_job.target_index != mei_movie_loop_start_frame:
+		mei_movie_queue.clear()
+		_mei_group_job = null
+		mei_movie_elapsed = 0.0
+		if not _mei_seek_owner_matches():
+			_stop_mei_movie()
+			return
+		if host != null:
+			host.movie_seek_result = false
+		_mei_loop_seek_job = _new_mei_seek(mei_movie_loop_start_frame)
+		if _mei_loop_seek_job == null:
+			_stop_mei_movie()
+			return
+	var status := _mei_loop_seek_job.step(mei_movie_codec, mei_movie_bytes, mei_movie_frames, mei_movie_decode_flags, budget)
+	if status == MeiGroupDecoder.PENDING:
+		# Don't let the old audio timeline play while the new image is pending.
+		if mei_audio_player != null and mei_audio_player.playing:
+			mei_audio_player.stop()
+		return
+	if status != MEI_GROUP_READY:
+		push_error("MEI rewind failed: %s" % _mei_loop_seek_job.error)
+		_stop_mei_movie()
+		return
+	if not _commit_mei_seek(_mei_loop_seek_job):
+		_stop_mei_movie()
+
+
+func _commit_mei_seek(seek: MeiSeekDecoder) -> bool:
+	var selected := seek.selected
+	var target_index := seek.target_index
+	_mei_group_job = null
+	_mei_loop_seek_job = null
+	mei_movie_queue = seek.queue
+	mei_movie_anchor_index = seek.anchor_index
+	mei_movie_anchor_rgba = seek.anchor_rgba
 	mei_movie_elapsed = 0.0
-	_show_mei_frame(selected_frame["rgba"], int(selected_frame["width"]), int(selected_frame["height"]), target_index)
+	_show_mei_frame(selected["rgba"], int(selected["width"]), int(selected["height"]), target_index)
 	if mei_movie_displayed_index != target_index:
 		return false
-	if was_playing and mei_audio_player != null and mei_audio_player.stream != null:
+	if mei_movie_active and mei_audio_player != null and mei_audio_player.stream != null:
 		mei_audio_player.stop()
 		mei_audio_player.play(_mei_frame_position_seconds(target_index))
 		mei_movie_audio_clock_frame = target_index
@@ -1815,84 +1834,21 @@ func _on_movie_seek_requested(frame_index: int) -> bool:
 	return true
 
 
-func _prepare_next_mei_group() -> int:
+func _prepare_next_mei_group(budget: MeiGroupDecoder.TickBudget = null) -> int:
 	mei_movie_last_decode_error = ""
-	var group: Dictionary = _decode_next_mei_group(mei_movie_anchor_index, mei_movie_anchor_rgba)
-	var status := int(group.get("status", MEI_GROUP_DECODE_ERROR))
+	if _mei_group_job == null or _mei_group_job.previous_index != mei_movie_anchor_index:
+		_mei_group_job = MeiGroupDecoder.new(mei_movie_anchor_index, mei_movie_anchor_rgba, MAX_MEI_GOP_BUFFER_BYTES)
+	var status := _mei_group_job.step(mei_movie_codec, mei_movie_bytes, mei_movie_frames, mei_movie_decode_flags, budget)
+	if status == MeiGroupDecoder.PENDING:
+		return status
 	if status == MEI_GROUP_DECODE_ERROR:
-		mei_movie_last_decode_error = str(group.get("error", "invalid frame group"))
-		return status
-	if status == MEI_GROUP_END_OF_STREAM:
-		return status
-	mei_movie_queue.append_array(group["frames"])
-	mei_movie_anchor_index = int(group["anchor_index"])
-	mei_movie_anchor_rgba = group["anchor_rgba"]
-	return MEI_GROUP_READY
-
-
-func _decode_next_mei_group(anchor_index: int, anchor_rgba: PackedByteArray) -> Dictionary:
-	if mei_movie_codec == null or mei_movie_frames.is_empty():
-		return {"status": MEI_GROUP_DECODE_ERROR, "error": "decoder or frame index is unavailable"}
-	var next_anchor_index := -1
-	var b_indices: Array[int] = []
-	for index: int in range(anchor_index + 1, mei_movie_frames.size()):
-		var kind := str(mei_movie_frames[index].get("picture_type", ""))
-		if kind == "B":
-			b_indices.append(index)
-		else:
-			next_anchor_index = index
-			break
-	if next_anchor_index < 0:
-		if not b_indices.is_empty():
-			return {"status": MEI_GROUP_DECODE_ERROR, "error": "orphan B-frames without a following reference frame"}
-		return {"status": MEI_GROUP_END_OF_STREAM}
-	var kind := str(mei_movie_frames[next_anchor_index].get("picture_type", ""))
-	var anchor_result: Variant
-	if kind == "I":
-		anchor_result = mei_movie_codec.call("decode_mei_i_frame", mei_movie_bytes, next_anchor_index, mei_movie_decode_flags)
-	elif kind == "P":
-		anchor_result = mei_movie_codec.call("decode_mei_p_frame", mei_movie_bytes, next_anchor_index, anchor_rgba, mei_movie_decode_flags)
-	else:
-		return {"status": MEI_GROUP_DECODE_ERROR, "error": "unsupported reference frame type '%s' at %d" % [kind, next_anchor_index]}
-	if not anchor_result is Dictionary or not anchor_result.get("ok", false):
-		return {"status": MEI_GROUP_DECODE_ERROR, "error": "reference frame %d failed: %s" % [next_anchor_index, anchor_result.get("error", "invalid result") if anchor_result is Dictionary else "invalid result"]}
-	var width := int(anchor_result.get("width", 0))
-	var height := int(anchor_result.get("height", 0))
-	if not _is_valid_mei_frame_result(anchor_result, width, height, kind == "I"):
-		return {"status": MEI_GROUP_DECODE_ERROR, "error": "reference frame %d failed: %s" % [next_anchor_index, anchor_result.get("error", "invalid pixel data") if anchor_result is Dictionary else "invalid result"]}
-	var frame_buffer_bytes := int(width) * int(height) * 4 * (b_indices.size() + 1)
-	if frame_buffer_bytes > MAX_MEI_GOP_BUFFER_BYTES:
-		return {"status": MEI_GROUP_DECODE_ERROR, "error": "reference group would exceed the %d MiB frame queue budget" % (MAX_MEI_GOP_BUFFER_BYTES / (1024 * 1024))}
-	var next_rgba: PackedByteArray = anchor_result["rgba"]
-	var next_reference_rgba: PackedByteArray = anchor_result.get("reference_rgba", next_rgba)
-	if next_reference_rgba.is_empty():
-		next_reference_rgba = next_rgba
-	var decoded_frames: Array[Dictionary] = []
-	for b_index: int in b_indices:
-		var b_result: Variant = mei_movie_codec.call("decode_mei_b_frame", mei_movie_bytes, b_index, anchor_rgba, next_reference_rgba, mei_movie_decode_flags)
-		if not _is_valid_mei_frame_result(b_result, width, height):
-			return {"status": MEI_GROUP_DECODE_ERROR, "error": "B-frame %d failed: %s" % [b_index, b_result.get("error", "invalid pixel data") if b_result is Dictionary else "invalid result"]}
-		decoded_frames.append({"rgba": b_result["rgba"], "width": width, "height": height, "index": b_index})
-	decoded_frames.append({"rgba": next_rgba, "width": width, "height": height, "index": next_anchor_index})
-	return {
-		"status": MEI_GROUP_READY,
-		"anchor_index": next_anchor_index,
-		"anchor_rgba": next_reference_rgba,
-		"frames": decoded_frames
-	}
-
-
-func _is_valid_mei_frame_result(result: Variant, width: int, height: int, require_reference: bool = false) -> bool:
-	if not result is Dictionary or not result.get("ok", false) or width <= 0 or height <= 0:
-		return false
-	var rgba: Variant = result.get("rgba", PackedByteArray())
-	if not rgba is PackedByteArray or rgba.size() != width * height * 4:
-		return false
-	if require_reference:
-		var reference_rgba: Variant = result.get("reference_rgba", rgba)
-		if not reference_rgba is PackedByteArray or (not reference_rgba.is_empty() and reference_rgba.size() != width * height * 4):
-			return false
-	return true
+		mei_movie_last_decode_error = _mei_group_job.error
+	elif status == MEI_GROUP_READY:
+		mei_movie_queue.append_array(_mei_group_job.frames)
+		mei_movie_anchor_index = _mei_group_job.next_anchor_index
+		mei_movie_anchor_rgba = _mei_group_job.next_reference_rgba
+	_mei_group_job = null
+	return status
 
 
 func _show_mei_frame(rgba: PackedByteArray, width: int, height: int, frame_index: int) -> void:
@@ -1913,6 +1869,8 @@ func _show_mei_frame(rgba: PackedByteArray, width: int, height: int, frame_index
 func _stop_mei_movie() -> void:
 	mei_movie_active = false
 	mei_movie_queue.clear()
+	_mei_group_job = null
+	_mei_loop_seek_job = null
 	mei_movie_loop = false
 	mei_movie_no_skip_frame = false
 	if mei_audio_player != null:
@@ -1943,6 +1901,8 @@ func _close_native_mei_movie() -> void:
 	mei_movie_bytes = PackedByteArray()
 	mei_movie_frames.clear()
 	mei_movie_queue.clear()
+	_mei_group_job = null
+	_mei_loop_seek_job = null
 	mei_movie_anchor_rgba = PackedByteArray()
 	mei_movie_first_rgba = PackedByteArray()
 	mei_movie_first_reference_rgba = PackedByteArray()
@@ -1968,6 +1928,8 @@ func _finish_mei_movie() -> void:
 
 func _restart_mei_movie() -> void:
 	mei_movie_queue.clear()
+	_mei_group_job = null
+	_mei_loop_seek_job = null
 	mei_movie_anchor_index = 0
 	mei_movie_anchor_rgba = mei_movie_first_reference_rgba
 	mei_movie_elapsed = 0.0
