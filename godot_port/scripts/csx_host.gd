@@ -2985,6 +2985,14 @@ class HostWindow extends RefCounted:
 		return 0
 
 	var command_queue_enabled := true
+	var _command_handoff_scope := -1
+
+	func suspend_command_ingress_until_poll() -> void:
+		if host != null:
+			_command_handoff_scope = host.current_command_scope()
+
+	func accepts_command_ingress() -> bool:
+		return command_queue_enabled and (host == null or _command_handoff_scope != host.current_command_scope())
 
 	func flush_command_queue(flag: int = -1) -> int:
 		# Native Window::FlushCommandQueue (0x4481F0 -> 0x45B9E0)
@@ -2999,6 +3007,7 @@ class HostWindow extends RefCounted:
 	func get_command(p_cmd: Variant = null, _wait_ms: int = -1, consume: int = 1, source_guard: Callable = Callable()) -> int:
 		if host != null:
 			var window_id := get_instance_id()
+			_command_handoff_scope = -1
 			# Godot delivers input between cooperative frames. Do not block its
 			# main thread emulating a native wait; return an empty poll.
 			var event: Dictionary = host.peek_command_for_window(window_id)
@@ -3464,7 +3473,7 @@ func push_command(
 	if source_window is HostWindow:
 		if source_window.host != self or not runtime_windows.has(source_window.get_instance_id()):
 			return false
-		if not source_window.command_queue_enabled:
+		if not source_window.accepts_command_ingress():
 			return false
 		source_window_id = source_window.get_instance_id()
 	if source_sprite is HostSprite:

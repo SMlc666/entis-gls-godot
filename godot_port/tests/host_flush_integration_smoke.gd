@@ -49,6 +49,14 @@ func _initialize() -> void:
 		_fail(host, vm, "Re-enabling target must preserve other-window events")
 		return
 	host.flush_window_commands(other_window.get_instance_id())
+	window.suspend_command_ingress_until_poll()
+	vm._dispatch_window_method(window, "FlushCommandQueue", [-1])
+	if window.accepts_command_ingress() or not other_window.accepts_command_ingress():
+		_fail(host, vm, "Intermediate flush must not unlock a returning UI or block other windows")
+		return
+	if vm._dispatch_window_method(window, "GetCommand", [null, 0, -1]) != 0 or not window.accepts_command_ingress():
+		_fail(host, vm, "The next authored poll must unlock that window even without an event")
+		return
 	if not host.push_command("ID_TEST", "ID_TEST_FULL", 4, 9, Vector2i(17, 23), window, scope):
 		_fail(host, vm, "An enabled window must accept a new command")
 		return

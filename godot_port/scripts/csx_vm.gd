@@ -1583,6 +1583,12 @@ func step() -> bool:
 				return true
 
 			var frame: StackFrame = call_stack.pop_back()
+			# The visible parent can return before its original script has
+			# resumed its input poll (and may still flush the window queue).
+			if not is_synchronous_call and NativeUiModal.is_modal(frame.name):
+				var window := native_ui_host_window()
+				if window != null:
+					window.suspend_command_ingress_until_poll()
 			if frame.return_ip <= 0:
 				is_halted = true
 				last_return_value = ret_val
