@@ -20,6 +20,24 @@ const SAVE_LOAD_SYNC_STEP_BUDGET := 1_000_000
 # a transparent pixel allows an underlying control to receive the pointer.
 class NativeSpriteButton extends TextureButton:
 	var sprite_ref: WeakRef
+	var keep_checked_art := false
+	var pointer_hover := false
+
+	func _ready() -> void:
+		mouse_entered.connect(_set_pointer_hover.bind(true))
+		mouse_exited.connect(_set_pointer_hover.bind(false))
+
+	func _set_pointer_hover(hovered: bool) -> void:
+		pointer_hover = hovered
+		show_checked_highlight(keep_checked_art)
+
+	func show_checked_highlight(checked: bool) -> void:
+		keep_checked_art = checked
+		# The authored focus image alone can carry an unchecked glyph.
+		# Brighten the selected image without substituting that glyph.
+		var tint := Color(1.16, 1.16, 1.16) if keep_checked_art and pointer_hover and not disabled else Color.WHITE
+		if self_modulate != tint:
+			self_modulate = tint
 
 	func _has_point(point: Vector2) -> bool:
 		var sprite := sprite_ref.get_ref() as CsxHostClass.HostSprite if sprite_ref != null else null
@@ -3489,6 +3507,8 @@ func _apply_host_sprite_projection(wrapper: Control, sprite: CsxHostClass.HostSp
 		native_button.texture_pressed = sprite.btn_pushed_tex if sprite.btn_pushed_tex != null else hover
 		native_button.texture_disabled = sprite.btn_disabled_tex
 		native_button.disabled = not input_enabled or sprite.btn_state == "disabled"
+		if native_button is NativeSpriteButton:
+			(native_button as NativeSpriteButton).show_checked_highlight(checked and sprite.fields.has("checked"))
 		native_button.mouse_filter = Control.MOUSE_FILTER_IGNORE if sprite.transparency >= 256 or native_button.disabled else Control.MOUSE_FILTER_STOP
 		native_button.focus_mode = Control.FOCUS_NONE if sprite.transparency >= 256 or native_button.disabled else Control.FOCUS_ALL
 	var native_texture: TextureRect = wrapper.get_node_or_null("NativeTexture")

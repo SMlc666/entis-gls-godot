@@ -416,6 +416,10 @@ func _exercise_form_checked_choices(player: ProbePlayer, host: Host, window: Hos
 	var peer := (player.host_sprite_controls[second.get_instance_id()] as Control).get_node("NativeButton") as TextureButton
 	var plain := (player.host_sprite_controls[momentary.get_instance_id()] as Control).get_node("NativeButton") as TextureButton
 	_expect(sw.texture_normal == switch.btn_pushed_tex and sw.texture_hover == switch.btn_pushed_tex, "Checked art must remain checked under hover")
+	sw.mouse_entered.emit()
+	_expect(sw.self_modulate.r > 1.0 and switch.is_button_checked(), "Hover highlights the checked glyph without changing selection")
+	sw.mouse_exited.emit()
+	_expect(sw.self_modulate == Color.WHITE, "Moving the pointer away restores the selected glyph's normal tint")
 	sw.pressed.emit()
 	player._sync_host_window_canvas()
 	_expect(player.vm._dispatch_sprite_method(form, "IsButtonChecked", ["SWITCH"]) == 0 and sw.texture_hover == switch.btn_focus_tex and sw.texture_pressed == switch.btn_pushed_tex, "A singleton check toggles independently; hover and press stay transient")
