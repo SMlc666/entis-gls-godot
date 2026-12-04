@@ -261,8 +261,9 @@ func _run() -> void:
 						var wrapper: Control = player.host_sprite_controls.get(child.get_instance_id())
 						if wrapper != null and wrapper.is_visible_in_tree():
 							continue_button = wrapper.get_node("NativeButton")
-		if continue_button != null:
+		if continue_button != null and not continue_button.disabled and continue_button.mouse_filter != Control.MOUSE_FILTER_IGNORE:
 			break
+		continue_button = null
 	if continue_button == null:
 		printerr("FAIL Title Continue is missing")
 		await _finish(1)
@@ -495,8 +496,9 @@ func _run() -> void:
 				var continue_wrapper: Control = player.host_sprite_controls.get(continue_sprite.get_instance_id(), null) if continue_sprite != null else null
 				if continue_wrapper != null and continue_wrapper.is_visible_in_tree():
 					reload_continue_button = continue_wrapper.get_node_or_null("NativeButton")
-		if reload_continue_button != null:
+		if reload_continue_button != null and not reload_continue_button.disabled and reload_continue_button.mouse_filter != Control.MOUSE_FILTER_IGNORE:
 			break
+		reload_continue_button = null
 	if reload_continue_button == null:
 		printerr("FAIL Re-entered Title() must expose Continue for the native accepted-load path")
 		await _finish(1)

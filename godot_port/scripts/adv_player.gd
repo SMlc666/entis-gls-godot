@@ -1043,11 +1043,17 @@ func _native_modal_name() -> String:
 	return modal.name if modal != null else ""
 
 
+func _native_window_ready_for_input(window: CsxHostClass.HostWindow) -> bool:
+	return window.accepts_command_ingress() and (
+		not is_title_mode or native_appreciation_mode or window.has_polled_command_scope()
+	)
+
+
 func _can_deliver_native_sprite_input(sprite: CsxHostClass.HostSprite) -> bool:
 	if _project_ui_owns_input():
 		return false
 	var owner := sprite.get_root_window() as CsxHostClass.HostWindow
-	if owner != null and not owner.accepts_command_ingress():
+	if owner != null and not _native_window_ready_for_input(owner):
 		return false
 	var modal_name := _native_modal_name()
 	if modal_name.is_empty():
@@ -2968,7 +2974,7 @@ func _sync_host_window_canvas() -> bool:
 	var modal_frames: Array = vm.native_modal_frames()
 	var modal_name: String = modal_frames.back().name if not modal_frames.is_empty() else ""
 	var restore_focus := _track_native_modal_focus(window, modal_frames)
-	var native_surface_has_input := not _project_ui_owns_input() and window.accepts_command_ingress()
+	var native_surface_has_input := not _project_ui_owns_input() and _native_window_ready_for_input(window)
 	_sync_host_sprite_children(window.root_sprites, host_window_canvas, seen, filter_title_depth, native_surface_has_input, modal_name, false, native_surface_has_input)
 	var has_story_tree := not is_title_mode and not window.root_sprites.is_empty()
 	_set_story_window_compositor_active(has_story_tree)

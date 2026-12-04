@@ -3029,6 +3029,10 @@ class HostWindow extends RefCounted:
 
 	var command_queue_enabled := true
 	var _command_handoff_scope := -1
+	var _command_poll_scope := -1
+
+	func has_polled_command_scope() -> bool:
+		return host != null and _command_poll_scope == host.current_command_scope()
 
 	func suspend_command_ingress_until_poll() -> void:
 		if host != null:
@@ -3051,6 +3055,7 @@ class HostWindow extends RefCounted:
 		if host != null:
 			var window_id := get_instance_id()
 			_command_handoff_scope = -1
+			_command_poll_scope = host.current_command_scope()
 			# Godot delivers input between cooperative frames. Do not block its
 			# main thread emulating a native wait; return an empty poll.
 			var event: Dictionary = host.peek_command_for_window(window_id)
