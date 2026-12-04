@@ -39,3 +39,29 @@ direct sample of the Windows executable or a full desktop screenshot diff.
 GODOT_BIN=/path/to/pinned-godot Y2K_RUN_PARENT=/path/to/isolated-test-parent \
   bash godot_port/tests/run_native_real_resource_smokes.sh --ui-matrix /path/to/readonly-game
 ```
+
+## Original executable comparison
+
+One controlled reference run executed the supplied 32-bit Windows game under
+Wine 10.0 in a network-disabled QEMU guest. It started from a clean prefix and
+used the original title and scene, not emulated script calls. An X11 client
+offset of +13 pixels vertically was fixed from the observed window geometry.
+In a 640×309 area above the dialogue (197,760 RGB pixels), both the old sky
+readback and the incoming train bitmap match their respective original
+screen endpoints **pixel for pixel**.
+
+The original's scene snapshots include two intermediate states. Fitting the
+new bitmap's contribution over the same area gives median weights 0.262 and
+0.840. Their 10th–90th percentile spreads are under 0.009; 90th-percentile
+absolute channel residual is under 1.09 out of 255. This distinguishes the
+observed near-uniform cross-fade from an immediate cut or a spatial wipe for
+this event. The runner's irregular roughly 0.3 s capture cadence is not
+suitable for asserting original timing. Matching bitmaps and multiple
+correct-opacity projected frames do not establish end-to-end frame parity,
+font rendering, GPU effect parity, or other scene transitions.
+
+In the same reference session, the original Voice Details dialog dims the
+parent without changing its BGM speaker art to the disabled variant. Clicking
+the parent speaker directly left both the nested dialog and the sampled
+speaker region unchanged; Escape closed the nested dialog. These are spot
+checks of this game's original screen, not a complete input-mapping audit.

@@ -5,6 +5,7 @@ const NEW_LINE := "你不吃点东西吗"
 var old_pixels: Dictionary = {}
 var old_matches := 0
 var compared := 0
+var fade_transparency_samples: Array[int] = []
 
 
 func _run() -> void:
@@ -22,7 +23,7 @@ func _run() -> void:
 		var window := _active_window()
 		if window == null:
 			continue
-		if not old_pixels.is_empty() and compared == 0:
+		if not old_pixels.is_empty():
 			_probe_snapshot(window)
 		var message := _find_message(window.root_sprites)
 		if message == null or message.message_pending or not player.host.is_waiting_input or frame - last_advance < 6:
@@ -42,13 +43,17 @@ func _run() -> void:
 	_expect(reached, "Both real opening lines must be reached")
 	_expect(compared >= 400 and old_matches * 10 >= compared * 9,
 		"Projected fade must retain the outgoing sky, not transparent texture or incoming CG (%d/%d)" % [old_matches, compared])
+	for i in range(1, fade_transparency_samples.size()):
+		_expect(fade_transparency_samples[i] > fade_transparency_samples[i - 1],
+			"The outgoing sky must fade monotonically over the incoming scene")
+	_expect(fade_transparency_samples.size() >= 2, "Real scene must expose more than one blended frame")
 	await _teardown()
 	if not errors.is_empty():
 		for error in errors:
 			printerr("FAIL ",error)
 		quit(1)
 		return
-	print("PASS real Story cross-fade retained ",old_matches,"/",compared," sampled old RGB pixels; native caret and transparent dialogue groups")
+	print("PASS real Story cross-fade retained ",old_matches,"/",compared," sampled old RGB pixels; native caret and transparent dialogue groups; blended states=", fade_transparency_samples.size())
 	quit()
 
 
@@ -89,6 +94,14 @@ func _probe_snapshot(window: Host.HostWindow) -> void:
 			var projected := player.host_sprite_controls.get(snapshot.get_instance_id()) as Control
 			if image == null or image.get_width() != 800 or image.get_height() != 600 or projected == null or not projected.is_visible_in_tree():
 				continue
+			var group_view := player.host_sprite_controls.get(group.get_instance_id()) as Control
+			var expected_opacity := float(256 - group.transparency) / 256.0
+			_expect(group_view != null and is_equal_approx(group_view.modulate.a, expected_opacity),
+				"The drawn overlay must use the same opacity as the authored fade")
+			if fade_transparency_samples.is_empty() or fade_transparency_samples.back() != group.transparency:
+				fade_transparency_samples.append(group.transparency)
+			if compared > 0:
+				return
 			for point: Vector2i in old_pixels:
 				var captured := image.get_pixelv(point)
 				var original: Color = old_pixels[point]
