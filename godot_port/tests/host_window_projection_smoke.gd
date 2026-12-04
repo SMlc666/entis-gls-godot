@@ -218,6 +218,7 @@ func _run() -> void:
 
 	player.is_title_mode = false
 	player.native_appreciation_mode = false
+	_exercise_conservative_coverage(player, host, vm, window)
 	window.detach_all_sprites()
 	player._sync_host_window_canvas()
 	_expect(player.host_sprite_controls.is_empty() and wrapper.get_parent() == null, "Detaching a surface clears the old projection in the same frame")
@@ -292,6 +293,32 @@ func _exercise_idle_projection_mutations(
 	_expect(child_wrapper.get_parent() == player.host_sprite_controls[alternate_parent.get_instance_id()] and child_wrapper.position == Vector2(8, 12), "Reparented wrapper must apply local coordinates even when sprite state is unchanged")
 	sprite.add_sprite(2, child)
 	window.detach_sprite(alternate_parent)
+	player._sync_host_window_canvas()
+
+
+func _exercise_conservative_coverage(player: ProbePlayer, host: Host, vm: VM, restore_window: Host.HostWindow) -> void:
+	var window := Host.HostWindow.new(host)
+	var parent := Host.HostSprite.new(31, host)
+	var child := Host.HostSprite.new(32, host)
+	parent.size = Vector2i(32, 32)
+	parent.is_visible = true
+	child.is_visible = true
+	child.size = Vector2i(800, 600)
+	var image := Image.create(2, 2, false, Image.FORMAT_RGBA8)
+	image.fill(Color.WHITE)
+	child.texture = ImageTexture.create_from_image(image)
+	parent.add_sprite(2, child)
+	window.add_sprite(1, parent)
+	vm.data_vars[4]["value"] = window
+	player._sync_host_window_canvas()
+	var wrapper: Control = player.host_sprite_controls[parent.get_instance_id()]
+	_expect(player._host_window_has_viewport_surface(), "Unclipped opaque child fills the viewport")
+	wrapper.clip_contents = true
+	_expect(not player._host_window_has_viewport_surface(), "An ancestor clip must prevent false full-viewport coverage")
+	wrapper.clip_contents = false
+	child.fields["effect_type"] = "MeshWarp"
+	_expect(not player._host_sprite_has_opaque_surface(child), "Mesh warp cannot hide the fallback using only its source image opacity")
+	vm.data_vars[4]["value"] = restore_window
 	player._sync_host_window_canvas()
 
 

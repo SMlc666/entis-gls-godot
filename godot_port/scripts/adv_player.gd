@@ -3192,6 +3192,11 @@ func _host_sprite_covers_viewport(
 	var wrapper_valid := wrapper != null and is_instance_valid(wrapper)
 	var visible_in_tree := parent_visible and sprite.is_visible and wrapper_valid and wrapper.visible
 	var opacity := parent_opacity * (1.0 - clampf(float(sprite.transparency) / 256.0, 0.0, 1.0))
+	if wrapper_valid and wrapper.clip_contents:
+		# No child can cover what its ancestor has already clipped away.
+		var clip_to_canvas := canvas_inverse * wrapper.get_global_transform_with_canvas()
+		if not _transformed_rect_covers_rect(clip_to_canvas, Rect2(Vector2.ZERO, wrapper.size), viewport_rect):
+			return false
 	if visible_in_tree and opacity >= 0.9999 and sprite.blending == 0:
 		var local_rect := Rect2(Vector2.ZERO, wrapper.size)
 		var local_to_canvas := canvas_inverse * wrapper.get_global_transform_with_canvas()
@@ -3205,6 +3210,10 @@ func _host_sprite_covers_viewport(
 
 
 func _host_sprite_has_opaque_surface(sprite: CsxHostClass.HostSprite) -> bool:
+	# These effects change the drawn geometry/sampling; an opaque source and
+	# a full rectangular wrapper no longer prove opaque viewport coverage.
+	if sprite.fields.get("effect_type", "") in ["MeshWarp", "RasterScroll", "WaveCircle"]:
+		return false
 	if sprite.transparency != 0 or (sprite.alpha_texture != null and sprite.alpha_range > 0 and sprite.alpha_range < 256):
 		return false
 	if sprite.is_button:
