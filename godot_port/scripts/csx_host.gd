@@ -2016,12 +2016,14 @@ class HostSprite extends RefCounted:
 		return Rect2(Vector2.ZERO, Vector2(render_size)).has_point(local_point)
 
 	func accepts_projected_button_pointer(point: Vector2, bounds: Vector2) -> bool:
-		if not is_button or btn_state == "disabled" or not _allows_sprite_hit() or not Rect2(Vector2.ZERO, bounds).has_point(point):
+		if not Rect2(Vector2.ZERO, bounds).has_point(point):
 			return false
-		# Untagged game menus intentionally retain their prior rectangular
-		# button behavior, including text-only tabs with transparent gaps.
+		# Preserve legacy picking for untagged controls. In particular the
+		# running game's transparent tab overlays may accept a rectangle.
 		if bool(fields.get("hit_transparency", true)):
 			return true
+		if not is_button or btn_state == "disabled" or not _allows_sprite_hit():
+			return false
 		# Use normal artwork for a stable hit shape: hover/pressed/focus
 		# artwork can differ. Never read back the GPU texture on pointer move.
 		var hit_image := btn_normal_img
