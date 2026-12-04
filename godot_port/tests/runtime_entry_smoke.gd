@@ -22,6 +22,7 @@ func _initialize() -> void:
 func _run() -> void:
 	_test_scene_transition("Sleep")
 	_test_scene_transition("Confirm")
+	_test_top_level_completion()
 	await _test_terminal_startup()
 	if failures != 0:
 		quit(1)
@@ -75,6 +76,34 @@ func _test_scene_transition(wait_function: String) -> void:
 	player._shutdown_runtime_session()
 	_expect(not host.confirmation_requested.is_connected(player._on_host_confirmation_requested), "Retired Host must not retain its confirmation listener")
 	player.free()
+
+
+func _test_top_level_completion() -> void:
+	var host := Host.new("")
+	var vm := VM.new(host)
+	var image := PackedByteArray()
+	_append_named_return(image, "ScenarioLoop")
+	var sync_address := image.size()
+	_append_named_return(image, "TestSynchronousHelper")
+	vm.image = image
+	vm.functions["ScenarioLoop"] = 0
+	vm.functions["TestSynchronousHelper"] = sync_address
+	_expect(vm.start_entry("ScenarioLoop") and vm.step() and vm.step(), "Named original Story fixture must return normally")
+	_expect(vm.is_halted and vm.completed_entry_name == "ScenarioLoop", "Normal Story entry completion must be distinguishable from an error or external halt")
+	_expect(vm.call_function_sync("TestSynchronousHelper", []).get("ok", false) and vm.completed_entry_name == "ScenarioLoop", "A synchronous helper must not change completed Story provenance")
+	_expect(vm.start_entry("TestSynchronousHelper") and vm.completed_entry_name.is_empty(), "A new entry must clear the previous Story completion")
+	vm.shutdown_runtime()
+	host.shutdown_runtime()
+
+
+func _append_named_return(image: PackedByteArray, name: String) -> void:
+	image.append(4)
+	var bytes := name.to_utf16_buffer()
+	@warning_ignore("integer_division")
+	_append_s32(image, bytes.size() / 2)
+	image.append_array(bytes)
+	_append_s32(image, 0)
+	image.append_array(PackedByteArray([9, 1]))
 
 
 func _test_terminal_startup() -> void:
