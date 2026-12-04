@@ -85,6 +85,23 @@ func _run() -> void:
 	var test_save_dir := TestSupport.new_save_dir("save_storage_contract")
 	var host = AnimationFixtureHost.new("")
 	host.save_dir = test_save_dir
+	DirAccess.make_dir_recursive_absolute(ProjectSettings.globalize_path(test_save_dir))
+	var original_marker := PackedByteArray([0x45, 0x6e, 0x74, 0x69, 0x73, 0x1a, 0, 0, 255, 255, 255, 255, 0, 0, 0, 0])
+	original_marker.append_array("cotomi context file".to_ascii_buffer())
+	var index := 0
+	for suffix in ["", ".bak", ".tmp", ".bak.tmp"]:
+		var slot: String = host.get_save_path("protected_native_%d.dat" % index)
+		index += 1
+		var opened := FileAccess.open(slot + suffix, FileAccess.WRITE)
+		expect(opened != null, "Protected native fixture must be writable for setup")
+		if opened == null:
+			return
+		opened.store_buffer(original_marker)
+		opened.close()
+		expect(not host.write_save_atomically(slot, '{"fixture":1}'), "Must not replace native save component: %s" % suffix)
+		expect(FileAccess.get_file_as_bytes(slot + suffix) == original_marker, "Native bytes must remain identical")
+		if not suffix.is_empty():
+			expect(not FileAccess.file_exists(slot), "Rejected write may not leave a new primary")
 	var vm = CsxVMClass.new(host)
 	var thumbnail_source := Image.create(4, 4, false, Image.FORMAT_RGBA8)
 	thumbnail_source.fill(Color.RED)
@@ -119,6 +136,7 @@ func _run() -> void:
 	host.current_bg_texture = ImageTexture.create_from_image(thumbnail_source)
 	var failing_host := FailingThumbnailHost.new("")
 	failing_host.save_dir = test_save_dir
+	DirAccess.make_dir_recursive_absolute(ProjectSettings.globalize_path(test_save_dir))
 	failing_host.current_bg_texture = host.current_bg_texture
 	expect(failing_host.save_object_file("thumbnail_failure.json", thumbnail_fixture), "The initial save for thumbnail failure injection must succeed")
 	var failure_save_path: String = failing_host.get_save_path("thumbnail_failure.json")

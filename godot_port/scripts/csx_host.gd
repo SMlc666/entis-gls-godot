@@ -4629,8 +4629,22 @@ func save_object_file(filename: String, obj: Variant) -> bool:
 	return true
 
 
+# Recognize the observed original format before any project JSON write/rename,
+# including damaged containers that still identify themselves as native saves.
+func _is_native_context_file(path: String) -> bool:
+	var file := FileAccess.open(path, FileAccess.READ)
+	if file == null or file.get_length() < 35:
+		return false
+	var header := file.get_buffer(35)
+	return header.size() == 35 and header.slice(0, 8).hex_encode() == "456e7469731a0000" and header.slice(16).get_string_from_ascii() == "cotomi context file"
+
+
 func write_save_atomically(save_path: String, content: String) -> bool:
 	var absolute_save := ProjectSettings.globalize_path(save_path)
+	for path: String in [absolute_save, absolute_save + ".bak", absolute_save + ".tmp", absolute_save + ".bak.tmp"]:
+		if _is_native_context_file(path):
+			last_error = "拒绝覆盖原版 Cotomi 存档或恢复副本；请使用独立目录。"
+			return false
 	var directory := absolute_save.get_base_dir()
 	if not DirAccess.dir_exists_absolute(directory):
 		var error := DirAccess.make_dir_recursive_absolute(directory)
@@ -4708,6 +4722,10 @@ func load_object_file(filename: String, target_obj: Variant, vm: RefCounted = nu
 	var saw_document := false
 	var failures: Array[String] = []
 	for candidate_path in candidate_paths:
+		if _is_native_context_file(candidate_path):
+			saw_document = true
+			failures.append("%s: 原版 Cotomi 二进制存档不属于 JSON 存档通道" % candidate_path)
+			continue
 		var payload: Variant = _read_save_payload(candidate_path)
 		if payload == null:
 			continue
@@ -5036,6 +5054,8 @@ func read_save_snapshot(path: String, allow_backup: bool = true, object_only: bo
 
 
 func _read_save_payload(sp: String) -> Variant:
+	if _is_native_context_file(sp):
+		return null
 	var f := FileAccess.open(sp, FileAccess.READ)
 	if f == null:
 		return null
