@@ -264,6 +264,7 @@ var is_synchronous_call: bool = false
 var _sync_work_ticks := 0
 var _sync_call_scopes: Array[Dictionary] = []
 var last_return_value: Variant = null
+var completed_entry_name := ""
 var last_error := ""
 var executed_instructions: int = 0
 var max_call_depth: int = 1000
@@ -316,6 +317,7 @@ func shutdown_runtime() -> void:
 	call_stack.clear()
 	pending_return_ip = -1
 	last_return_value = null
+	completed_entry_name = ""
 	ip = 0
 	is_halted = true
 	is_synchronous_call = false
@@ -789,6 +791,7 @@ func start_entry(func_name: String, args: Array = []) -> bool:
 	cooperative_sleep_deadline_usec = 0
 	cooperative_yield_requested = false
 	last_return_value = null
+	completed_entry_name = ""
 	call_stack.clear()
 	eval_stack.clear()
 	pending_call_args = args.duplicate()
@@ -1583,6 +1586,8 @@ func step() -> bool:
 			if frame.return_ip <= 0:
 				is_halted = true
 				last_return_value = ret_val
+				if not is_synchronous_call:
+					completed_entry_name = frame.name
 				return true
 
 			ip = frame.return_ip
