@@ -18,20 +18,19 @@ y2k_create_resource_run_root() {
   local prefix="${1:-}"
   shift || true
   local home_root="" candidate="" candidate_real="" filesystem_type="" run_root=""
-  local user_home="" protected_root="" protected_real=""
+  local user_home="" protected_root="" protected_real="" temp_root="" temp_real=""
 
   if [[ ! "$prefix" =~ ^[[:alnum:]_.-]+$ ]]; then
     echo "FAIL Invalid resource smoke run-root prefix: $prefix" >&2
     return 2
   fi
-  if ! home_root="$(realpath -e -- /home 2>/dev/null)" || [[ ! -d "$home_root" ]]; then
-    echo "FAIL Resource smoke run roots require an existing disk-backed /home." >&2
-    return 2
-  fi
-
   if [[ ${Y2K_RUN_PARENT+x} ]]; then
     candidate="$Y2K_RUN_PARENT"
   else
+    if ! home_root="$(realpath -e -- /home 2>/dev/null)" || [[ ! -d "$home_root" ]]; then
+      echo "FAIL Resource smoke run roots default to disk-backed /home; set an explicit Y2K_RUN_PARENT if unavailable." >&2
+      return 2
+    fi
     # Prefer the user's writable home when it is under /home; root and other
     # users with homes elsewhere fall back to /home itself (never TMPDIR).
     if [[ -n "${HOME:-}" && -d "$HOME" ]] \
@@ -45,17 +44,27 @@ y2k_create_resource_run_root() {
   fi
 
   if [[ -z "$candidate" || ! -d "$candidate" || ! -w "$candidate" || ! -x "$candidate" ]]; then
-    echo "FAIL Y2K_RUN_PARENT must be an existing writable/searchable directory under disk-backed /home: ${candidate:-<empty>}" >&2
+    echo "FAIL Y2K_RUN_PARENT must be an existing writable/searchable directory on an allowlisted disk-backed filesystem: ${candidate:-<empty>}" >&2
     return 2
   fi
   if ! candidate_real="$(realpath -e -- "$candidate" 2>/dev/null)"; then
     echo "FAIL Could not canonicalize resource smoke run parent: $candidate" >&2
     return 2
   fi
-  if ! y2k_path_is_within "$candidate_real" "$home_root"; then
-    echo "FAIL Resource smoke run parent must be under /home (tmpfs-backed /tmp is forbidden): $candidate_real" >&2
-    return 2
-  fi
+  # Explicit storage can live outside /home, but never beneath a shared
+  # temporary directory, even if its backing filesystem happens to be a disk.
+  # Check canonical destinations so a symlink cannot bypass this policy.
+  for temp_root in /tmp /var/tmp; do
+    [[ -d "$temp_root" ]] || continue
+    if ! temp_real="$(realpath -e -- "$temp_root" 2>/dev/null)"; then
+      echo "FAIL Resource smoke run parent cannot be checked against $temp_root" >&2
+      return 2
+    fi
+    if y2k_path_is_within "$candidate_real" "$temp_real"; then
+      echo "FAIL Resource smoke run parent may not use temporary storage under $temp_root: $candidate_real" >&2
+      return 2
+    fi
+  done
 
   for protected_root in "$@"; do
     [[ -n "$protected_root" ]] || continue
@@ -79,7 +88,7 @@ y2k_create_resource_run_root() {
   fi
 
   if ! run_root="$(mktemp -d -- "$candidate_real/$prefix.XXXXXX" 2>/dev/null)"; then
-    echo "FAIL Could not create resource smoke run root under disk-backed /home: $candidate_real" >&2
+    echo "FAIL Could not create resource smoke run root under the disk-backed parent: $candidate_real" >&2
     return 2
   fi
   printf '%s\n' "$run_root"

@@ -9,9 +9,10 @@ Runs the fixed real-resource native runtime smoke allowlist against an isolated,
 read-only staged copy of the game and Godot project. The original game directory
 is used only to validate/copy resources and compare before/after manifests.
 
-Set GODOT_BIN to select Godot 4.7, Y2K_RUN_PARENT to select a writable,
-disk-backed run-root parent under /home, Y2K_TEST_USER to select the unprivileged
-child user when run as root, and Y2K_KEEP_TEST_ARTIFACTS=1 to retain artifacts.
+Set GODOT_BIN to select Godot 4.7. Run roots default to disk-backed /home;
+Y2K_RUN_PARENT can explicitly select a writable, allowlisted disk directory
+outside the checkout, game, and temporary directories. Y2K_TEST_USER selects
+the unprivileged child when run as root; Y2K_KEEP_TEST_ARTIFACTS=1 retains artifacts.
 EOF
 }
 

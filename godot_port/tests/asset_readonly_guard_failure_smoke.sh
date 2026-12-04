@@ -6,10 +6,8 @@ RUNNER="$SCRIPT_DIR/run_story_save_cross_process_smoke.sh"
 PROJECT_DIR="$(cd "$SCRIPT_DIR/.." && pwd -P)"
 REPO_ROOT="$(git -C "$PROJECT_DIR" rev-parse --show-toplevel)"
 source "$SCRIPT_DIR/resource_run_root_policy.sh"
-FIXTURE_ROOT="$(
-  unset Y2K_RUN_PARENT
-  y2k_create_resource_run_root "yzk-asset-readonly-guard" "$REPO_ROOT" "$PROJECT_DIR"
-)"
+FIXTURE_ROOT="$(y2k_create_resource_run_root "yzk-asset-readonly-guard" "$REPO_ROOT" "$PROJECT_DIR")"
+export Y2K_RUN_PARENT="$FIXTURE_ROOT"
 chmod 755 "$FIXTURE_ROOT"
 PRESERVED_ROOTS=()
 

@@ -24,19 +24,22 @@ case "$MODE" in
     ;;
 esac
 
-FIXTURE_ROOT="$(
-  unset Y2K_RUN_PARENT
-  y2k_create_resource_run_root "yzk-real-resource-runner-guard" "$REPO_ROOT"
-)"
+FIXTURE_ROOT="$(y2k_create_resource_run_root "yzk-real-resource-runner-guard" "$REPO_ROOT")"
 FIXTURE_FSTYPE="$(stat -f -c '%T' -- "$FIXTURE_ROOT")"
 if ! y2k_is_disk_backed_filesystem "$FIXTURE_FSTYPE"; then
   echo "FAIL Guard fixture root filesystem is not on the disk-backed allowlist: $FIXTURE_ROOT ($FIXTURE_FSTYPE)" >&2
   exit 2
 fi
-case "$FIXTURE_ROOT/" in
-  /home/*) ;;
-  *) echo "FAIL Guard fixture root escaped /home: $FIXTURE_ROOT" >&2; exit 2 ;;
-esac
+echo "PASS runner guard fixture uses an allowlisted disk filesystem ($FIXTURE_FSTYPE)"
+if [[ ${Y2K_RUN_PARENT+x} ]]; then
+  FIXTURE_PARENT="$(realpath -e -- "$Y2K_RUN_PARENT")"
+else
+  FIXTURE_PARENT="$(realpath -e -- /home)"
+fi
+if ! y2k_path_is_within "$FIXTURE_ROOT" "$FIXTURE_PARENT"; then
+  echo "FAIL Guard fixture root escaped configured parent: $FIXTURE_ROOT" >&2
+  exit 2
+fi
 chmod 755 "$FIXTURE_ROOT"
 GAME_DIR="$FIXTURE_ROOT/game"
 RUN_PARENT="$FIXTURE_ROOT/runs"
@@ -223,16 +226,19 @@ remember_runner_root() {
 
 if ! grep -Fq 'source "$SCRIPT_DIR/resource_run_root_policy.sh"' "$STORY_RUNNER" \
     || ! grep -Fq 'y2k_create_resource_run_root "yzk-story-save-cross-process"' "$STORY_RUNNER"; then
-  echo "FAIL Story save runner does not use the shared disk-backed /home run-root policy" >&2
+  echo "FAIL Story save runner does not use the shared disk-backed run-root policy" >&2
   exit 1
 fi
-printf 'PASS story-save runner shares the disk-backed /home run-root policy\n'
+printf 'PASS story-save runner shares the disk-backed run-root policy\n'
 
 # Bad CLI and symlinked source paths must reject before staging or invoking Godot.
 require_failure "missing argument" "Usage:" "$RUNNER"
 
 # Explicit parent values never fall back to a default external location.
-for candidate in "$REPO_ROOT" "$SCRIPT_DIR/.." "$GAME_DIR" "/tmp" "$FIXTURE_ROOT/missing-parent"; do
+ln -s -- "$REPO_ROOT" "$FIXTURE_ROOT/protected-parent-link"
+ln -s -- /tmp "$FIXTURE_ROOT/temporary-parent-link"
+for candidate in "$REPO_ROOT" "$SCRIPT_DIR/.." "$GAME_DIR" "/tmp" "$FIXTURE_ROOT/missing-parent" \
+                 "$FIXTURE_ROOT/protected-parent-link" "$FIXTURE_ROOT/temporary-parent-link"; do
   require_failure "explicit unsafe run parent ($candidate)" "FAIL" \
     env GODOT_BIN="$FAKE_SUCCESS" Y2K_RUN_PARENT="$candidate" "$RUNNER" "$GAME_DIR"
 done
