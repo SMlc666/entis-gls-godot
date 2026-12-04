@@ -10,6 +10,9 @@ func _initialize() -> void:
 	var window = CsxHostClass.HostWindow.new(host)
 	var other_window = CsxHostClass.HostWindow.new(host)
 	var scope: int = host.begin_command_scope("flush-integration-smoke")
+	if host.push_command("INVALID_SCOPE_SENTINEL", "", 0, 0, null, window, -2) or host.pending_command_count() != 0:
+		_fail(host, vm, "Only the documented -1 scope sentinel is implicitly current")
+		return
 	# Reproduce a native empty advance poll, not a manually toggled flag.
 	if window.get_joy_button_pushed(1, 0) != 0 or not host.is_waiting_input:
 		_fail(host, vm, "The active window's empty poll should wait")

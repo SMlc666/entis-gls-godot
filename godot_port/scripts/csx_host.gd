@@ -3180,7 +3180,7 @@ func push_command(
 		command["source_sprite_id"] = source_sprite.get_instance_id()
 	if coalesce_key.is_empty() and notification == 4:
 		coalesce_key = "notification:%s" % cmd
-	var scope: int = _command_events.scope_generation if expected_scope < 0 else expected_scope
+	var scope: int = _command_events.scope_generation if expected_scope == -1 else expected_scope
 	var sequence := _command_events.enqueue(command, scope, source_window_id, coalesce_key)
 	if sequence < 0:
 		command_overflow_count += 1
