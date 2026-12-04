@@ -25,7 +25,9 @@ still require fresh destination directories and do not change that profile.
    through authored Continue/Confirm, and reach a normal authored return
    to Title after continuing. A bounded probe that stops partway must not
    be counted as an ending. A phase-1 checkpoint or a green asset-free CI
-   does not certify a whole route.
+   does not certify a whole route. The release route has a separate bounded
+   wall-clock allowance (45 minutes per child by default, at most 60).
+   A watchdog exit is incomplete, even when the last scene was progressing.
 4. In a Linux graphics session run the normal scene. Advance actual
    Story input and ask the window manager to close the live window,
    without SIGTERM or killing the process. Record clean shutdown separately

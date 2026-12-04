@@ -8,7 +8,20 @@ if [[ ${1:-} == --release-route ]]; then
 fi
 if [[ $# -ne 1 ]]; then
   echo "Usage: $0 [--release-route] <original-game-directory>" >&2
-  echo "Y2K_STORY_CHILD_TIMEOUT_SECONDS bounds each child (1-900 seconds; default 900)." >&2
+  echo "Y2K_STORY_CHILD_TIMEOUT_SECONDS bounds each child (smoke: 1-900 s, default 900; release-route: 1-3600 s, default 2700)." >&2
+  exit 2
+fi
+
+# Validate the budget before reserving disk or copying original assets.
+CHILD_TIMEOUT_DEFAULT=900
+CHILD_TIMEOUT_MAX=900
+if [[ "$MODE" == route ]]; then
+  CHILD_TIMEOUT_DEFAULT=2700
+  CHILD_TIMEOUT_MAX=3600
+fi
+CHILD_TIMEOUT_SECONDS="${Y2K_STORY_CHILD_TIMEOUT_SECONDS-$CHILD_TIMEOUT_DEFAULT}"
+if [[ ! "$CHILD_TIMEOUT_SECONDS" =~ ^[1-9][0-9]{0,3}$ ]] || ((CHILD_TIMEOUT_SECONDS > CHILD_TIMEOUT_MAX)); then
+  echo "FAIL Y2K_STORY_CHILD_TIMEOUT_SECONDS must be an integer from 1 through $CHILD_TIMEOUT_MAX in $MODE mode" >&2
   exit 2
 fi
 
@@ -241,12 +254,6 @@ if ! TIMEOUT_BIN="$(command -v timeout)"; then
   echo "FAIL GNU timeout is required" >&2
   exit 2
 fi
-CHILD_TIMEOUT_SECONDS="${Y2K_STORY_CHILD_TIMEOUT_SECONDS-900}"
-if [[ ! "$CHILD_TIMEOUT_SECONDS" =~ ^[1-9][0-9]{0,2}$ ]] || ((CHILD_TIMEOUT_SECONDS > 900)); then
-  echo "FAIL Y2K_STORY_CHILD_TIMEOUT_SECONDS must be an integer from 1 through 900" >&2
-  exit 2
-fi
-
 TEST_USER=""
 TEST_UID="$(id -u)"
 TEST_GID="$(id -g)"
