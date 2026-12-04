@@ -1458,6 +1458,16 @@ class HostSprite extends RefCounted:
 			target.is_enabled = enabled
 		return 0
 
+	# Input inherits disabled ancestors, while IsEnabled still reports the
+	# local script property. Popups registered as separate roots are unaffected.
+	func is_effectively_input_enabled() -> bool:
+		var sprite: HostSprite = self
+		while sprite != null:
+			if not sprite.is_enabled:
+				return false
+			sprite = sprite.parent_sprite
+		return true
+
 	func is_enabled_native(item_id: String = "") -> bool:
 		if item_id.is_empty():
 			return is_enabled
@@ -2289,7 +2299,17 @@ class HostSprite extends RefCounted:
 		size = Vector2i(cw, ch)
 		return 0
 
+	func has_visible_back_fill() -> bool:
+		# A textured form supplies its own backdrop, including transparent
+		# corners. Use the implicit container fill only when no form skin is
+		# present; an explicit SetBackColor remains authoritative.
+		return (
+			fill_back_color and not children.is_empty()
+			and (texture == null or not fields.has("form_page_id") or bool(fields.get("back_color_override", false)))
+		)
+
 	func set_back_color(rgb: int, enable: bool) -> int:
+		fields["back_color_override"] = true
 		back_color = rgb & 0xffffff
 		fill_back_color = enable
 		return 0

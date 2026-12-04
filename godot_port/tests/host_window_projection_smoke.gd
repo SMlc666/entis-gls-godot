@@ -44,6 +44,7 @@ func _run() -> void:
 	vm.data_vars.resize(5)
 	vm.data_vars[4] = {"value": window}
 	player.is_title_mode = false
+	_exercise_modal_parent_and_skin(player, host, window)
 
 	var sprite := _sprite(host)
 	var child := _sprite(host)
@@ -339,6 +340,48 @@ func _exercise_conservative_coverage(player: ProbePlayer, host: Host, vm: VM, re
 	child.fields["effect_type"] = "MeshWarp"
 	_expect(not player._host_sprite_has_opaque_surface(child), "Mesh warp cannot hide the fallback using only its source image opacity")
 	vm.data_vars[4]["value"] = restore_window
+	player._sync_host_window_canvas()
+
+
+func _exercise_modal_parent_and_skin(player: ProbePlayer, host: Host, window: Host.HostWindow) -> void:
+	var form := _sprite(host)
+	form.fields["form_page_id"] = "FORM_DISABLED"
+	var skin := Image.create(4, 4, false, Image.FORMAT_RGBA8)
+	skin.fill(Color.TRANSPARENT)
+	skin.set_pixel(2, 2, Color.WHITE)
+	form.texture = ImageTexture.create_from_image(skin)
+	var button := _sprite(host)
+	button.is_button = true
+	button.btn_id = "PARENT_CHILD"
+	var slider := _sprite(host)
+	slider.fields["form_item_id"] = "PARENT_SLIDER"
+	slider.fields["control_type"] = "scroll_bar"
+	form.add_sprite(4, button)
+	form.add_sprite(2, slider)
+	window.add_sprite(2, form)
+	var popup := _sprite(host)
+	popup.is_button = true
+	popup.btn_id = "SEPARATE_POPUP"
+	window.add_sprite(1, popup)
+	player._sync_host_window_canvas()
+	var button_control := (player.host_sprite_controls[button.get_instance_id()] as Control).get_node("NativeButton") as TextureButton
+	var popup_control := (player.host_sprite_controls[popup.get_instance_id()] as Control).get_node("NativeButton") as TextureButton
+	var slider_control := (player.host_sprite_controls[slider.get_instance_id()] as Control).get_node("NativeScroll") as Slider
+	var back_color := (player.host_sprite_controls[form.get_instance_id()] as Control).get_node("NativeBackColor") as ColorRect
+	_expect(not back_color.visible, "Textured skin's alpha corners must not be backed by an implicit black rectangle")
+	form.set_back_color(0x123456, true)
+	player._sync_host_window_canvas()
+	_expect(back_color.visible and back_color.color.to_html(false) == "123456", "Explicit SetBackColor must still fill a textured form")
+	form.enable(false)
+	player._sync_host_window_canvas()
+	_expect(button_control.disabled and not slider_control.editable and not popup_control.disabled, "Ancestor enable gates buttons and sliders, not an unrelated top-level popup")
+	button_control.pressed.emit()
+	slider_control.value_changed.emit(23)
+	_expect(not host.has_pending_commands() and not slider.fields.has("scroll_horz_pos"), "Disabled ancestor must guard queued click/value signals as well")
+	form.enable(true)
+	player._sync_host_window_canvas()
+	_expect(not button_control.disabled and slider_control.editable, "Re-enabled parent restores child input through the idle projection cache")
+	window.detach_all_sprites()
 	player._sync_host_window_canvas()
 
 

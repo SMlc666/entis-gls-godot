@@ -3336,7 +3336,7 @@ func _get_host_cursor_position() -> Vector2i:
 	return Vector2i(roundi(logical_position.x), roundi(logical_position.y))
 
 
-func _sync_host_sprite_children(sprites: Array, parent: Control, seen: Dictionary, filter_title_depth: bool) -> void:
+func _sync_host_sprite_children(sprites: Array, parent: Control, seen: Dictionary, filter_title_depth: bool, ancestors_enabled: bool = true) -> void:
 	# Keep painting and mouse hit order consistent with the source depth.
 	var ordered := sprites
 	if sprites.size() > 1:
@@ -3348,14 +3348,15 @@ func _sync_host_sprite_children(sprites: Array, parent: Control, seen: Dictionar
 			next_index = child.get_index()
 			break
 	for sprite: CsxHostClass.HostSprite in ordered:
-		_sync_host_sprite(sprite, parent, seen, filter_title_depth)
+		_sync_host_sprite(sprite, parent, seen, filter_title_depth, ancestors_enabled)
 		var wrapper: Control = host_sprite_controls[sprite.get_instance_id()]
 		if wrapper.get_index() != next_index:
 			parent.move_child(wrapper, next_index)
 		next_index += 1
 
 
-func _sync_host_sprite(sprite: CsxHostClass.HostSprite, parent: Control, seen: Dictionary, filter_title_depth: bool) -> void:
+func _sync_host_sprite(sprite: CsxHostClass.HostSprite, parent: Control, seen: Dictionary, filter_title_depth: bool, ancestors_enabled: bool = true) -> void:
+	var input_enabled := ancestors_enabled and sprite.is_enabled
 	var instance_id := sprite.get_instance_id()
 	seen[instance_id] = true
 	var wrapper: Control = host_sprite_controls.get(instance_id, null)
@@ -3396,15 +3397,15 @@ func _sync_host_sprite(sprite: CsxHostClass.HostSprite, parent: Control, seen: D
 	elif wrapper.get_parent() != parent:
 		wrapper.reparent(parent)
 		wrapper.remove_meta("native_simple_projection")
-	if not _simple_story_projection_unchanged(wrapper, sprite, filter_title_depth):
-		_apply_host_sprite_projection(wrapper, sprite, parent == host_window_canvas, filter_title_depth)
+	if not _simple_story_projection_unchanged(wrapper, sprite, filter_title_depth, input_enabled):
+		_apply_host_sprite_projection(wrapper, sprite, parent == host_window_canvas, filter_title_depth, input_enabled)
 	# Topology/order and picked-surface ownership must still be reconciled when
 	# a local view is unchanged: source arrays can mutate in place during a load.
 	if not sprite.children.is_empty():
-		_sync_host_sprite_children(sprite.children, wrapper, seen, filter_title_depth)
+		_sync_host_sprite_children(sprite.children, wrapper, seen, filter_title_depth, input_enabled)
 
 
-func _simple_story_projection_unchanged(wrapper: Control, sprite: CsxHostClass.HostSprite, filter_title_depth: bool) -> bool:
+func _simple_story_projection_unchanged(wrapper: Control, sprite: CsxHostClass.HostSprite, filter_title_depth: bool, input_enabled: bool) -> bool:
 	# These paths can depend on nested mutable shader/skin metadata, global
 	# tone, active animation, or Story/Title stack context. Keep them live.
 	if (is_title_mode or native_appreciation_mode or filter_title_depth
@@ -3420,7 +3421,7 @@ func _simple_story_projection_unchanged(wrapper: Control, sprite: CsxHostClass.H
 	# Take texture IDs, not references, so retired controls retain no assets.
 	var key := [
 		sprite.position, sprite.rev_center, sprite.magnification, sprite.rotation_degrees, sprite.size,
-		sprite.is_visible, sprite.transparency, sprite.fill_back_color, sprite.back_color, sprite.children.is_empty(),
+		sprite.is_visible, sprite.transparency, sprite.has_visible_back_fill(), sprite.back_color,
 		sprite.text_content, sprite.is_message_sprite, sprite.font_bordering, _projection_texture_id(sprite.texture),
 		sprite.is_button,
 	]
@@ -3428,7 +3429,7 @@ func _simple_story_projection_unchanged(wrapper: Control, sprite: CsxHostClass.H
 		key.append(sprite.message_visible_count)
 	if sprite.is_button:
 		key.append_array([
-			sprite.is_enabled, sprite.btn_state, sprite.has_window_focus,
+			input_enabled, sprite.btn_state, sprite.has_window_focus,
 			_projection_texture_id(sprite.btn_normal_tex), _projection_texture_id(sprite.btn_focus_tex),
 			_projection_texture_id(sprite.btn_pushed_tex), _projection_texture_id(sprite.btn_disabled_tex),
 		])
@@ -3443,7 +3444,7 @@ static func _projection_texture_id(texture: Texture2D) -> int:
 	return texture.get_instance_id() if texture != null else 0
 
 
-func _apply_host_sprite_projection(wrapper: Control, sprite: CsxHostClass.HostSprite, is_root: bool, filter_title_depth: bool) -> void:
+func _apply_host_sprite_projection(wrapper: Control, sprite: CsxHostClass.HostSprite, is_root: bool, filter_title_depth: bool, input_enabled: bool) -> void:
 	_sync_host_sprite_surface(wrapper, sprite)
 	wrapper.position = Vector2(sprite.position - sprite.rev_center)
 	wrapper.pivot_offset = Vector2(sprite.rev_center)
@@ -3468,7 +3469,7 @@ func _apply_host_sprite_projection(wrapper: Control, sprite: CsxHostClass.HostSp
 			wrapper.size.y = 18
 	var native_back_color: ColorRect = wrapper.get_node_or_null("NativeBackColor")
 	if native_back_color != null:
-		native_back_color.visible = sprite.fill_back_color and not sprite.children.is_empty()
+		native_back_color.visible = sprite.has_visible_back_fill()
 		native_back_color.color = Color(float((sprite.back_color >> 16) & 0xff) / 255.0, float((sprite.back_color >> 8) & 0xff) / 255.0, float(sprite.back_color & 0xff) / 255.0, 1.0)
 	wrapper.visible = _host_sprite_projection_visible(sprite, is_root, filter_title_depth)
 	wrapper.modulate.a = 1.0 - clampf(float(sprite.transparency) / 256.0, 0.0, 1.0)
@@ -3483,7 +3484,7 @@ func _apply_host_sprite_projection(wrapper: Control, sprite: CsxHostClass.HostSp
 		native_button.texture_hover = sprite.btn_focus_tex
 		native_button.texture_pressed = sprite.btn_pushed_tex if sprite.btn_pushed_tex != null else sprite.btn_focus_tex
 		native_button.texture_disabled = sprite.btn_disabled_tex
-		native_button.disabled = not sprite.is_enabled or sprite.btn_state == "disabled"
+		native_button.disabled = not input_enabled or sprite.btn_state == "disabled"
 		native_button.mouse_filter = Control.MOUSE_FILTER_IGNORE if sprite.transparency >= 256 or native_button.disabled else Control.MOUSE_FILTER_STOP
 		native_button.focus_mode = Control.FOCUS_NONE if sprite.transparency >= 256 or native_button.disabled else Control.FOCUS_ALL
 	var native_texture: TextureRect = wrapper.get_node_or_null("NativeTexture")
@@ -3686,7 +3687,9 @@ func _apply_host_sprite_projection(wrapper: Control, sprite: CsxHostClass.HostSp
 		native_scroll.min_value = 0.0
 		native_scroll.max_value = float(maxi(0, int(sprite.fields.get(range_key, 256))))
 		native_scroll.set_value_no_signal(float(clampi(int(sprite.fields.get(pos_key, 0)), 0, int(native_scroll.max_value))))
-		native_scroll.editable = sprite.is_visible and sprite.transparency < 256
+		native_scroll.editable = input_enabled and sprite.is_visible and sprite.transparency < 256
+		native_scroll.mouse_filter = Control.MOUSE_FILTER_STOP if native_scroll.editable else Control.MOUSE_FILTER_IGNORE
+		native_scroll.focus_mode = Control.FOCUS_ALL if native_scroll.editable else Control.FOCUS_NONE
 		for state_name in ["normal", "focus", "tracking", "disabled"]:
 			var bar_texture := sprite.fields.get("scroll_%s_bar" % state_name) as Texture2D
 			if bar_texture != null:
@@ -3884,6 +3887,8 @@ func _build_native_mesh_warp(sprite: CsxHostClass.HostSprite) -> ArrayMesh:
 
 
 func _on_native_scroll_changed(value: float, sprite: CsxHostClass.HostSprite) -> void:
+	if not sprite.is_effectively_input_enabled():
+		return
 	var axis := str(sprite.fields.get("scroll_axis", "horz"))
 	sprite.fields["scroll_%s_pos" % axis] = int(round(value))
 	var id := str(sprite.fields.get("form_item_id", ""))
@@ -3956,7 +3961,7 @@ func _on_host_sprite_focus_entered(sprite: CsxHostClass.HostSprite) -> void:
 
 
 func _on_host_sprite_button_pressed(sprite: CsxHostClass.HostSprite) -> void:
-	if not sprite.is_enabled:
+	if not sprite.is_effectively_input_enabled() or sprite.btn_state == "disabled":
 		return
 	if is_config_open or is_save_load_open or is_appreciation_open or confirm_panel.visible:
 		return
