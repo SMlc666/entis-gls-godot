@@ -652,15 +652,8 @@ class HostInputFilter extends RefCounted:
 	func get_stick_position(_vec_ref: Variant, _dev: int = 0) -> int:
 		return 0
 
-	func is_joy_button_pushing(mask: int, _dev: int = 0) -> int:
-		var remaining := mask & 0xffffffff
-		var index := 0
-		while remaining != 0:
-			if (remaining & 1) != 0 and _is_button_pressed(index):
-				return -1
-			remaining >>= 1
-			index += 1
-		return 0
+	func is_joy_button_pushing(key: int, _dev: int = 0) -> int:
+		return -1 if _is_button_pressed(key) else 0
 
 	func _native_dispatch_window_id() -> int:
 		var target_window: Variant = window_ref
@@ -670,28 +663,19 @@ class HostInputFilter extends RefCounted:
 			return target_window.get_instance_id()
 		return -1
 
-	func get_joy_button_pushed(mask: int, _dev: int = 0, during_activation: bool = false, window_id: int = -1) -> int:
-		# Cotopha polls flags (1=advance, 2=cancel, 4=skip). The input XML
-		# numbers the individual buttons from zero, not by flag value.
-		var pushed := 0
+	func get_joy_button_pushed(key: int, _dev: int = 0, during_activation: bool = false, window_id: int = -1) -> int:
 		if host != null:
 			var dispatch_window_id := window_id if window_id != -1 else _native_dispatch_window_id()
-			pushed = host.poll_advance_button(mask, during_activation, dispatch_window_id)
-		var physical_edges := 0
-		var remaining := mask & 0xffffffff
-		var index := 0
-		while remaining != 0:
-			if (remaining & 1) != 0:
-				var pressed := _is_button_pressed(index)
-				var was_pressed := bool(joy_buttons.get(index, false))
-				joy_buttons[index] = pressed
-				if pressed and not was_pressed:
-					physical_edges += 1
-			remaining >>= 1
-			index += 1
-		# A short click can both start and end between VM polls. Avoid
-		# reporting it twice when the captured edge is also still held.
-		return maxi(pushed, physical_edges)
+			var host_result := host.poll_advance_button(key, during_activation, dispatch_window_id)
+			if host_result != 0:
+				joy_buttons[key] = _is_button_pressed(key)
+				return host_result
+		var pressed := _is_button_pressed(key)
+		var was_pressed := bool(joy_buttons.get(key, false))
+		joy_buttons[key] = pressed
+		# Entis exposes a press count here, not a CSX Boolean. Original code
+		# compares GetJoyButtonPushed(...) > 0, so a pressed edge must be positive.
+		return 1 if pressed and not was_pressed else 0
 
 	func flush_joy_button_pushed(_dev: int = 0, _key: int = -1) -> int:
 		if host != null:

@@ -12,19 +12,15 @@ func _run() -> void:
 	var filter := Host.HostInputFilter.new(host)
 	filter.input_assignments = {
 		"button:1": [{"device": "keyboard", "key": KEY_ESCAPE}],
-		"button:2": [{"device": "keyboard", "key": KEY_CTRL}],
+		"button:5": [{"device": "keyboard", "key": KEY_Q}],
 	}
 	filter.open_filter(0, foreground)
-	_send_key(KEY_ESCAPE, true)
-	expect(filter.is_joy_button_pushing(2) != 0, "Cancel mask must sample XML button:1")
-	expect(foreground.get_joy_button_pushed(2) == 1, "Escape must produce one positive cancel edge")
-	expect(foreground.get_joy_button_pushed(2) == 0, "Holding Escape must not repeat")
-	_send_key(KEY_ESCAPE, false)
-	expect(foreground.get_joy_button_pushed(2) == 0, "Releasing Escape is not another press")
-	_send_key(KEY_CTRL, true)
-	expect(foreground.get_joy_button_pushed(2) == 0, "Ctrl must not masquerade as cancel")
-	expect(foreground.get_joy_button_pushed(4) == 1, "Skip mask must sample XML button:2")
-	_send_key(KEY_CTRL, false)
+	_send_key(KEY_Q, true)
+	expect(filter.is_joy_button_pushing(5) != 0, "InputFilter 5 must sample the original XML button:5")
+	expect(filter.get_joy_button_pushed(5) == 1, "The original Q shortcut must continue to work")
+	expect(filter.get_joy_button_pushed(5) == 0, "Holding Q must not repeat")
+	_send_key(KEY_Q, false)
+	expect(filter.get_joy_button_pushed(5) == 0, "Releasing Q is not another press")
 	var live_frame := RefCounted.new()
 	host.queue_native_config_cancel(foreground.get_instance_id(), live_frame)
 	expect(background.get_joy_button_pushed(2) == 0, "A background window must not take the modal cancel")
@@ -38,7 +34,7 @@ func _run() -> void:
 	host.begin_command_scope("new-scene")
 	expect(foreground.get_joy_button_pushed(2) == 0, "Cancel must not cross a command scope")
 	filter.close_filter()
-	print("PASS native cancel mask, scoped short tap, release, and Ctrl separation")
+	print("PASS original InputFilter index and scoped native cancel short tap")
 	quit(0)
 
 func _send_key(key: Key, pressed: bool) -> void:
