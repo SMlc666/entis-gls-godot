@@ -94,6 +94,17 @@ func _run() -> void:
 		_expect(event.get("id") == sprite.btn_id, "Replacement button must deliver exactly one native command")
 		_expect(not host.has_pending_commands(), "Replacement button must not connect duplicate callbacks")
 
+	var alternate := _sprite(host)
+	alternate.is_button = true
+	alternate.is_enabled = false
+	alternate.btn_id = "ALTERNATE_FOCUS"
+	window.add_sprite(124, alternate)
+	window.focus_sprite(alternate)
+	player._sync_host_window_canvas()
+	_expect(button != null and not button.has_focus(), "A disabled logical target must not leave the previous button keyboard-active")
+	window.focus_sprite(sprite)
+	player._sync_host_window_canvas()
+
 	sprite.is_button = false
 	sprite.btn_id = ""
 	sprite.fields["control_type"] = "scroll_bar"
@@ -104,6 +115,15 @@ func _run() -> void:
 	player._sync_host_window_canvas()
 	var horizontal := wrapper.get_node_or_null("NativeScroll") as HSlider
 	_expect(horizontal != null and horizontal.value == 20 and horizontal.has_focus(), "Button to horizontal slider must project slider value and keep HostWindow focus")
+
+	alternate.is_enabled = true
+	window.focus_sprite(alternate)
+	player._sync_host_window_canvas()
+	if horizontal != null:
+		horizontal.grab_focus()
+		player._sync_host_window_canvas()
+		_expect(horizontal.has_focus() and window.focused_sprite == sprite and window.get_focus() == "RETYPE_SCROLL", "User focus on a slider must update HostWindow instead of snapping to the previous button")
+	window.detach_sprite(alternate)
 	if button != null:
 		sprite.btn_id = "STALE_BUTTON_SENTINEL"
 		button.pressed.emit()

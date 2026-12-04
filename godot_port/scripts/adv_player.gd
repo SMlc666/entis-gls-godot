@@ -2887,28 +2887,39 @@ func _sync_host_window_canvas() -> bool:
 	_set_story_window_compositor_active(has_story_tree)
 	if not is_title_mode:
 		host_window_layer.visible = has_story_tree
-	if window.focused_sprite != null:
-		var focused_wrapper: Control = host_sprite_controls.get(window.focused_sprite.get_instance_id(), null)
-		if focused_wrapper != null:
-			var focus_target: Control = focused_wrapper.get_node_or_null("NativeButton")
-			if focus_target == null:
-				focus_target = focused_wrapper.get_node_or_null("NativeScroll")
-			var accepts_focus: bool = (
-				(focus_target is TextureButton and not (focus_target as TextureButton).disabled)
-				or (focus_target is Slider and (focus_target as Slider).editable)
-			)
-			if accepts_focus and focus_target.focus_mode != Control.FOCUS_NONE and focus_target.is_visible_in_tree() and not focus_target.has_focus():
-				focus_target.grab_focus()
-	else:
-		var current_focus := get_viewport().gui_get_focus_owner()
-		if current_focus != null and host_window_canvas.is_ancestor_of(current_focus):
-			current_focus.release_focus()
+	_sync_host_window_focus(window, seen)
 	_remove_stale_host_sprite_wrappers(seen)
 	# Reconcile fallback owners against this projection, including mutations
 	# made during a VM batch. Outgoing wrappers have already retired.
 	_sync_current_adv_surfaces(seen)
 	_sync_story_background_visibility()
 	return true
+
+
+func _sync_host_window_focus(window: CsxHostClass.HostWindow, seen: Dictionary) -> void:
+	var focus_target: Control
+	if window.focused_sprite != null:
+		var id := window.focused_sprite.get_instance_id()
+		var wrapper: Control = host_sprite_controls.get(id, null) if seen.has(id) else null
+		if wrapper != null:
+			var candidate: Control = wrapper.get_node_or_null("NativeButton")
+			if candidate == null:
+				candidate = wrapper.get_node_or_null("NativeScroll")
+			var accepts_focus: bool = (
+				(candidate is TextureButton and not (candidate as TextureButton).disabled)
+				or (candidate is Slider and (candidate as Slider).editable)
+			)
+			if accepts_focus and candidate.focus_mode != Control.FOCUS_NONE and candidate.is_visible_in_tree():
+				focus_target = candidate
+	if focus_target != null:
+		if not focus_target.has_focus():
+			focus_target.grab_focus()
+		return
+	# The CSX may request a detached/hidden/disabled control. Don't leave an
+	# unrelated old button keyboard-active, or steal focus from other UI.
+	var current_focus := get_viewport().gui_get_focus_owner()
+	if current_focus != null and host_window_canvas.is_ancestor_of(current_focus):
+		current_focus.release_focus()
 
 
 func _remove_stale_host_sprite_wrappers(seen: Dictionary) -> void:
@@ -2955,6 +2966,7 @@ func _release_host_sprite_renderer_refs(node: Node) -> void:
 		native_scroll.visible = false
 		native_scroll.editable = false
 		_disconnect_projection_input(native_scroll.value_changed)
+		_disconnect_projection_input(native_scroll.focus_entered)
 		for icon_name in ["grabber", "grabber_highlight", "grabber_pressed", "grabber_disabled"]:
 			if native_scroll.has_theme_icon_override(icon_name):
 				native_scroll.remove_theme_icon_override(icon_name)
@@ -3706,6 +3718,7 @@ func _sync_host_sprite_surface(wrapper: Control, sprite: CsxHostClass.HostSprite
 			scroll.focus_mode = Control.FOCUS_ALL
 			scroll.mouse_filter = Control.MOUSE_FILTER_STOP
 			scroll.value_changed.connect(_on_native_scroll_changed.bind(sprite))
+			scroll.focus_entered.connect(_on_host_sprite_focus_entered.bind(sprite))
 			surface = scroll
 		_:
 			var texture_rect := TextureRect.new()
