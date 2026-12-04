@@ -51,6 +51,7 @@ case "$mode" in
       vm_cooperative_sleep
       vm_safety
       vm_sync_call
+      window_detach_lifecycle
     )
     ;;
   --native-codec)

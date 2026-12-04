@@ -3450,7 +3450,7 @@ func _sync_host_sprite_children(sprites: Array, parent: Control, seen: Dictionar
 
 
 func _sync_host_sprite(sprite: CsxHostClass.HostSprite, parent: Control, seen: Dictionary, filter_title_depth: bool, ancestors_enabled: bool = true, modal_name: String = "", inside_modal: bool = false) -> void:
-	var tree_enabled := ancestors_enabled and sprite.is_enabled
+	var tree_enabled := ancestors_enabled and sprite.is_locally_input_enabled()
 	var modal_allows := modal_name.is_empty() or inside_modal or NativeUiModal.matches_surface(modal_name, sprite)
 	var input_enabled := tree_enabled and modal_allows
 	var instance_id := sprite.get_instance_id()
