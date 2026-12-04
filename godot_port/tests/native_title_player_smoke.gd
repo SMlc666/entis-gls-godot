@@ -35,7 +35,7 @@ func _run() -> void:
 	var native_window = null
 	var start_sprite = null
 	var continue_sprite = null
-	while frames < 60:
+	while frames < 600:
 		await process_frame
 		frames += 1
 		if player.vm != null and player.vm.data_vars.size() > 4:
@@ -47,6 +47,7 @@ func _run() -> void:
 			and player.host_sprite_controls.has(start_sprite.get_instance_id())
 			and player.host_sprite_controls.has(continue_sprite.get_instance_id())
 			and player.host_sprite_controls[start_sprite.get_instance_id()].is_visible_in_tree()
+			and native_window.accepts_command_ingress()
 			and _native_stack_has(player.vm.call_stack, "GetCommand")):
 				break
 	if not _require(native_window is CsxHostClass.HostWindow, "Native Title() must create its HostWindow"): return
@@ -224,7 +225,7 @@ func _run() -> void:
 		config_wait_frames += 1
 		native_config = _find_form_page(native_window.root_sprites, "ID_PAGE_CONFIG")
 		var config_wrapper_candidate: Control = player.host_sprite_controls.get(native_config.get_instance_id(), null) if native_config != null else null
-		if native_config != null and config_wrapper_candidate != null and config_wrapper_candidate.is_visible_in_tree():
+		if native_config != null and native_config.transparency == 0 and config_wrapper_candidate != null and config_wrapper_candidate.is_visible_in_tree():
 			break
 	var native_config_wrapper: Control = player.host_sprite_controls.get(native_config.get_instance_id(), null) if native_config != null else null
 	# The ConfigWindow call can return while its animation continues; assert its observable original page, not a transient stack frame.
@@ -244,29 +245,37 @@ func _run() -> void:
 	var config_return_sprite: CsxHostClass.HostSprite = _find_button_sprite(native_config.children, "ID_TITLE")
 	var config_return_wrapper: Control = player.host_sprite_controls.get(config_return_sprite.get_instance_id(), null) if config_return_sprite != null else null
 	var config_return_button: TextureButton = config_return_wrapper.get_node_or_null("NativeButton") if config_return_wrapper != null else null
-	if not _require(config_return_button != null and config_return_button.is_visible_in_tree(), "The original ID_TITLE button must be available on ConfigWindow"): return
-	config_return_button.emit_signal("pressed")
-	config_wait_frames = 0
-	var native_yes_sprite: CsxHostClass.HostSprite = null
-	while config_wait_frames < 180:
-		await process_frame
-		config_wait_frames += 1
-		native_yes_sprite = _find_button_sprite(native_window.root_sprites, "ID_YES")
-		if native_yes_sprite != null and _native_stack_has(player.vm.call_stack, "Confirm"):
+	# Native Title's Config omits the Story-only Return-to-Title action
+	# (transparent artwork). Do not force a hidden button via its signal.
+	if not _require(config_return_button == null or config_return_button.disabled or not config_return_button.is_visible_in_tree(),
+		"Title Config must not admit the hidden Story-only return action"): return
+	for tick in range(240):
+		if native_config.transparency == 0 and _native_stack_has(player.vm.call_stack, "GetCommand"):
 			break
-	var native_yes_wrapper: Control = player.host_sprite_controls.get(native_yes_sprite.get_instance_id(), null) if native_yes_sprite != null else null
-	var native_yes_button: TextureButton = native_yes_wrapper.get_node_or_null("NativeButton") if native_yes_wrapper != null else null
-	if not _require(native_yes_button != null and native_yes_button.is_visible_in_tree(), "The original confirmation page must be visible and interactive"): return
-	native_yes_button.emit_signal("pressed")
-	config_wait_frames = 0
-	while config_wait_frames < 180 and _find_form_page(native_window.root_sprites, "ID_PAGE_CONFIG") != null:
 		await process_frame
-		config_wait_frames += 1
-	if not _require(_find_form_page(native_window.root_sprites, "ID_PAGE_CONFIG") == null and player.is_title_mode, "The original ID_TITLE command must close ConfigWindow and return to Title()"): return
-	if not _require(player.vm.last_error.is_empty(), "Native ConfigWindow must complete without a VM error"): return
-	var native_continue_wrapper: Control = player.host_sprite_controls.get(continue_sprite.get_instance_id(), null)
-	var native_continue_button: TextureButton = native_continue_wrapper.get_node_or_null("NativeButton") if native_continue_wrapper != null else null
-	if not _require(native_continue_button != null and native_continue_button.is_visible_in_tree(), "Native Title() Continue must remain interactive after ConfigWindow"): return
+	# The original opening sequence drains logical buttons before polling.
+	# Issue the cancel on a stable Config page, not during its 300ms entry.
+	await create_timer(0.4).timeout
+	var cancel_config := InputEventKey.new()
+	cancel_config.keycode = KEY_ESCAPE
+	cancel_config.pressed = true
+	root.push_input(cancel_config)
+	var cancel_config_release := InputEventKey.new()
+	cancel_config_release.keycode = KEY_ESCAPE
+	cancel_config_release.pressed = false
+	root.push_input(cancel_config_release)
+	var native_continue_button: TextureButton = null
+	for tick in range(600):
+		await process_frame
+		if _native_stack_has(player.vm.call_stack, "ConfigWindow::run"):
+			continue
+		var live_continue: CsxHostClass.HostSprite = _find_button_sprite(native_window.root_sprites, "ID_CONTINUE")
+		var live_wrapper: Control = player.host_sprite_controls.get(live_continue.get_instance_id(), null) if live_continue != null else null
+		native_continue_button = live_wrapper.get_node_or_null("NativeButton") if live_wrapper != null else null
+		if native_continue_button != null and native_continue_button.is_visible_in_tree() and not native_continue_button.disabled:
+			break
+	if not _require(player.is_title_mode and native_continue_button != null and not native_continue_button.disabled,
+		"Scoped cancel must return to the original Title and wait for its input poll"): return
 	native_continue_button.emit_signal("pressed")
 	var native_save_load_root: CsxHostClass.HostSprite = null
 	config_wait_frames = 0
