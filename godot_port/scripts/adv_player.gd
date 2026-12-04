@@ -2,6 +2,7 @@ extends Control
 
 const NativeUiModal = preload("res://scripts/native_ui_modal.gd")
 const NativeRuntimeKernel = preload("res://scripts/native_runtime_kernel.gd")
+const NativeBitmapCompositor = preload("res://scripts/native_bitmap_compositor.gd")
 
 const CsxVMReader = preload("res://scripts/csx_vm.gd")
 const CsxHostClass = preload("res://scripts/csx_host.gd")
@@ -3422,10 +3423,7 @@ func _get_host_cursor_position() -> Vector2i:
 
 func _sync_host_sprite_children(sprites: Array, parent: Control, seen: Dictionary, filter_title_depth: bool, ancestors_enabled: bool = true, modal_name: String = "", inside_modal: bool = false, native_surface_has_input: bool = true) -> void:
 	# Keep painting and mouse hit order consistent with the source depth.
-	var ordered := sprites
-	if sprites.size() > 1:
-		ordered = sprites.duplicate()
-		ordered.sort_custom(func(a: CsxHostClass.HostSprite, b: CsxHostClass.HostSprite): return a.z_order > b.z_order)
+	var ordered := NativeBitmapCompositor.ordered_for_paint(sprites)
 	var next_index := parent.get_child_count()
 	for child in parent.get_children():
 		if child.has_meta("native_sprite_id"):
@@ -3556,9 +3554,9 @@ func _apply_host_sprite_projection(wrapper: Control, sprite: CsxHostClass.HostSp
 	var native_back_color: ColorRect = wrapper.get_node_or_null("NativeBackColor")
 	if native_back_color != null:
 		native_back_color.visible = sprite.has_visible_back_fill()
-		native_back_color.color = Color(float((sprite.back_color >> 16) & 0xff) / 255.0, float((sprite.back_color >> 8) & 0xff) / 255.0, float(sprite.back_color & 0xff) / 255.0, 1.0)
+		native_back_color.color = NativeBitmapCompositor.packed_rgb(sprite.back_color)
 	wrapper.visible = _host_sprite_projection_visible(sprite, is_root, filter_title_depth)
-	wrapper.modulate.a = 1.0 - clampf(float(sprite.transparency) / 256.0, 0.0, 1.0)
+	wrapper.modulate.a = NativeBitmapCompositor.opacity_for_transparency(sprite.transparency)
 	var native_button: TextureButton = wrapper.get_node_or_null("NativeButton")
 	if native_button != null:
 		NativeButtonView.apply(native_button, sprite, input_enabled, last_host_input_was_pointer)

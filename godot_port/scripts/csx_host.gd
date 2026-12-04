@@ -2,6 +2,7 @@ extends RefCounted
 class_name CsxHost
 
 const NativeTextStyle = preload("res://scripts/native_text_style.gd")
+const NativeBitmapCompositor = preload("res://scripts/native_bitmap_compositor.gd")
 
 const AUDIO_PLAY_TYPE_DEVICE := -2147483648
 const AUDIO_PLAY_TYPE_NONE := -1
@@ -1322,10 +1323,6 @@ class HostSprite extends RefCounted:
 	# Original AdvScreen::copyAdvScreen ORs this flag into its source
 	# SpriteParam after GetParameter, then draws the whole sprAdvBase.
 	const DRAW_SPRITE_SUBTREE := 0x10
-	const MAX_READBACK_PIXELS := 8_388_608
-	const MAX_READBACK_LAYER_PIXELS := 16_777_216
-	const MAX_READBACK_NODES := 1024
-	const MAX_READBACK_DEPTH := 64
 	var sprite_id: int = 0
 	var host: CsxHost = null
 	var is_visible: bool = false
@@ -2474,14 +2471,11 @@ class HostSprite extends RefCounted:
 				if rw > 0 and rh > 0:
 					r = Rect2i(rx, ry, rw, rh)
 			var a := 1.0 - (float(trans) / 256.0) if trans > 0 else 1.0
-			var c := _native_rgb_color(color)
+			var c := NativeBitmapCompositor.packed_rgb(color)
 			c.a = a
 			image.fill_rect(r, c)
 			texture = ImageTexture.create_from_image(image)
 		return 0
-
-	func _native_rgb_color(rgb: int) -> Color:
-		return Color(float((rgb >> 16) & 0xff) / 255.0, float((rgb >> 8) & 0xff) / 255.0, float(rgb & 0xff) / 255.0, 1.0)
 
 	func draw_image(src: Variant, param: Variant = null, frame: int = 0, clip: Variant = null) -> int:
 		var src_img: Image = null
@@ -2490,7 +2484,7 @@ class HostSprite extends RefCounted:
 		if src is HostSprite:
 			var flags: Variant = param.get_field("nFlags") if param != null and param.has_method("get_field") else null
 			if frame == 0:
-				src_img = src._readback_sprite_subtree() if flags != null and (int(flags) & DRAW_SPRITE_SUBTREE) != 0 else src.image
+				src_img = src.readback_bitmap_subtree().image if flags != null and (int(flags) & DRAW_SPRITE_SUBTREE) != 0 else src.image
 			elif frame > 0 and frame < src.animation_frames.size():
 				src_img = src.animation_frames[frame]
 		elif src is HostResource:
@@ -2533,7 +2527,8 @@ class HostSprite extends RefCounted:
 				return 1
 			var source_view := src_img.get_region(src_rect)
 			if not is_zero_approx(fposmod(angle_degrees, 360.0)) or not is_equal_approx(crossing_degrees, 90.0):
-				_draw_transformed_image(source_view, dst_pos, center, scale, angle_degrees, crossing_degrees, draw_transparency)
+				var placement := NativeBitmapCompositor.sprite_transform(dst_pos, center, scale, angle_degrees, crossing_degrees)
+				NativeBitmapCompositor.draw_affine_bitmap(image, source_view, placement, draw_transparency)
 				texture = ImageTexture.create_from_image(image)
 				return 1
 			var scaled_size := Vector2i(maxi(1, roundi(src_rect.size.x * absf(scale.x))), maxi(1, roundi(src_rect.size.y * absf(scale.y))))
@@ -2555,135 +2550,34 @@ class HostSprite extends RefCounted:
 			return 1
 		return 0
 
-	func _readback_sprite_subtree() -> Image:
-		var extent := get_render_size()
-		if (extent.x <= 0 or extent.y <= 0) and image != null:
-			extent = image.get_size()
-		if extent.x <= 0 or extent.y <= 0 or extent.x * extent.y > MAX_READBACK_PIXELS:
+	func readback_bitmap_subtree() -> NativeBitmapCompositor.Readback:
+		return NativeBitmapCompositor.compose(self, _describe_bitmap_readback_layer)
+
+	func _describe_bitmap_readback_layer(source: Variant, parent: Variant) -> NativeBitmapCompositor.Layer:
+		var sprite := source as HostSprite
+		# Do not read Window siblings or a retained reference to a detached layer.
+		if sprite == null or (parent != null and (sprite.parent_sprite != parent or not sprite.is_visible or sprite.transparency >= 256)):
 			return null
-		var composite := Image.create(extent.x, extent.y, false, Image.FORMAT_RGBA8)
-		var budget: Array[int] = [MAX_READBACK_NODES, MAX_READBACK_LAYER_PIXELS]
-		# Read source-local pixels. The caller's SpriteParam already supplies
-		# the root's positioning and opacity; neither applies a second time.
-		return composite if _paint_readback_subtree(composite, Transform2D.IDENTITY, 1.0, budget, 0) else null
-
-	func _paint_readback_subtree(target: Image, placement: Transform2D, opacity: float, budget: Array[int], depth: int) -> bool:
-		if depth >= MAX_READBACK_DEPTH or budget[0] <= 0:
-			return false
-		budget[0] -= 1
-		var extent := get_render_size()
-		if extent.x > 0 and extent.y > 0:
-			if has_visible_back_fill():
-				var fill := _native_rgb_color(back_color)
-				if not _paint_readback_layer(target, null, extent, placement, opacity, budget, fill):
-					return false
-			if image != null and not image.is_empty():
-				if not _paint_readback_layer(target, image, extent, placement, opacity, budget, Color.TRANSPARENT,
-					alpha_image if alpha_range > 0 and alpha_range < 256 else null, alpha_range, blending):
-					return false
-		# Same order as the live HostWindow projection: the lower depth is
-		# drawn last, but only inside this source tree. Window siblings and
-		# previously detached layers cannot be part of this readback.
-		if children.size() > budget[0]:
-			return false
-		var ordered := children.duplicate()
-		if ordered.size() > 1:
-			ordered.sort_custom(func(a: HostSprite, b: HostSprite): return a.z_order > b.z_order)
-		for child: HostSprite in ordered:
-			if child.parent_sprite != self or not child.is_visible or child.transparency >= 256:
-				continue
-			var local := _sprite_raster_transform(child.position, child.rev_center, child.magnification, child.rotation_degrees,
-				float(child.sprite_parameters.get("rCrossingAngle", 90.0)))
-			if not child._paint_readback_subtree(target, placement * local, opacity * (256 - clampi(child.transparency, 0, 256)) / 256.0, budget, depth + 1):
-				return false
-		return true
-
-	static func _paint_readback_layer(target: Image, source: Image, extent: Vector2i, placement: Transform2D, opacity: float,
-			budget: Array[int], fill: Color, mask: Image = null, mask_range: int = 256, mask_blend: int = 0) -> bool:
-		if not placement.is_finite():
-			return false
-		if is_zero_approx(placement.determinant()):
-			return true
-		var surface_rect := Rect2i(Vector2i.ZERO, target.get_size())
-		# Most scene transfers are integer translations. Keep their full
-		# image copies in Godot's native blitter rather than GDScript loops.
-		if placement.x.is_equal_approx(Vector2.RIGHT) and placement.y.is_equal_approx(Vector2.DOWN) and placement.origin.is_equal_approx(placement.origin.round()):
-			var origin := Vector2i(placement.origin.round())
-			var visible := Rect2i(origin, extent).intersection(surface_rect)
-			if not visible.has_area():
-				return true
-			if opacity == 1.0 and mask == null:
-				budget[1] -= visible.get_area()
-				if budget[1] < 0:
-					return false
-				if source == null:
-					target.fill_rect(visible, fill)
-					return true
-				if source.get_size() == extent:
-					var raster := source
-					if source.get_format() != Image.FORMAT_RGBA8:
-						raster = source.duplicate()
-						raster.convert(Image.FORMAT_RGBA8)
-					target.blend_rect(raster, Rect2i(visible.position - origin, visible.size), visible.position)
-					return true
-		var dimensions := Vector2(extent)
-		var bounds := Rect2(placement.origin, Vector2.ZERO)
-		for corner: Vector2 in [Vector2(dimensions.x, 0), dimensions, Vector2(0, dimensions.y)]:
-			bounds = bounds.expand(placement * corner)
-		bounds = bounds.intersection(Rect2(surface_rect))
-		if not bounds.has_area():
-			return true
-		var x0 := floori(bounds.position.x)
-		var x1 := ceili(bounds.end.x)
-		var y0 := floori(bounds.position.y)
-		var y1 := ceili(bounds.end.y)
-		budget[1] -= (x1 - x0) * (y1 - y0)
-		if budget[1] < 0:
-			return false
-		var inverse := placement.affine_inverse()
-		var raster_size := Vector2(source.get_size()) if source != null else Vector2.ZERO
-		var mask_size := Vector2(mask.get_size()) if mask != null else Vector2.ZERO
-		var alpha_base := 256.0 - (mask_range * 256.0 + 256.0) * clampi(mask_blend, 0, 256) / 256.0
-		for y in range(y0, y1):
-			for x in range(x0, x1):
-				var point := inverse * Vector2(x + 0.5, y + 0.5)
-				if point.x < 0.0 or point.y < 0.0 or point.x >= dimensions.x or point.y >= dimensions.y:
-					continue
-				var uv := point / dimensions
-				var sample := Vector2i(uv * raster_size)
-				var color := source.get_pixelv(sample) if source != null else fill
-				if mask != null:
-					var mask_value := mask.get_pixelv(Vector2i(uv * mask_size)).r * 255.0
-					color.a *= clampf(floorf(mask_value * mask_range + 0.5) + alpha_base, 0.0, 255.0) / 255.0
-				color.a *= opacity
-				if color.a > 0.0:
-					target.set_pixel(x, y, target.get_pixel(x, y).blend(color))
-		return true
-
-	static func _sprite_raster_transform(dst_pos: Vector2i, center: Vector2i, scale: Vector2, angle: float, crossing: float) -> Transform2D:
-		var radians := deg_to_rad(angle)
-		var cross_radians := deg_to_rad(angle + crossing)
-		var x_axis := Vector2(cos(radians), sin(radians)) * scale.x
-		var y_axis := Vector2(cos(cross_radians), sin(cross_radians)) * scale.y
-		return Transform2D(x_axis, y_axis, Vector2(dst_pos) - x_axis * center.x - y_axis * center.y)
-
-	func _draw_transformed_image(source: Image, dst_pos: Vector2i, center: Vector2i, scale: Vector2, angle: float, crossing: float, transparency_value: int) -> void:
-		var transform := _sprite_raster_transform(dst_pos, center, scale, angle, crossing)
-		if is_zero_approx(transform.determinant()):
-			return
-		var size_vector := Vector2(source.get_size())
-		var bounds := Rect2(transform * Vector2.ZERO, Vector2.ZERO)
-		for point: Vector2 in [Vector2(size_vector.x, 0), size_vector, Vector2(0, size_vector.y)]:
-			bounds = bounds.expand(transform * point)
-		var inverse := transform.affine_inverse()
-		var alpha_scale := float(256 - transparency_value) / 256.0
-		for y in range(maxi(0, floori(bounds.position.y)), mini(image.get_height(), ceili(bounds.end.y))):
-			for x in range(maxi(0, floori(bounds.position.x)), mini(image.get_width(), ceili(bounds.end.x))):
-				var sample := inverse * Vector2(x + 0.5, y + 0.5)
-				if sample.x >= 0.0 and sample.y >= 0.0 and sample.x < size_vector.x and sample.y < size_vector.y:
-					var color := source.get_pixel(floori(sample.x), floori(sample.y))
-					color.a *= alpha_scale
-					image.set_pixel(x, y, image.get_pixel(x, y).blend(color))
+		var layer := NativeBitmapCompositor.Layer.new()
+		layer.extent = sprite.get_render_size()
+		layer.visible = sprite.is_visible
+		layer.transparency = sprite.transparency
+		layer.transform = NativeBitmapCompositor.sprite_transform(sprite.position, sprite.rev_center, sprite.magnification,
+			sprite.rotation_degrees, float(sprite.sprite_parameters.get("rCrossingAngle", 90.0)))
+		layer.background_enabled = sprite.has_visible_back_fill()
+		layer.background = NativeBitmapCompositor.packed_rgb(sprite.back_color)
+		layer.bitmap = sprite.image
+		layer.mask = sprite.alpha_image
+		layer.mask_range = sprite.alpha_range
+		layer.mask_blend = sprite.blending
+		layer.children = sprite.children
+		if not sprite.text_content.is_empty() or not sprite.message_retained_runs.is_empty():
+			layer.omitted_features |= NativeBitmapCompositor.Omission.TEXT
+		if sprite.host != null and sprite.host.movie_opened and sprite.host.movie_owner_instance_id == sprite.get_instance_id():
+			layer.omitted_features |= NativeBitmapCompositor.Omission.MOVIE
+		if sprite.tone_filter != null or not str(sprite.fields.get("effect_type", "")).is_empty():
+			layer.omitted_features |= NativeBitmapCompositor.Omission.SHADER
+		return layer
 
 	func get_parameter(param: Variant) -> int:
 		if param != null and param.has_method("set_field"):
