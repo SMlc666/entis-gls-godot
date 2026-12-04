@@ -153,6 +153,8 @@ func _story() -> void:
 		return
 	if await _wait_page(HISTORY, "ID_PAGE_HISTORY") == null:
 		return
+	_expect(await _wait(_has_positioned_history_runs),
+		"Original History must retain multiple authored text runs and project every prior run")
 	_probe_background("History → lower quick save", _find("ID_QSAVE"))
 	_tap(KEY_ESCAPE)
 	if not _expect(await _wait(_story_ready), "Closing native History restores original Story input"):
@@ -191,6 +193,24 @@ func _story() -> void:
 	_pointer_click(confirm_yes)
 	_expect(await _wait(func() -> bool: return player.is_title_mode and not _stack("Confirm") and _is_interactive(_button(_find("ID_START"))), 550),
 		"Actual pointer click on original Yes must return to the interactive native title: " + _describe_state())
+
+
+func _has_positioned_history_runs() -> bool:
+	for frame in player.vm.call_stack:
+		if frame.name != HISTORY or frame.this_obj == null:
+			continue
+		var message: Variant = frame.this_obj.get_field("msprMessage")
+		if not message is Host.HostSprite or message.message_retained_runs.size() < 2:
+			return false
+		var body_rows: Dictionary = {}
+		for run: Dictionary in message.message_retained_runs:
+			var origin: Vector2i = run.origin
+			if run.style.get("id", "") == "ID_FONT_MESSAGE" and origin.x == 0:
+				body_rows[origin.y] = true
+		var projected := player.host_sprite_controls.get(message.get_instance_id()) as Control
+		var runs := projected.get_node_or_null("NativeTextRuns") if projected != null else null
+		return body_rows.has(37) and body_rows.has(165) and runs != null and runs.get_child_count() == message.message_retained_runs.size()
+	return false
 
 
 func _probe_background(label: String, sprite: Host.HostSprite) -> void:

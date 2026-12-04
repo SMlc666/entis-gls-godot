@@ -2144,6 +2144,37 @@ func _sprite_has_checked_button(sprite: CsxHostClass.HostSprite, button_id: Stri
 	return false
 
 
+# An empty original Hitret input poll does not end that iteration. Its
+# post-poll work updates the return marker and checks the text reveal.
+var _story_idle_poll_frame: WeakRef
+var _story_idle_reveal_revision := -1
+
+
+func story_input_poll_needs_settle() -> bool:
+	if host == null or call_stack.is_empty():
+		return false
+	var frame: StackFrame = call_stack.back()
+	if frame.name != "AdvScreen::hitret":
+		return false
+	if _story_idle_poll_frame == null or _story_idle_poll_frame.get_ref() != frame:
+		return true
+	return _story_idle_reveal_revision != host.message_reveal_revision
+
+
+func _settle_story_input_poll(key: int, result: int) -> int:
+	if host == null or key != 1 or call_stack.is_empty() or call_stack.back().name != "AdvScreen::hitret":
+		return result
+	if result > 0:
+		host.is_waiting_input = false
+	elif host.is_waiting_input and story_input_poll_needs_settle():
+		_story_idle_poll_frame = weakref(call_stack.back())
+		_story_idle_reveal_revision = host.message_reveal_revision
+		# One extra authored iteration per frame/reveal generation, not a
+		# busy poll. The next empty poll commits the cooperative input wait.
+		host.is_waiting_input = false
+	return result
+
+
 func _is_polling_sprite_activation() -> bool:
 	return not call_stack.is_empty() and call_stack.back().name == "WaitUntilSpriteActive"
 
@@ -2220,7 +2251,7 @@ func _dispatch_input_filter_method(flt: CsxHostClass.HostInputFilter, method: St
 			var window := native_ui_host_window()
 			if flt.host != null and window != null and _consume_ui_filter_cancel(window, key):
 				return 1
-			return flt.get_joy_button_pushed(key, dev, _is_polling_sprite_activation())
+			return _settle_story_input_poll(key, flt.get_joy_button_pushed(key, dev, _is_polling_sprite_activation()))
 		"FlushJoyButtonPushed":
 			var dev := int(args[0]) if args.size() > 0 else 0
 			var key := int(args[1]) if args.size() > 1 else -1
@@ -2717,7 +2748,7 @@ func _dispatch_window_method(win: CsxHostClass.HostWindow, method: String, args:
 		"GetJoyButtonPushed":
 			var key := _to_int(args[0]) if args.size() > 0 else 0
 			var dev := _to_int(args[1]) if args.size() > 1 else 0
-			return win.get_joy_button_pushed(key, dev, _is_polling_sprite_activation())
+			return _settle_story_input_poll(key, win.get_joy_button_pushed(key, dev, _is_polling_sprite_activation()))
 		"IsJoyButtonPushing":
 			var key := _to_int(args[0]) if args.size() > 0 else 0
 			var dev := _to_int(args[1]) if args.size() > 1 else 0

@@ -923,6 +923,10 @@ func _process(delta: float) -> void:
 		return
 
 	host.advance_sprite_animations(delta)
+	# The script must service its newly completed draw even while waiting for
+	# a press; never synthesize an input event or advance the story here.
+	if host.is_waiting_input and vm.story_input_poll_needs_settle():
+		host.is_waiting_input = false
 	_update_native_dialogue_transform()
 	_update_bustups(false)
 
@@ -2076,11 +2080,21 @@ func _on_dialogue_updated(entry: Dictionary) -> void:
 		bg_rect.texture = host.current_bg_texture
 
 
+func _fallback_dialogue_owns(sprite: CsxHostClass.HostSprite) -> bool:
+	if vm == null:
+		return true
+	var adv: Variant = vm.globals_by_name.get("adv", null)
+	var frame: Variant = adv.get_field("msgFrame") if adv is CsxVMReader.CsxInstance else null
+	if not frame is CsxVMReader.CsxInstance:
+		return true
+	return sprite == frame.get_field("msprName") or sprite == frame.get_field("msprMess")
+
+
 func _on_message_output(sprite: CsxHostClass.HostSprite) -> void:
-	if not is_initialized or is_title_mode:
+	if not is_initialized or is_title_mode or not _fallback_dialogue_owns(sprite):
 		return
 	if sprite.message_style.get("id") == "ID_FONT_NAME":
-		speaker_label.position = Vector2(sprite.position - sprite.rev_center)
+		speaker_label.position = Vector2(sprite.position - sprite.rev_center + sprite.message_origin)
 		var speaker_style_state := {"style": sprite.message_style, "border": sprite.font_bordering}
 		if speaker_label.get_meta("message_style_state", {}) != speaker_style_state:
 			NativeTextStyle.apply(speaker_label, sprite.message_style, sprite.font_bordering)
@@ -2089,9 +2103,9 @@ func _on_message_output(sprite: CsxHostClass.HostSprite) -> void:
 		return
 	if sprite.message_style.get("id") != "ID_FONT_MESSAGE":
 		return
-	message_label.position = Vector2(sprite.position - sprite.rev_center)
+	message_label.position = Vector2(sprite.position - sprite.rev_center + sprite.message_origin)
 	if sprite.size.x > 0 and sprite.size.y > 0:
-		message_label.size = Vector2(sprite.size)
+		message_label.size = Vector2(sprite.size - sprite.message_origin).max(Vector2.ONE)
 	var message_style_state := {"style": sprite.message_style, "border": sprite.font_bordering}
 	if message_label.get_meta("message_style_state", {}) != message_style_state:
 		NativeTextStyle.apply(message_label, sprite.message_style, sprite.font_bordering)
@@ -2103,6 +2117,8 @@ func _on_message_output(sprite: CsxHostClass.HostSprite) -> void:
 
 
 func _on_message_progress(sprite: CsxHostClass.HostSprite) -> void:
+	if not _fallback_dialogue_owns(sprite):
+		return
 	if sprite.message_style.get("id") == "ID_FONT_MESSAGE":
 		if not sprite.message_pending:
 			message_label.text = _format_native_message(sprite)
@@ -3469,7 +3485,6 @@ func _sync_host_sprite(sprite: CsxHostClass.HostSprite, parent: Control, seen: D
 		wrapper.add_child(back_color_rect)
 		var label := RichTextLabel.new()
 		label.name = "NativeText"
-		label.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 		label.add_theme_font_size_override("font_size", 13)
 		label.add_theme_font_size_override("normal_font_size", 13)
 		label.add_theme_color_override("default_color", Color(1, 1, 1, 0.86))
@@ -3515,7 +3530,7 @@ func _simple_story_projection_unchanged(wrapper: Control, sprite: CsxHostClass.H
 		sprite.is_button,
 	]
 	if sprite.is_message_sprite:
-		key.append(sprite.message_visible_count)
+		key.append_array([sprite.message_visible_count, sprite.message_paint_revision])
 	if sprite.is_button:
 		key.append_array([
 			input_enabled, sprite.btn_state, sprite.has_window_focus, sprite.is_button_checked(), last_host_input_was_pointer,
@@ -3789,11 +3804,16 @@ func _apply_host_sprite_projection(wrapper: Control, sprite: CsxHostClass.HostSp
 			native_scroll.set_meta("native_scroll_track", column_texture)
 	var native_label: RichTextLabel = wrapper.get_node_or_null("NativeText")
 	if native_label != null:
+		_sync_retained_message_runs(wrapper, sprite, native_label)
 		if sprite.is_message_sprite:
+			native_label.position = Vector2(sprite.message_origin)
+			native_label.size = (wrapper.size - native_label.position).max(Vector2.ONE)
 			native_label.bbcode_enabled = true
 			native_label.text = _format_host_message(sprite, native_label)
 			native_label.visible_characters = sprite.message_visible_count
 		else:
+			native_label.position = Vector2.ZERO
+			native_label.size = wrapper.size
 			native_label.bbcode_enabled = false
 			native_label.text = display_text
 			native_label.visible_characters = -1
@@ -3802,6 +3822,40 @@ func _apply_host_sprite_projection(wrapper: Control, sprite: CsxHostClass.HostSp
 		if native_label.get_meta("message_style_state", {}) != native_style_state:
 			NativeTextStyle.apply(native_label, sprite.message_style, sprite.font_bordering)
 			native_label.set_meta("message_style_state", {"style": sprite.message_style.duplicate(true), "border": sprite.font_bordering})
+
+
+
+func _sync_retained_message_runs(wrapper: Control, sprite: CsxHostClass.HostSprite, current: RichTextLabel) -> void:
+	var group := wrapper.get_node_or_null("NativeTextRuns") as Control
+	if not sprite.is_message_sprite or sprite.message_retained_runs.is_empty():
+		if group != null:
+			wrapper.remove_child(group)
+			group.queue_free()
+		return
+	var layout_key := [sprite.message_paint_revision, wrapper.size]
+	if group != null and group.get_meta("layout_key", []) == layout_key:
+		return
+	if group == null:
+		group = Control.new()
+		group.name = "NativeTextRuns"
+		group.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		wrapper.add_child(group)
+		wrapper.move_child(group, current.get_index())
+	else:
+		for retired in group.get_children():
+			group.remove_child(retired)
+			retired.queue_free()
+	group.set_meta("layout_key", layout_key)
+	for run: Dictionary in sprite.message_retained_runs:
+		var label := RichTextLabel.new()
+		label.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		label.scroll_active = false
+		label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+		label.position = Vector2(run.origin)
+		label.size = (wrapper.size - label.position).max(Vector2.ONE)
+		NativeTextStyle.apply(label, run.style, run.border)
+		label.text = str(run.content)
+		group.add_child(label)
 
 
 

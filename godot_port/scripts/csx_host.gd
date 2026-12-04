@@ -114,6 +114,7 @@ var is_waiting_input: bool = false:
 			_input_wait_window_id = -1
 var native_command_dispatch_windows: Dictionary[int, bool] = {}
 var yield_for_sprite_activation: bool = false
+var message_reveal_revision: int = 0
 var is_movie_playing: bool = false
 var movie_current_frame: int = -1
 var movie_total_frames: int = 0
@@ -1404,6 +1405,12 @@ class HostSprite extends RefCounted:
 	var is_message_sprite: bool = false
 	var font_bordering: bool = false
 	var message_cursor_position: Vector2i = Vector2i.ZERO
+	var message_origin: Vector2i = Vector2i.ZERO
+	var message_retained_runs: Array[Dictionary] = []
+	var message_paint_revision := 0
+	var _message_position_pending := false
+	var _message_run_style: Dictionary = {}
+
 	var btn_id: String = ""
 	var full_btn_id: String = ""
 	var is_button: bool = false
@@ -1555,9 +1562,17 @@ class HostSprite extends RefCounted:
 		message_fade_ms = maxi(0, fade_speed)
 		return 0
 
+	func _reset_message_paint() -> void:
+		message_cursor_position = Vector2i.ZERO
+		message_origin = Vector2i.ZERO
+		message_retained_runs.clear()
+		_message_position_pending = false
+		_message_run_style.clear()
+		message_paint_revision += 1
+
 	func clear_message() -> int:
 		text_content = ""
-		message_cursor_position = Vector2i.ZERO
+		_reset_message_paint()
 		message_pending = false
 		message_visible_count = 0
 		if host != null:
@@ -1567,10 +1582,29 @@ class HostSprite extends RefCounted:
 
 	func output_message(text: String) -> int:
 		flush_message()
+		var previous := display_text()
+		if _message_position_pending:
+			# History draws several static runs to a single message surface.
+			# The previous run keeps its own style even if AttachMessageStyle
+			# already selected the style for the next run.
+			if not previous.is_empty():
+				if message_retained_runs.size() >= 64:
+					message_retained_runs.pop_front()
+				message_retained_runs.append({
+					"content": previous, "origin": message_origin,
+					"style": _message_run_style, "border": font_bordering,
+				})
+			message_origin = message_cursor_position
+		else:
+			message_retained_runs.clear()
+			message_origin = Vector2i.ZERO
+		_message_position_pending = false
+		_message_run_style = message_style.duplicate(true)
+		message_paint_revision += 1
 		text_content = text
 		message_elapsed_ms = 0.0
 		var content := display_text()
-		message_cursor_position = NativeTextStyle.message_end(content, size.x, message_style)
+		message_cursor_position = message_origin + NativeTextStyle.message_end(content, maxi(0, size.x - message_origin.x), message_style)
 		var count := content.length()
 		message_pending = count > 0 and (message_char_speed_ms > 0 or message_fade_ms > 0)
 		message_visible_count = 0 if message_pending else count
@@ -1591,6 +1625,7 @@ class HostSprite extends RefCounted:
 
 	func move_message_cursor_pos(x: int, y: int) -> int:
 		message_cursor_position = Vector2i(x, y)
+		_message_position_pending = true
 		return 0
 
 	func advance_message(delta_ms: float) -> void:
@@ -1600,6 +1635,8 @@ class HostSprite extends RefCounted:
 		message_visible_count = count if interval <= 0 else mini(count, maxi(0, ceili(message_elapsed_ms / interval)))
 		var duration := maxi(0, count - 1) * interval + message_fade_ms
 		if message_elapsed_ms >= duration:
+			if host != null:
+				host.message_reveal_revision += 1
 			flush_message()
 		elif host != null:
 			host.message_progress.emit(self)
@@ -1815,6 +1852,7 @@ class HostSprite extends RefCounted:
 		is_message_sprite = true
 		size = Vector2i(width, height)
 		text_content = ""
+		_reset_message_paint()
 		message_visible_count = 0
 		message_pending = false
 		return 1
@@ -1823,7 +1861,11 @@ class HostSprite extends RefCounted:
 		var target := find_sprite_item(item_id) if not item_id.is_empty() else self
 		if target == null:
 			return 0
+		target._reset_message_paint()
 		target.text_content = value
+		if target.is_message_sprite:
+			target._message_run_style = target.message_style.duplicate(true)
+			target.message_cursor_position = NativeTextStyle.message_end(target.display_text(), target.size.x, target.message_style)
 		target.message_visible_count = -1
 		target.message_pending = false
 		if host != null:
@@ -2359,6 +2401,7 @@ class HostSprite extends RefCounted:
 		alpha_resource = null
 		alpha_image = null
 		alpha_texture = null
+		_reset_message_paint()
 		return 0
 
 	func create_sprite(_format: int, w: int, h: int) -> int:
@@ -5072,6 +5115,9 @@ func _commit_staged_root(target: Variant, staged: Variant) -> bool:
 		destination.is_message_sprite = source.is_message_sprite
 		destination.font_bordering = source.font_bordering
 		destination.message_cursor_position = source.message_cursor_position
+		destination.message_origin = source.message_origin
+		destination.message_retained_runs = source.message_retained_runs.duplicate(true)
+		destination.message_paint_revision += 1
 		destination.fields = source.fields
 		destination.image = source.image
 		destination.texture = source.texture

@@ -125,7 +125,27 @@ func _test_caret_layout(player: Node) -> bool:
 	if not _expect(sprite.get_message_cursor_pos() == Vector2i(3, 7), "Explicit MoveCursorPos survives a reveal flush"):
 		return false
 	sprite.clear_message()
-	return _expect(sprite.get_message_cursor_pos() == Vector2i.ZERO, "Clearing a message resets its insertion point")
+	if not _expect(sprite.get_message_cursor_pos() == Vector2i.ZERO, "Clearing a message resets its insertion point"):
+		return false
+	sprite.size = Vector2i(320, 140)
+	sprite.move_message_cursor_pos(0, 37)
+	sprite.output_message("Body")
+	sprite.message_style = {"id": "ID_FONT_NAME", "font": {"size": 24}}
+	sprite.move_message_cursor_pos(5, 6)
+	sprite.output_message("Speaker")
+	player._sync_host_sprite(sprite, player.host_window_canvas, {}, false)
+	var retained := wrapper.get_node_or_null("NativeTextRuns") as Control
+	if not _expect(sprite.message_retained_runs.size() == 1 and retained != null and retained.get_child_count() == 1,
+		"A new positioned output retains the earlier draw on the same message surface"):
+		return false
+	var prior := retained.get_child(0) as RichTextLabel
+	if not _expect(prior.position == Vector2(0, 37) and prior.text == "Body" and prior.get_theme_font_size("normal_font_size") == 18
+		and label.position == Vector2(5, 6) and label.get_theme_font_size("normal_font_size") == 24,
+		"Retained output must keep its own position and authored font when the next run changes style"):
+		return false
+	sprite.clear_message()
+	player._sync_host_sprite(sprite, player.host_window_canvas, {}, false)
+	return _expect(not wrapper.has_node("NativeTextRuns") and label.position == Vector2.ZERO, "Clearing a page retires all positioned runs")
 
 
 func _test_fade_uses_host_timeline(player: Node) -> bool:
