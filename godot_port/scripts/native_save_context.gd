@@ -11,7 +11,10 @@ static func read(path: String) -> Dictionary:
 	var fetched := BoundedReader.read(path, MAX_BYTES)
 	if not fetched.get("ok", false):
 		return fetched
-	var data: PackedByteArray = fetched["data"]
+	return decode(fetched["data"])
+
+
+static func decode(data: PackedByteArray) -> Dictionary:
 	var container := inspect_container(data)
 	if not container.get("ok", false):
 		return container

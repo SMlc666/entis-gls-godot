@@ -32,6 +32,7 @@ case "$mode" in
       native_input_cancel
       native_save_context
       native_numbered_profile
+      native_profile_merge
       native_save_writer
       native_message_rendering
       native_sprite_error_contract
@@ -61,7 +62,7 @@ case "$mode" in
     )
     ;;
   --native-codec)
-    tests=(native_codec native_shading_filter native_save_writer native_numbered_profile)
+    tests=(native_codec native_shading_filter native_save_writer native_numbered_profile native_profile_merge)
     ;;
   *)
     usage >&2
