@@ -66,6 +66,7 @@ static bool verify_legacy_video_math() {
 }
 
 int main() {
+    std::cout << "MEI byte backend: " << yzk::mei_byte_simd::backend_name << "\n";
     if (!verify_legacy_video_math())
         return 4;
     uint32_t state = 0x45f0f832U;

@@ -16,6 +16,15 @@ clearance review.
   applies CMake/header adjustments there; it does not edit a vendored source
   tree in place.
 
+## Optional xsimd MEI SIMD backend
+
+- Upstream: [xtensor-stack/xsimd](https://github.com/xtensor-stack/xsimd),
+  v13.2.0 commit `1f8dd9c8e162968d9b4ff0251c56d431b8777f36`.
+- The opted-in CMake build checks the archive SHA-256 before using its headers.
+  There is no additional dependency in the default build.
+- Include [the BSD 3-Clause notice](tools/xsimd-LICENSE.txt) with binary
+  distributions that opt into the xsimd backend.
+
 ## Generated Linux artifacts
 
 `tools/build_arc_unpacker.sh` currently installs these files in

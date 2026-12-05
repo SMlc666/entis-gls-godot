@@ -113,3 +113,47 @@ measurements do not justify enabling an extra worker for default playback.
 Production scheduler integration should first prove that the additional lane
 fits its single-session memory/thread budget and improves physical-device
 frame pacing.
+
+
+## Optional xsimd byte backend
+
+`-DYZK_CODEC_MEI_XSIMD=ON` selects xsimd 13.2.0 instead of the intrinsic
+implementations for the **byte** operations used by the rolling filter and
+motion prediction. Enable the relevant filter and prediction options
+separately. A clean default build does not fetch xsimd or change the existing
+platform policies. CMake's `FETCHCONTENT_SOURCE_DIR_YZK_XSIMD` can point to
+an already extracted, trusted copy of that exact pinned release for an
+offline build; the caller must verify that copy against the CMake archive
+pin before overriding the download.
+
+Both paths use a fixed 128-bit group. In motion prediction this preserves
+the original diagonal lower-neighbor pattern of eight pixels rather than
+mistaking the pattern for arbitrary SIMD lanes. They share one loop and one
+scalar edge/tail path. The byte backend rounds both averages upwards; a
+single algebraically simplified four-tap average is not equivalent. SSE2
+and AArch64 NEON are enabled only when the compiler already targets them;
+the option does not add CPU flags or substitute an untested wider backend.
+
+The signed IDCT still uses its existing widened/saturating exact kernels.
+Changing the byte backend does not qualify an alternative IDCT, enable
+motion prediction by default, or enable additional macroblock workers.
+
+
+## Opt-in caller-owned adaptive tile scheduling
+
+`media/mei_adaptive_tiles.h` supplies a reusable, opt-in scheduler for the
+core's existing synchronous disjoint macroblock-row contract. The current
+decode stays on its existing worker; a shared pool adds **at most one**
+persistent helper across its callers. It accepts only frames with multiple
+rows, a caller-selected macroblock threshold, a spare lane in the allocator's
+whole decode budget, and an uncontended pool. A missed lease falls back to
+the existing serial path, without allocating reconstruction scheduler state.
+Do not launch a pool per movie. The caller must stop and join users of the
+pool before destruction, and must budget other runnable media work as well.
+
+Neither the game adapter nor Android enables a pool by default. The
+positive worker-budget test includes tiny, odd-sized, and whole-frame-filtered
+pictures, lease contention, and 64 repeated exact disjoint dispatches.
+The licensed-stream probe compares serial and adaptive modes per frame and
+reports separate median and p95 decoder times, excluding input and hashing;
+it is not an end-to-end playback, power, or frame-pacing test.

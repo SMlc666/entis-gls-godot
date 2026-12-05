@@ -1,18 +1,16 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "container.h"
 #include "mei_frame.h"
+#include "../../media/mei_adaptive_tiles.h"
 
 #include <algorithm>
 #include <array>
 #include <charconv>
 #include <chrono>
-#include <condition_variable>
 #include <cstdint>
 #include <fstream>
 #include <iostream>
-#include <mutex>
 #include <string_view>
-#include <thread>
 #include <utility>
 #include <vector>
 
@@ -22,76 +20,7 @@ using namespace yzk::codec;
 using Bytes = std::vector<uint8_t>;
 using Clock = std::chrono::steady_clock;
 
-// This probe owns exactly one auxiliary lane, reuses it across every frame,
-// and joins it before destroying the scheduler. Production supplies its own
-// executor; it does not acquire a thread from this test helper.
-class TwoLane {
-    std::mutex mutex_;
-    std::condition_variable signal_;
-    MeiTileExecutor::Task task_ = nullptr;
-    void *input_ = nullptr;
-    size_t first_ = 0;
-    size_t end_ = 0;
-    bool ready_ = false;
-    bool stopping_ = false;
-    size_t jobs_ = 0;
-    std::thread thread_;
-
-    void worker() noexcept {
-        std::unique_lock lock(mutex_);
-        for (;;) {
-            signal_.wait(lock, [&] { return stopping_ || ready_; });
-            if (stopping_)
-                return;
-            const auto task = task_;
-            void *const input = input_;
-            const size_t first = first_, end = end_;
-            lock.unlock();
-            task(input, first, end);
-            lock.lock();
-            ++jobs_;
-            ready_ = false;
-            signal_.notify_one();
-        }
-    }
-
-    void run(size_t rows, MeiTileExecutor::Task task, void *input) noexcept {
-        if (rows < 2) {
-            task(input, 0, rows);
-            return;
-        }
-        const size_t split = rows / 2;
-        {
-            std::lock_guard lock(mutex_);
-            task_ = task;
-            input_ = input;
-            first_ = split;
-            end_ = rows;
-            ready_ = true;
-        }
-        signal_.notify_one();
-        task(input, 0, split);
-        std::unique_lock lock(mutex_);
-        signal_.wait(lock, [&] { return !ready_; });
-    }
-
-public:
-    TwoLane() : thread_([this] { worker(); }) {}
-    ~TwoLane() {
-        {
-            std::lock_guard lock(mutex_);
-            stopping_ = true;
-        }
-        signal_.notify_one();
-        thread_.join();
-    }
-    size_t jobs() const { return jobs_; } // Called only on owner after run() synchronizes.
-    MeiTileExecutor executor() {
-        return {[](void *scheduler, size_t rows, MeiTileExecutor::Task task, void *input) noexcept {
-            static_cast<TwoLane *>(scheduler)->run(rows, task, input);
-        }, this};
-    }
-};
+constexpr std::size_t kMeasuredProbeThreshold = 384;
 
 ByteView view(const Bytes &data) { return {data.data(), data.size()}; }
 const Bytes &reference(const DecodedMeiFrame &frame) {
@@ -125,7 +54,8 @@ int run(const char *path, uint32_t flags, size_t limit) {
         return 2;
     }
     const auto &movie = inspected.value;
-    TwoLane worker;
+    yzk::media::MeiAdaptiveTiles scheduler;
+    size_t leased_jobs = 0;
     std::array<std::vector<double>, 2> timings;
     size_t decoded = 0;
     const auto decode = [&](size_t index, ByteView previous, ByteView next, DecodedMeiFrame &out) {
@@ -135,13 +65,18 @@ int run(const char *path, uint32_t flags, size_t limit) {
         for (size_t turn = 0; turn < 2; ++turn) {
             const size_t mode = (decoded + turn) % 2;
             const auto start = Clock::now();
+            const auto lease = scheduler.acquire(movie.width, movie.height, kMeasuredProbeThreshold,
+                mode ? yzk::media::MeiTileBudget{2, 1} : yzk::media::MeiTileBudget{1, 1});
+            const auto executor = lease.executor();
             samples[mode] = decode_mei_frame(payload, movie.width, movie.height, record, previous, next,
-                flags, mode ? worker.executor() : MeiTileExecutor{});
+                flags, executor);
             const auto stop = Clock::now();
             if (!samples[mode]) {
                 std::cerr << "Frame " << index << ": " << samples[mode].status.message() << '\n';
                 return false;
             }
+            if (executor.run)
+                ++leased_jobs;
             if (decoded >= 8)
                 timings[mode].push_back(std::chrono::duration<double, std::milli>(stop - start).count());
         }
@@ -175,15 +110,16 @@ int run(const char *path, uint32_t flags, size_t limit) {
         first = next + 1;
         anchor = std::move(following);
     }
-    if (movie.height > 16 && worker.jobs() != decoded)
+    const auto blocks = ((movie.width + 15) / 16) * ((movie.height + 15) / 16);
+    if (leased_jobs != (movie.height > 16 && blocks >= kMeasuredProbeThreshold ? decoded : 0))
         return 1;
-    std::cout << "PASS MEI serial/2-lane exact: flags=" << flags << " decoded=" << decoded
-        << " aux_jobs=" << worker.jobs();
+    std::cout << "PASS MEI serial/adaptive exact: flags=" << flags << " decoded=" << decoded
+        << " aux_jobs=" << leased_jobs << " macroblocks=" << blocks;
     if (!timings[0].empty()) {
-        std::cout << " median decoder ms [serial,two-lane]";
+        std::cout << " p50/p95 decoder ms [serial,adaptive]";
         for (auto &series : timings) {
             std::sort(series.begin(), series.end());
-            std::cout << ' ' << series[series.size() / 2];
+            std::cout << ' ' << series[series.size() / 2] << '/' << series[(series.size() * 95 + 99) / 100 - 1];
         }
     }
     std::cout << '\n';

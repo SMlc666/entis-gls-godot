@@ -126,6 +126,7 @@ void bench() {
 } // namespace
 
 int main(int argc, char **argv) {
+    std::cout << "MEI byte backend: " << yzk::mei_byte_simd::backend_name << "\n";
     if (argc == 1) {
         if (verify())
             return 0;

@@ -1,45 +1,27 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #pragma once
 
-#include "mei_legacy_math.h"
+#include "mei_byte_simd.h"
 
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
 #include <vector>
 
-#if !defined(YZK_CODEC_PORTABLE_MATH_TEST) && defined(__x86_64__) && defined(__SSE2__)
-#include <emmintrin.h>
-#elif !defined(YZK_CODEC_PORTABLE_MATH_TEST) && defined(__aarch64__) && defined(__ARM_NEON)
-#include <arm_neon.h>
-#endif
-
 namespace yzk::mei_filter {
-
-#if !defined(YZK_CODEC_PORTABLE_MATH_TEST) && defined(__x86_64__) && defined(__SSE2__)
-inline __m128i rounded_average(__m128i a, __m128i b) {
-    return _mm_avg_epu8(a, b);
-}
-#endif
 
 // Calculate the same nested upward-rounded averages lane-by-lane; source and output
 // stay disjoint. Reading one vector in each input includes no padding.
 inline void blend(const uint8_t *left, const uint8_t *center, const uint8_t *right,
     uint8_t *output, size_t bytes) {
     size_t byte = 0;
-#if !defined(YZK_CODEC_PORTABLE_MATH_TEST) && defined(__x86_64__) && defined(__SSE2__)
-    for (; bytes - byte >= 16; byte += 16) {
-        const auto a = _mm_loadu_si128(reinterpret_cast<const __m128i *>(left + byte));
-        const auto b = _mm_loadu_si128(reinterpret_cast<const __m128i *>(center + byte));
-        const auto c = _mm_loadu_si128(reinterpret_cast<const __m128i *>(right + byte));
-        _mm_storeu_si128(reinterpret_cast<__m128i *>(output + byte), rounded_average(b, rounded_average(a, c)));
-    }
-#elif !defined(YZK_CODEC_PORTABLE_MATH_TEST) && defined(__aarch64__) && defined(__ARM_NEON)
-    for (; bytes - byte >= 16; byte += 16) {
-        const auto a = vld1q_u8(left + byte);
-        const auto b = vld1q_u8(center + byte);
-        const auto c = vld1q_u8(right + byte);
-        vst1q_u8(output + byte, vrhaddq_u8(b, vrhaddq_u8(a, c)));
+#if defined(YZK_CODEC_MEI_BYTE_SIMD)
+    namespace simd = mei_byte_simd;
+    for (; bytes - byte >= simd::bytes; byte += simd::bytes) {
+        const auto a = simd::load(left + byte);
+        const auto b = simd::load(center + byte);
+        const auto c = simd::load(right + byte);
+        simd::store(output + byte, simd::average(b, simd::average(a, c)));
     }
 #endif
     for (; byte < bytes; ++byte)

@@ -24,6 +24,41 @@ option(YZK_CODEC_EXPERIMENTAL_MEI_FILTER "Rolling-row exact MEI loop filter"
   "${_yzk_mei_linux_sse2_default}")
 option(YZK_CODEC_EXPERIMENTAL_MEI_PREDICTION "Native MEI prediction and immutable borrowed references (developer parity gate)" OFF)
 
+# Fetch the BSD-3-Clause header-only backend only for explicit opt-in. An
+# unbuilt SOURCE_SUBDIR makes this a source dependency, not a nested CMake
+# project with its own tests, installation policy or global target names.
+option(YZK_CODEC_MEI_XSIMD "Use xsimd for supported MEI byte SIMD kernels" OFF)
+if(YZK_CODEC_MEI_XSIMD)
+  include(CheckCXXSourceCompiles)
+  check_cxx_source_compiles([=[
+    #if !((defined(__x86_64__) && defined(__SSE2__)) || (defined(__aarch64__) && defined(__ARM_NEON)))
+    #error "No verified 128-bit MEI xsimd architecture"
+    #endif
+    int main() { return 0; }
+  ]=] YZK_CODEC_HAS_MEI_BYTE_SIMD)
+  if(YZK_CODEC_HAS_MEI_BYTE_SIMD)
+    include(FetchContent)
+    if(POLICY CMP0135)
+      cmake_policy(SET CMP0135 NEW)
+    endif()
+    # xsimd v13.2.0 (annotated tag resolves to this immutable commit).
+    FetchContent_Declare(yzk_xsimd
+      URL "https://codeload.github.com/xtensor-stack/xsimd/tar.gz/1f8dd9c8e162968d9b4ff0251c56d431b8777f36"
+      URL_HASH SHA256=65b05061930289ee7dd12108bd897700f5fedba608768d1a664ac5fe453075fd
+      SOURCE_SUBDIR no-build-system)
+    FetchContent_MakeAvailable(yzk_xsimd)
+  else()
+    message(STATUS "xsimd MEI byte backend unavailable for this target; using existing fallback")
+  endif()
+endif()
+
+function(yzk_enable_mei_xsimd target)
+  if(YZK_CODEC_MEI_XSIMD AND YZK_CODEC_HAS_MEI_BYTE_SIMD)
+    target_include_directories(${target} SYSTEM PRIVATE "${yzk_xsimd_SOURCE_DIR}/include")
+    target_compile_definitions(${target} PRIVATE YZK_CODEC_MEI_XSIMD)
+  endif()
+endfunction()
+
 option(YZK_BUILD_GDEXTENSION "Build the Godot C++ adapter" ON)
 option(YZK_CODEC_CORE_TESTS "Build standalone codec tests and benchmark" OFF)
 option(YZK_CODEC_SANITIZERS "Instrument the Linux codec with AddressSanitizer and UndefinedBehaviorSanitizer" OFF)
@@ -90,6 +125,7 @@ add_library(yzk_codec_core_objects OBJECT
   ${AU_ENTIS_SOURCES}
 )
 target_compile_features(yzk_codec_core_objects PUBLIC cxx_std_17)
+yzk_enable_mei_xsimd(yzk_codec_core_objects)
 target_include_directories(yzk_codec_core_objects BEFORE PRIVATE "${YZK_ERISAN_INCLUDE_DIR}")
 target_include_directories(yzk_codec_core_objects PRIVATE "${AU_SOURCE_DIR}/src")
 target_compile_options(yzk_codec_core_objects PRIVATE -include cstdint)
@@ -133,6 +169,9 @@ if(YZK_CODEC_CORE_TESTS)
   add_executable(codec_valid_corpus_test core/tests/valid_corpus_test.cc)
   target_link_libraries(codec_valid_corpus_test PRIVATE yzk_codec_core)
   add_test(NAME codec_valid_corpus_properties COMMAND codec_valid_corpus_test)
+  add_executable(codec_mei_adaptive_tiles_test core/tests/mei_adaptive_tiles_test.cc)
+  target_link_libraries(codec_mei_adaptive_tiles_test PRIVATE yzk_codec_core Threads::Threads)
+  add_test(NAME codec_mei_adaptive_tile_policy COMMAND codec_mei_adaptive_tiles_test)
   add_executable(codec_media_worker_test ../../tests/codec_decode_worker_test.cc)
   add_executable(codec_media_prefetch_test ../../tests/codec_mei_prefetch_test.cc)
   foreach(test IN ITEMS codec_media_worker_test codec_media_prefetch_test)
@@ -142,12 +181,13 @@ if(YZK_CODEC_CORE_TESTS)
   endforeach()
   add_custom_target(codec_check_targets DEPENDS
     codec_shading_test codec_container_test codec_decode_test codec_valid_corpus_test
-    codec_media_worker_test codec_media_prefetch_test)
+    codec_media_worker_test codec_media_prefetch_test codec_mei_adaptive_tiles_test)
   add_executable(codec_core_benchmark core/tests/core_benchmark.cc)
   target_link_libraries(codec_core_benchmark PRIVATE yzk_codec_core)
   foreach(kernel IN ITEMS idct filter prediction)
     add_executable(codec_mei_${kernel}_test "../../tests/codec_mei_${kernel}_test.cc")
     target_compile_features(codec_mei_${kernel}_test PRIVATE cxx_std_17)
+    yzk_enable_mei_xsimd(codec_mei_${kernel}_test)
     add_test(NAME codec_mei_${kernel}_exact COMMAND codec_mei_${kernel}_test)
     add_dependencies(codec_check_targets codec_mei_${kernel}_test)
     if(YZK_CODEC_SANITIZERS)
@@ -161,7 +201,8 @@ if(YZK_CODEC_CORE_TESTS)
   target_link_libraries(codec_mei_tile_probe PRIVATE yzk_codec_core Threads::Threads)
   if(YZK_CODEC_SANITIZERS)
     foreach(test IN ITEMS codec_mei_tile_probe codec_shading_test codec_container_test
-        codec_decode_test codec_valid_corpus_test codec_media_worker_test codec_media_prefetch_test)
+        codec_decode_test codec_valid_corpus_test codec_media_worker_test codec_media_prefetch_test
+        codec_mei_adaptive_tiles_test)
       target_compile_options(${test} PRIVATE
         -g -O1 -fno-omit-frame-pointer -fno-pie
         -fsanitize=address,undefined -fno-sanitize-recover=all)
