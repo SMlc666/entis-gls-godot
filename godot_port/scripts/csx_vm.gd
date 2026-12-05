@@ -271,6 +271,18 @@ var executed_instructions: int = 0
 var max_call_depth: int = 1000
 var cooperative_sleep_deadline_usec: int = 0
 var cooperative_yield_requested: bool = false
+# An authored modal GetCommand(timeout > 0) owns a suspended call result,
+# not a sleeping VM that has already received an empty command.
+class PendingModalCommand extends RefCounted:
+	var window_ref: WeakRef
+	var modal_ref: WeakRef
+	var scope: int
+	var call_resume_ip: int
+	var deadline_usec: int
+	var output: Variant
+	var consume: int
+
+var _pending_modal_command: PendingModalCommand
 var _pending_window_detach: DeferredWindowDetach
 var awaiting_host_confirmation: bool = false
 var host_confirmation_resolved: bool = false
@@ -328,6 +340,7 @@ func shutdown_runtime() -> void:
 	executed_instructions = 0
 	cooperative_sleep_deadline_usec = 0
 	cooperative_yield_requested = false
+	_pending_modal_command = null
 	awaiting_host_confirmation = false
 	host_confirmation_resolved = false
 	host_confirmation_result = 0
@@ -445,6 +458,7 @@ func _detach_runtime_value(value: Variant, visited: Array[Variant]) -> void:
 
 
 func load_csx(path: String) -> Dictionary:
+	_pending_modal_command = null
 	last_error = ""
 	image = PackedByteArray()
 	const_strings.clear()
@@ -784,6 +798,7 @@ func start_entry(func_name: String, args: Array = []) -> bool:
 		last_error = "脚本入口不是有效指令边界：0x%X" % address
 		return false
 	_finish_deferred_window_detach()
+	_pending_modal_command = null
 	if awaiting_host_confirmation and not host_confirmation_resolved:
 		host.resolve_confirmation(0)
 	awaiting_host_confirmation = false
@@ -914,6 +929,9 @@ func _runtime_monotonic_usec() -> int:
 
 
 func refresh_cooperative_sleep() -> bool:
+	if _pending_modal_command != null and not is_synchronous_call and _resume_timed_modal_command():
+		cooperative_yield_requested = true
+		return true
 	if not is_synchronous_call and _refresh_deferred_window_detach():
 		cooperative_yield_requested = true
 		return true
@@ -1469,7 +1487,8 @@ func step() -> bool:
 					var win := receiver as CsxHostClass.HostWindow
 					var wres = _dispatch_window_method(win, func_name, method_args)
 					if not last_error.is_empty(): return false
-					eval_stack.append(wres)
+					if not (func_name == "GetCommand" and _pending_modal_command != null and not is_synchronous_call):
+						eval_stack.append(wres)
 					return true
 				elif receiver is Array:
 					var res = _dispatch_array_method(receiver as Array, func_name, method_args)
@@ -2706,6 +2725,32 @@ func _finish_deferred_window_detach() -> void:
 		sprite.clear_window_exit_input_guard(pending)
 
 
+# Called before the next opcode. A stale generation finishes with an
+# empty result without consuming input reserved for the new generation.
+func _resume_timed_modal_command() -> bool:
+	var pending := _pending_modal_command
+	if pending == null:
+		return false
+	var win := pending.window_ref.get_ref() as CsxHostClass.HostWindow
+	var modal := pending.modal_ref.get_ref() as StackFrame
+	if ip != pending.call_resume_ip:
+		_pending_modal_command = null
+		return false
+	if (modal == null or modal != front_native_modal_frame() or host == null or host.runtime_shutdown
+		or win == null or win.host != host or win != native_ui_host_window() or pending.scope != host.current_command_scope()):
+		_pending_modal_command = null
+		eval_stack.append(0)
+		return false
+	var result := 0
+	if host.has_pending_commands_for_window(win.get_instance_id()):
+		result = win.get_command(pending.output, 0, pending.consume, _modal_allows_queued_source.bind(win, modal.name))
+	if result == 0 and _runtime_monotonic_usec() < pending.deadline_usec:
+		return true
+	_pending_modal_command = null
+	eval_stack.append(result)
+	return false
+
+
 func _dispatch_window_method(win: CsxHostClass.HostWindow, method: String, args: Array) -> Variant:
 	match method:
 		"SetFocus":
@@ -2773,7 +2818,20 @@ func _dispatch_window_method(win: CsxHostClass.HostWindow, method: String, args:
 				guard = _modal_allows_queued_source.bind(win, modal.name)
 			var wait_ms := _to_int(args[1]) if args.size() > 1 else -1
 			var consume := _to_int(args[2]) if args.size() > 2 else 1
-			return win.get_command(args[0] if args.size() > 0 else null, wait_ms, consume, guard)
+			var output: Variant = args[0] if args.size() > 0 else null
+			var result := win.get_command(output, wait_ms, consume, guard)
+			if result == 0 and wait_ms > 0 and guard.is_valid() and not is_synchronous_call and win.host == host:
+				var pending := PendingModalCommand.new()
+				pending.window_ref = weakref(win)
+				pending.modal_ref = weakref(modal)
+				pending.scope = host.current_command_scope()
+				pending.call_resume_ip = ip
+				pending.deadline_usec = _runtime_monotonic_usec() + mini(wait_ms, 2147483647) * 1000
+				pending.output = output
+				pending.consume = consume
+				_pending_modal_command = pending
+				cooperative_yield_requested = true
+			return result
 		"FlushCommandQueue":
 			var flg: int = _to_int(args[0]) if args.size() > 0 else -1
 			return win.flush_command_queue(flg)

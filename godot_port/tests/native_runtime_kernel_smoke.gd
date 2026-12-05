@@ -17,6 +17,7 @@ func _run() -> void:
 	_expect(first == second, "Separate fresh VM/Host instances must replay to the same semantic trace")
 	_expect(first.get("events", []).size() >= 10 and first.get("omitted") == 0, "Replay comparison must cover the complete trace")
 	_test_waiting_confirmation_and_handoff()
+	_test_timed_modal_command()
 	if failures > 0:
 		quit(1)
 		return
@@ -122,6 +123,81 @@ func _test_waiting_confirmation_and_handoff() -> void:
 	_expect(trace["events"].size() == 3 and trace["omitted"] == 3, "Trace retains a bounded, explicitly truncated prefix")
 	kernel.enable_trace(0)
 	_expect(kernel.trace_snapshot()["events"].is_empty(), "Trace can be disabled and cleared")
+	vm.shutdown_runtime()
+	host.shutdown_runtime()
+
+
+func _test_timed_modal_command() -> void:
+	var kernel := Kernel.new()
+	var host := Host.new("")
+	var vm := VM.new(host)
+	var active := Host.HostWindow.new(host)
+	var other := Host.HostWindow.new(host)
+	var response := VM.CsxInstance.new("Command")
+	for unused in range(4):
+		vm.data_vars.append({"value": null})
+	vm.data_vars.append({"name": "window", "value": active})
+	vm.data_by_name["window"] = active
+	vm.data_by_name["command"] = response
+	vm.data_vars.append({"name": "command", "value": response})
+	var image := PackedByteArray()
+	var modal := "ConfigWindow::run"
+	for consume: int in [-1, 0]:
+		var entry := image.size()
+		var entry_name := "consume" if consume != 0 else "peek"
+		vm.functions[entry_name] = entry
+		_write_enter(image, modal)
+		_write_load_integer(image, 4, 4)
+		_write_load_integer(image, 4, 5)
+		_write_load_integer(image, 0, 33)
+		_write_load_integer(image, 0, consume)
+		_write_call(image, 2, 4, "GetCommand")
+		image.append_array(PackedByteArray([9, 0]))
+	var sync_address := image.size()
+	_write_enter(image, "SyncFixture")
+	_write_load_integer(image, 0, 42)
+	image.append_array(PackedByteArray([9, 0]))
+	vm.image = image
+
+	_expect(kernel.begin_entry(vm, host, "consume", [], "config-command"), "Begin modal with a real timed command opcode")
+	var generation := host.current_command_scope()
+	var waiting := kernel.run_slice(vm, host, 1000, 30, true)
+	_expect(waiting.reason == Kernel.Stop.COOPERATIVE_WAIT and waiting.steps == 6 and vm.eval_stack.is_empty(),
+		"Empty modal wait suspends the authored result without pushing an empty value prematurely")
+	var evaluated := vm.call_address_sync(sync_address, [], 10)
+	_expect(evaluated.get("ok", false) and evaluated.get("result", evaluated.get("value", 0)) == 42,
+		"Unrelated synchronous work runs without consuming the pending modal continuation")
+	_expect(kernel.submit_command(host, "OTHER", "", 0, 1, null, other, generation, "", null), "Queue a background command")
+	var early := kernel.run_slice(vm, host, 2000, 30, true)
+	_expect(early.steps == 0 and response.get_field("strID") == null, "A different window cannot wake the modal")
+	_expect(kernel.submit_command(host, "RIGHT", "FORM_RIGHT", 2, 71, Vector2i(17, 21), active, generation, "", null), "Queue foreground event")
+	var wake := kernel.run_slice(vm, host, 3000, 30, true)
+	_expect(wake.reason == Kernel.Stop.HALTED and vm.last_return_value == 1 and wake.steps == 1,
+		"Same-window command wakes before timeout and completes exactly one suspended return")
+	_expect(response.get_field("strID") == "RIGHT" and response.get_field("nParameter") == 71 and host.command_cursor_override == Vector2i(17, 21),
+		"Resumed GetCommand applies the same output payload and cursor semantics")
+	_expect(host.has_pending_commands_for_window(other.get_instance_id()) and not host.has_pending_commands_for_window(active.get_instance_id()),
+		"Consuming a foreground event does not drain other windows")
+
+	_expect(kernel.begin_entry(vm, host, "consume", [], "timeout"), "Begin independent timeout case")
+	kernel.run_slice(vm, host, 10000, 30, true)
+	_expect(kernel.run_slice(vm, host, 42999, 30, true).steps == 0, "33 ms wait does not expire early")
+	_expect(kernel.run_slice(vm, host, 43000, 30, true).reason == Kernel.Stop.HALTED and vm.last_return_value == 0,
+		"Timeout resumes the opcode after the call with one empty result")
+
+	_expect(kernel.begin_entry(vm, host, "peek", [], "peek"), "Begin non-consuming timed poll")
+	kernel.run_slice(vm, host, 50000, 30, true)
+	generation = host.current_command_scope()
+	_expect(kernel.submit_command(host, "PEEK", "", 0, 2, null, active, generation, "", null), "Queue command after peek suspended")
+	_expect(kernel.run_slice(vm, host, 51000, 30, true).reason == Kernel.Stop.HALTED and vm.last_return_value == 1
+		and host.has_pending_commands_for_window(active.get_instance_id()), "Wait continuation preserves non-consuming peek")
+
+	_expect(kernel.begin_entry(vm, host, "consume", [], "retiring"), "Begin a scope that will retire")
+	kernel.run_slice(vm, host, 60000, 30, true)
+	generation = host.begin_command_scope("replacement")
+	_expect(kernel.submit_command(host, "NEW", "", 0, 3, null, active, generation, "", null), "Queue replacement event in new generation")
+	_expect(kernel.run_slice(vm, host, 61000, 30, true).reason == Kernel.Stop.HALTED and vm.last_return_value == 0
+		and host.has_pending_commands_for_window(active.get_instance_id()), "Retiring poll must not consume the next generation's input")
 	vm.shutdown_runtime()
 	host.shutdown_runtime()
 
