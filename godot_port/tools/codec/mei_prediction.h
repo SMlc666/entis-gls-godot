@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #pragma once
 
-#include "mei_byte_simd.h"
+#include "mei_byte_hwy.h"
+#include "mei_legacy_math.h"
 
 #include <algorithm>
 #include <cstddef>
@@ -53,29 +54,6 @@ inline uint8_t sample(Row row, size_t width, size_t column, size_t channel) {
     return mei_legacy::average_pixels(top, bottom);
 }
 
-#if defined(YZK_CODEC_MEI_BYTE_SIMD)
-namespace simd = mei_byte_simd;
-inline simd::Vec load_pixels(Row row, size_t column) {
-    const size_t offset = (row.x + column) * 4;
-    auto top = simd::load(row.top + offset);
-    if (row.half_x)
-        top = simd::average(top, simd::load(row.top + offset + 4));
-    if (!row.half_y)
-        return top;
-    auto bottom = simd::load(row.bottom + offset);
-    if (row.half_x) {
-        auto neighbor = simd::load(row.bottom + offset + 4);
-        // Vectors cover columns 0..3 or 4..7 within an eight-pixel tile.
-        // Only the latter case contains left-neighbor lanes; column>=4
-        // guarantees the vector loaded at offset-4 remains inside the row.
-        if (mei_legacy::diagonal_lower_neighbor_x(column + 3) < column + 3)
-            neighbor = simd::diagonal_neighbor(neighbor, simd::load(row.bottom + offset - 4));
-        bottom = simd::average(bottom, neighbor);
-    }
-    return simd::average(top, bottom);
-}
-#endif
-
 // Emitting one visible RGBA row shares coordinates, status and scalar tails
 // across the two engines. Source origins and positive frame dimensions were
 // validated by the caller. No interpolation load can cross a row end.
@@ -100,16 +78,9 @@ inline void predict_row(uint8_t *destination, size_t count, size_t width, size_t
         return;
     }
     size_t column = 0;
-#if defined(YZK_CODEC_MEI_BYTE_SIMD)
-    if constexpr (Vectorize) {
-        const size_t previous_interior = width - p.x - static_cast<size_t>(p.half_x);
-        const size_t next_interior = width - n.x - static_cast<size_t>(n.half_x);
-        const size_t interior = std::min({count, previous_interior, next_interior});
-        for (; interior - column >= simd::rgba_pixels; column += simd::rgba_pixels) {
-            const auto a = load_pixels(p, column);
-            simd::store(destination + column * 4, next ? simd::average(a, load_pixels(n, column)) : a);
-        }
-    }
+#if defined(YZK_CODEC_USE_HIGHWAY) && !defined(YZK_CODEC_PORTABLE_MATH_TEST)
+    if constexpr (Vectorize)
+        column = mei_byte_simd::predict_prefix(destination, count, width, p, n, next != nullptr);
 #endif
     for (; column < count; ++column) {
         for (size_t channel = 0; channel < 4; ++channel) {

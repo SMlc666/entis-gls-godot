@@ -60,6 +60,35 @@ inline Bytes make_eri() {
         section("ImageFrm", {8, 0, 0, 8, 0x28}));
 }
 
+// A legal 256x256 Gray8 block, all-zero predictor residuals. The run
+// traverses the vendor encoder's alternate >15-bit Gamma code path.
+inline Bytes make_eri_large_gamma_block() {
+    auto info = section("ImageInf", words({
+        0x00020100, 0x03020000, 0xffffffff, 2, 256, 256, 8, 0, 0, 0, 0, 0, 0, 8, 0, 0, 0,
+    }));
+    Bytes frame{1, 0, 0, 0};
+    std::uint8_t octet = 0;
+    unsigned count = 0;
+    const auto add_bit = [&](bool bit) {
+        octet = static_cast<std::uint8_t>(octet * 2 + bit);
+        if (++count == 8) {
+            frame.push_back(octet);
+            octet = 0;
+            count = 0;
+        }
+    };
+    add_bit(false); // Reserved.
+    add_bit(false); // Starts with a zero run.
+    // 65536 = binary 1 with 16 zero suffix bits.
+    for (unsigned i = 0; i < 16; ++i) {
+        add_bit(true);
+        add_bit(false);
+    }
+    add_bit(false);
+    while (count) add_bit(false);
+    return container("Entis Rasterized Image", info, section("ImageFrm", frame));
+}
+
 inline Bytes sound_info(std::uint32_t chunk_count) {
     return section("SoundInf", words({
         0x00020100, 0x03020000, 0xfffffffc, 1, 8000, 2, 0, 4 * chunk_count, 0, 16,
@@ -97,10 +126,10 @@ inline void append_sound_chunks_pcm8(Bytes &stream, std::uint32_t chunk_count,
         append(stream, chunk);
 }
 
-inline Bytes make_mio_pcm8(std::uint32_t channels) {
+inline Bytes make_mio_pcm8(std::uint32_t channels, std::uint32_t chunk_count = 2) {
     Bytes stream;
-    append_sound_chunks_pcm8(stream, 2, channels);
-    return container("Music Interleaved and Orthogonal", sound_info_pcm8(2, channels), stream);
+    append_sound_chunks_pcm8(stream, chunk_count, channels);
+    return container("Music Interleaved and Orthogonal", sound_info_pcm8(chunk_count, channels), stream);
 }
 
 inline Bytes movie_frame(std::uint8_t flags, const Bytes &tail) {
@@ -112,19 +141,23 @@ inline Bytes movie_frame(std::uint8_t flags, const Bytes &tail) {
     return frame;
 }
 
-inline Bytes make_mei(std::uint32_t chunk_count = 2, std::uint32_t pcm8_channels = 0) {
-    auto headers = section("FileHdr", words({0x00020100, 0, 0, 3, 120}));
+inline Bytes make_mei(std::uint32_t chunk_count = 2, std::uint32_t pcm8_channels = 0,
+    bool with_soundtrack = true) {
+    auto headers = section("FileHdr", words({0x00020100, with_soundtrack ? 0u : 1u, 0, 3, 120}));
     append(headers, section("ImageInf", words({
         0x00020200, 1, 0xffffffff, 1, 16, 0xfffffff0, 32, 0, 0x00040101, 0, 0, 0, 0, 3, 0, 0, 0,
     })));
-    append(headers, pcm8_channels ? sound_info_pcm8(chunk_count, pcm8_channels) : sound_info(chunk_count));
+    if (with_soundtrack)
+        append(headers, pcm8_channels ? sound_info_pcm8(chunk_count, pcm8_channels) : sound_info(chunk_count));
     auto stream = section("ImageFrm", movie_frame(0, {0x40, 0x0e, 0xaa, 0xa0}));
     append(stream, section("DiffeFrm", movie_frame(3, {0x49, 0x14, 0x00, 0xea, 0xaa, 0x00})));
     append(stream, section("DiffeFrm", movie_frame(1, {0x48, 0x50, 0x03, 0xaa, 0xa8})));
-    if (pcm8_channels)
-        append_sound_chunks_pcm8(stream, chunk_count, pcm8_channels);
-    else
-        append_sound_chunks(stream, chunk_count);
+    if (with_soundtrack) {
+        if (pcm8_channels)
+            append_sound_chunks_pcm8(stream, chunk_count, pcm8_channels);
+        else
+            append_sound_chunks(stream, chunk_count);
+    }
     return container("Moving Entis Image", headers, stream);
 }
 

@@ -1,31 +1,24 @@
 # MEI exact-kernel candidate
 
-On a fresh **native Linux x86-64** build where the compiler exposes SSE2,
-the IDCT, rolling-row filter, and motion prediction/borrowed references
-options default ON. All other targets (including Android, AArch64, cross-builds,
-and toolchains without SSE2) keep the scalar defaults. This adds no thread
-and does not enable xsimd. Existing CMake cache selections are kept.
+The optimized codec paths do not pick an ISA in project code. Google
+Highway handles CPU feature selection when built with
+`-DYZK_CODEC_USE_HIGHWAY=ON`; `OFF` retains the portable scalar reference and
+does not fetch Highway. Both builds retain sparse IDCT, rolling scratch
+and immutable reference borrowing without starting another thread.
 
-Set `-DYZK_CODEC_EXPERIMENTAL_MEI_PREDICTION=OFF` to use scalar motion and
-copied references. IDCT and filter opt-outs are independent:
-`-DYZK_CODEC_EXPERIMENTAL_MEI_IDCT=OFF -DYZK_CODEC_EXPERIMENTAL_MEI_FILTER=OFF`.
-No compiler-wide ISA flags are added. This scoped default does not change
-other SDK profiles or qualify Android performance.
+- `-DYZK_CODEC_EXPERIMENTAL_MEI_IDCT=ON`: use the exact DC-only short path
+  when every dequantized AC coefficient is zero. Dense transforms can use
+  Highway; signed arithmetic and clipping are shared with the scalar reference.
+- `-DYZK_CODEC_EXPERIMENTAL_MEI_FILTER=ON`: keep three reusable horizontal
+  scanlines instead of allocating a full region per invocation. The
+  authored boundaries, filtering order and display/reference distinction stay unchanged.
+- `-DYZK_CODEC_EXPERIMENTAL_MEI_PREDICTION=ON`: preserve the order of
+  upward averages in half-pixel and B-frame blending, and borrow immutable
+  previous/next surfaces during synchronous decode rather than copying them.
+  Highway processes the interior; scalar code handles borders and tails.
 
-- `-DYZK_CODEC_EXPERIMENTAL_MEI_IDCT=ON`: perform exact DC-only inverse transform
-  when every dequantized AC coefficient is zero. The IDCT programs use SSE2 on
-  x86-64 and NEON on AArch64 when the compiler exposes the baseline ISA. Other
-  targets use the exact sparse/scalar path, not a target-wide ISA flag.
-- `-DYZK_CODEC_EXPERIMENTAL_MEI_FILTER=ON`: preserve each filter output byte
-  using three reusable horizontal scanlines per frame rather than a full region
-  surface per invocation. Keep reference sampling, filter dispatch, order,
-  authored boundaries and display-vs-reference distinction unchanged.
-- `-DYZK_CODEC_EXPERIMENTAL_MEI_PREDICTION=ON`: keep the original ceiling
-  average order for horizontal half-pixel, vertical half-pixel and B-frame
-  blending; vectorize only taps wholly inside a source row. Use synchronous
-  immutable views for previous and next reference surfaces, avoiding one
-  full image copy for P and two for B without changing ownership outside the call.
-
+Each algorithm can be disabled independently with the corresponding CMake
+switch set to `OFF`. No compiler-wide ISA flags are added.
 
 ## Arithmetic properties
 
@@ -47,16 +40,17 @@ paths share those rules. Diagonal motion also keeps the two last bottom
 taps of every eight-pixel group on the left; the top taps still go right,
 even when the bottom row is edge-clamped to the top row.
 
-The 4:2:1 movie filter uses nested upward-rounded byte averages. SSE2
-`pavgb` and NEON `vrhaddq_u8` directly implement that rule; the separate
-Godot sprite Shading filter is not changed. Borders and odd-width tails
+The 4:2:1 movie filter uses nested upward-rounded byte averages through
+Highway's `AverageRound` or the canonical portable arithmetic. This is
+independent of Godot's sprite Shading filter. Borders and odd-width tails
 remain scalar, with no loads beyond the source row. The in-place vertical
 result reads only finalized horizontal rows held in the three-row scratch
 ring.
 
 ## Tests and gates
 
-From the repository root (a C++17 compiler is sufficient, no Godot required):
+From the repository root, run the portable arithmetic checks (a C++17
+compiler is sufficient; no Godot or Highway is required):
 
 ```sh
 godot_port/tests/run_codec_mei_exact_math.sh test
@@ -70,19 +64,16 @@ reference and full-horizontal two-pass scalar filter. Cases cover all 65,536
 signed DCs, dense and irregular 8×8 blocks, intermediate horizontal output,
 unaligned SIMD loads, narrow images, a range of byte tails, subregions,
 edges, all RGBA channels and retained scratch over disjoint filter runs.
-Standalone measured 82,448 8×8 transforms and 6,257 filter subregions on
-Linux x86-64; default native, forced portable and ASan/UBSan runs passed.
-The motion witness additionally exercised 65,472 valid pixel rows, across
-four reference-selection modes, all half-pixel combinations, clipped origins
-and unaligned output. All three kernels also cross-built and executed with
-the NEON path in QEMU user-mode emulation for a Cortex-A53 target. These
-emulated tests are not Android or physical ARM throughput evidence.
+With `YZK_CODEC_CORE_TESTS=ON` in a CMake build, `codec_check_targets` and
+CTest also run all three kernels through every generated Highway target the
+current CPU supports. A typical run covers 82,448 transforms, 6,257 filter
+subregions, and 65,472 motion rows per applicable target. Android API 24
+AArch64 binaries can be cross-run on a QEMU Cortex-A53 for bit precision;
+emulated latency does not qualify Android hardware or playback.
 
-One standalone run measured a mixed-block median of 376.0 ns (scalar) vs
-36.8 ns (native plus DC), and 800×600 rolling filter scratch was 9,600 bytes
-against 1,920,000 bytes in the full-horizontal reference. Synthetic kernel
-timings exclude parser, allocation outside the measured call, Godot, audio,
-rendering and frame pacing; they cannot be extrapolated to game FPS.
+The rolling filter's 800×600 scratch is 9,600 bytes, versus 1,920,000 bytes
+for the full-horizontal reference. Standalone timings exclude parsing,
+Godot, audio, rendering and frame pacing, and cannot predict game FPS.
 Port-to-port MEI equivalence should additionally compare ordered display
 RGBA, reference RGBA and PCM with identical private real inputs, including
 flags 0, 0x0400, 0x0800 and 0x0C00. Run against the original SDK golden
@@ -114,29 +105,27 @@ fits its single-session memory/thread budget and improves physical-device
 frame pacing.
 
 
-## Optional xsimd byte backend
+## Google Highway backend
 
-`-DYZK_CODEC_MEI_XSIMD=ON` selects xsimd 13.2.0 instead of the intrinsic
-implementations for the **byte** operations used by the rolling filter and
-motion prediction. Enable the relevant filter and prediction options
-separately. A clean default build does not fetch xsimd or change the existing
-platform policies. CMake's `FETCHCONTENT_SOURCE_DIR_YZK_XSIMD` can point to
-an already extracted, trusted copy of that exact pinned release for an
-offline build; the caller must verify that copy against the CMake archive
-pin before overriding the download.
+`-DYZK_CODEC_USE_HIGHWAY=ON` selects a pinned Google Highway 1.4.0 static
+backend. It uses CPU/OS feature dispatch without adding an ISA requirement to
+the whole codec. Core types and the Godot adapter never expose Highway
+vectors. No supported target executes an instruction solely on the basis
+of an architecture name. Explicit `-DYZK_CODEC_USE_HIGHWAY=OFF` needs no
+Highway download and retains the portable integer math.
 
-Both paths use a fixed 128-bit group. In motion prediction this preserves
-the original diagonal lower-neighbor pattern of eight pixels rather than
-mistaking the pattern for arbitrary SIMD lanes. They share one loop and one
-scalar edge/tail path. The byte backend rounds both averages upwards; a
-single algebraically simplified four-tap average is not equivalent. SSE2
-and AArch64 NEON are enabled only when the compiler already targets them;
-the option does not add CPU flags or substitute an untested wider backend.
+CMake verifies the upstream immutable tarball against its SHA-256 pin. For
+a disconnected build, `FETCHCONTENT_SOURCE_DIR_YZK_HIGHWAY` may point to
+already extracted, verified source from that pin. The caller must verify
+the archive before overriding the download.
 
-The signed IDCT still uses its existing widened/saturating exact kernels.
-Changing the byte backend does not qualify an alternative IDCT, change the
-selected motion prediction policy, or enable additional macroblock workers.
-
+The rolling filter uses the dispatched target's vector width; edges retain
+the portable path. Motion keeps fixed 128-bit groups so the four packed
+RGBA pixels map to the documented eight-pixel repeating diagonal rule. Any
+part of a row crossing the source boundary remains portable. Both paths
+preserve the two separate upward-rounded averages and use the same scalar
+reference for tails. Scalar-only and vector-emulated targets fall back
+instead of changing the algorithm or taking unqualified vector paths.
 
 ## Opt-in caller-owned adaptive tile scheduling
 
@@ -160,8 +149,8 @@ it is not an end-to-end playback, power, or frame-pacing test.
 
 ## Linux x86-64 motion default evidence
 
-The optional intrinsic and xsimd byte backends, with IDCT and rolling
-filter enabled, both match the independent Windows legacy decoder on
+Earlier qualification of the motion/borrowing policy (with IDCT and
+rolling filter enabled) matched the independent Windows legacy decoder on
 2,519 display and reference RGB pairs for each of default, no-filter and
 forced-filter playback. They also match all 23 original reference pairs
 for the independently authored local-filter case. Against the scalar
@@ -173,6 +162,6 @@ In four order-alternating trials pinned to one shared-cloud logical CPU,
 the exact native motion plus immutable views reduced summed decoder
 time on the first 276 timed opening pictures: paired median speedup
 1.22× at default (range 1.11–1.32×) and 1.10× with forced filtering
-(range 0.96–1.16×). The p95 for default P pictures varied with load. The
-xsimd implementation was not uniformly faster than the intrinsic
-baseline, so it remains opt-in. These are not frame pacing or GPU results.
+(range 0.96–1.16×). The p95 for default P pictures varied with load. These
+historical timings measure the motion/borrowing policy before the Highway
+migration; they are not Highway timings, frame pacing or GPU results.

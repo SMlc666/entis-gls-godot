@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "../tools/codec/mei_prediction.h"
+#include "codec_mei_highway_targets.h"
 
 #include <array>
 #include <cstdint>
@@ -65,10 +66,7 @@ static bool verify_legacy_video_math() {
     return true;
 }
 
-int main() {
-    std::cout << "MEI byte backend: " << yzk::mei_byte_simd::backend_name << "\n";
-    if (!verify_legacy_video_math())
-        return 4;
+static int verify_prediction_rows() {
     uint32_t state = 0x45f0f832U;
     const auto rnd = [&]() {
         state ^= state << 13;
@@ -124,4 +122,11 @@ int main() {
         }
     }
     std::cout << "Verified " << passed << " exact MEI prediction rows\n";
+    return 0;
+}
+
+int main() {
+    if (!verify_legacy_video_math())
+        return 4;
+    return mei_highway_test::each_target([] { return verify_prediction_rows() == 0; }) ? 0 : 1;
 }

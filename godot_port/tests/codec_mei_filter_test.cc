@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "../tools/codec/mei_filter.h"
+#include "codec_mei_highway_targets.h"
 
 #include <algorithm>
 #include <array>
@@ -126,14 +127,14 @@ void bench() {
 } // namespace
 
 int main(int argc, char **argv) {
-    std::cout << "MEI byte backend: " << yzk::mei_byte_simd::backend_name << "\n";
     if (argc == 1) {
-        if (verify())
+        if (mei_highway_test::each_target(verify))
             return 0;
         std::cerr << "MEI filter differs from two-surface reference\n";
         return 1;
     }
     if (argc == 2 && std::string_view(argv[1]) == "--bench") {
+        std::cout << "MEI byte backend: " << yzk::mei_byte_simd::backend_name() << '\n';
         bench();
         return 0;
     }

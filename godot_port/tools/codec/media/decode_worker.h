@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #pragma once
 
+#include "media_budget.h"
+
 #include <atomic>
 #include <condition_variable>
 #include <cstddef>
@@ -39,6 +41,7 @@ public:
     using Job = std::function<T(const Cancel &)>;
     struct Completion {
         uint64_t generation = 0;
+        MediaBudget::Lease lease; // Declared before value: destroy payload first.
         std::optional<T> value;
         std::exception_ptr failure;
     };
@@ -60,7 +63,7 @@ public:
 
     // A successful submission supersedes earlier work. A full budget or a
     // zero-byte reservation returns 0 without invalidating the current task.
-    uint64_t submit(std::size_t peak, Job job) {
+    uint64_t submit(std::size_t peak, Job job, MediaBudget::Lease lease = {}) {
         std::lock_guard<std::mutex> lock(mutex_);
         const std::size_t superseded = (pending_ ? pending_->reserved : 0) + completed_reserved_;
         if (!job || peak == 0 || peak > limit_ - (reserved_ - superseded))
@@ -70,7 +73,7 @@ public:
         clear_completed_locked();
         reserved_ += peak;
         high_water_ = high_water_ < reserved_ ? reserved_ : high_water_;
-        pending_.emplace(Request{generation, peak, std::move(job)});
+        pending_.emplace(Request{generation, peak, std::move(lease), std::move(job)});
         wake_.notify_one();
         return generation;
     }
@@ -136,6 +139,7 @@ private:
     struct Request {
         uint64_t generation;
         std::size_t reserved;
+        MediaBudget::Lease lease;
         Job job;
     };
 
@@ -159,6 +163,7 @@ private:
             const Cancel cancel(latest_, task.generation);
             Completion result;
             result.generation = task.generation;
+            result.lease = std::move(task.lease);
             try {
                 if (!cancel.requested())
                     result.value.emplace(task.job(cancel));
@@ -170,6 +175,7 @@ private:
             lock.lock();
             if (closing_ || cancel.requested()) {
                 result.value.reset();
+                result.lease = {};
                 reserved_ -= task.reserved;
                 if (reserved_ == 0) idle_.notify_all();
             } else {

@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "container.h"
-#include "limits.h"
+#include "codec_limits.h"
 
 #include <algorithm>
 #include <cstring>
@@ -111,7 +111,7 @@ int64_t read_s32_le(const uint8_t *data) {
 }
 
 bool validate_eri_shape(const uint8_t *data, size_t size, const char *&error,
-    EriDecodeShape &shape) {
+    EriDecodeShape &shape, detail::EriWorkspace &workspace) {
     ContainerSections sections;
     size_t scanned_count = 0;
     if (!read_container_sections(data, size, sections)
@@ -193,6 +193,8 @@ bool validate_eri_shape(const uint8_t *data, size_t size, const char *&error,
 
     shape.width = static_cast<size_t>(width);
     shape.height = static_cast<size_t>(height * frame_count);
+    workspace.padded_bytes = padded_width * padded_height * channels;
+    workspace.scratch_bytes = scratch;
     return true;
 }
 
@@ -272,6 +274,11 @@ bool validate_mio_size(const uint8_t *data, const ContainerSections &sections,
         estimate.pcm_ranges.push_back({
             static_cast<size_t>(chunk_samples * channels * pcm_bytes_per_sample),
             static_cast<size_t>(chunk_pcm_bytes),
+            section.offset + 8,
+            section.size - 8,
+            static_cast<std::uint32_t>(chunk_samples),
+            data[section.offset],
+            data[section.offset + 1] != 0,
         });
     }
     if (total_samples == 0 || header_samples == 0) {
@@ -282,6 +289,7 @@ bool validate_mio_size(const uint8_t *data, const ContainerSections &sections,
         error = "MIO SoundStm sample totals disagree with SoundInf.";
         return false;
     }
+    estimate.sound_info_offset = sound_info.offset;
     estimate.decoded_audio_bytes = total_samples * channels * pcm_bytes_per_sample;
     estimate.declared_audio_bytes = declared_samples * channels * pcm_bytes_per_sample;
     estimate.compressed_chunk_bytes = compressed_chunk_bytes;
@@ -324,10 +332,25 @@ bool validate_mei_size(
     }
     const auto *file_info = find_unique_section(sections.header, "FileHdr");
     const auto *image_info = find_unique_section(sections.header, "ImageInf");
+    if (!file_info || !image_info || file_info->size < 20 || image_info->size < 68) {
+        error = "MEI FileHdr or ImageInf metadata is missing, duplicate, or truncated.";
+        return false;
+    }
+    // The official writer omits SoundInf and all sound chunks on video-only
+    // movies. Its FileHdr EFH_CONTAIN_WAVE bit remains clear in that case.
+    constexpr uint32_t kContainsWave = 0x100;
+    const size_t sound_headers = std::count_if(sections.header.begin(), sections.header.end(),
+        [](const SectionRange &section) { return section.name == "SoundInf"; });
     const auto *sound_info = find_unique_section(sections.header, "SoundInf");
-    if (!file_info || !image_info || !sound_info
-        || file_info->size < 20 || image_info->size < 68 || sound_info->size < 40) {
-        error = "MEI FileHdr, ImageInf, or SoundInf metadata is missing, duplicate, or truncated.";
+    if (sound_headers > 1 || (sound_info && sound_info->size < 40)) {
+        error = "MEI SoundInf metadata is duplicate or truncated.";
+        return false;
+    }
+    if (!sound_info
+        && ((read_u32_le(data + file_info->offset + 4) & kContainsWave) != 0
+            || std::any_of(sections.stream.begin(), sections.stream.end(),
+                [](const SectionRange &section) { return section.name == "SoundStm"; }))) {
+        error = "MEI declares audio but has no SoundInf metadata.";
         return false;
     }
     const uint8_t *image = data + image_info->offset;
@@ -362,10 +385,19 @@ bool validate_mei_size(
     }
     duration_ms = read_u32_le(data + file_info->offset + 16);
     declared_frames = read_u32_le(data + file_info->offset + 12);
-    channels = read_u32_le(data + sound_info->offset + 12);
-    sample_rate = read_u32_le(data + sound_info->offset + 16);
-    declared_samples = read_u32_le(data + sound_info->offset + 28);
-    bits_per_sample = read_u32_le(data + sound_info->offset + 36);
+    if (sound_info) {
+        channels = read_u32_le(data + sound_info->offset + 12);
+        sample_rate = read_u32_le(data + sound_info->offset + 16);
+        declared_samples = read_u32_le(data + sound_info->offset + 28);
+        bits_per_sample = read_u32_le(data + sound_info->offset + 36);
+        if (declared_samples == 0 || channels == 0
+            || (bits_per_sample != 8 && bits_per_sample != 16 && bits_per_sample != 24 && bits_per_sample != 32)
+            || declared_samples > kMaxCodecOutputBytes / channels / (bits_per_sample / 8)) {
+            error = "MEI declares invalid audio parameters.";
+            return false;
+        }
+        if (!validate_mio_size(data, sections, error, audio_estimate)) return false;
+    }
     frame_records.clear();
     for (const SectionRange &section : sections.stream) {
         if (section.name != "ImageFrm" && section.name != "DiffeFrm") continue;
@@ -391,13 +423,10 @@ bool validate_mei_size(
         frame_records.push_back(std::move(record));
     }
     if (frame_records.empty() || frame_records.size() > kMaxSectionCount || declared_frames == 0
-        || declared_frames > kMaxSectionCount || declared_samples == 0 || channels == 0
-        || (bits_per_sample != 8 && bits_per_sample != 16 && bits_per_sample != 24 && bits_per_sample != 32)
-        || declared_samples > kMaxCodecOutputBytes / channels / (bits_per_sample / 8)) {
+        || declared_frames > kMaxSectionCount) {
         error = "MEI has no frames or an invalid declared frame count.";
         return false;
     }
-    if (!validate_mio_size(data, sections, error, audio_estimate)) return false;
     // The three bounded parser tables are destroyed after indexing. The
     // persistent index keeps frame records and decoded audio chunk ranges.
     metadata_estimate_bytes = static_cast<uint64_t>(frame_records.capacity()) * sizeof(MeiFrameRecord)
@@ -407,18 +436,23 @@ bool validate_mei_size(
 
 } // namespace
 
-Result<EriDecodeShape> inspect_eri(ByteView input) noexcept try {
+Result<EriDecodeShape> detail::inspect_eri_working_set(ByteView input, EriWorkspace &workspace) noexcept try {
     if (!input.data || input.size < 64 || input.size > kMaxCodecInputBytes)
         return {{}, {ErrorCode::invalid_input, "ERI input size is outside the supported bounds."}};
     EriDecodeShape shape;
     const char *error = nullptr;
-    if (!validate_eri_shape(input.data, input.size, error, shape))
+    if (!validate_eri_shape(input.data, input.size, error, shape, workspace))
         return {{}, {ErrorCode::invalid_input, error}};
     return {shape, {}};
 } catch (const std::bad_alloc &) {
     return {{}, {ErrorCode::allocation_failure, "Cannot allocate the ERI section table."}};
 } catch (...) {
     return {{}, {ErrorCode::internal_error, "Unknown native ERI section parsing error."}};
+}
+
+Result<EriDecodeShape> inspect_eri(ByteView input) noexcept {
+    detail::EriWorkspace ignored;
+    return detail::inspect_eri_working_set(input, ignored);
 }
 
 Result<MioDecodeEstimate> inspect_mio(ByteView input) noexcept try {

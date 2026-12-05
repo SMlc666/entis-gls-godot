@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #pragma once
 
-#include "mei_byte_simd.h"
+#include "mei_byte_hwy.h"
+#include "mei_legacy_math.h"
 
 #include <cstddef>
 #include <cstdint>
@@ -15,14 +16,8 @@ namespace yzk::mei_filter {
 inline void blend(const uint8_t *left, const uint8_t *center, const uint8_t *right,
     uint8_t *output, size_t bytes) {
     size_t byte = 0;
-#if defined(YZK_CODEC_MEI_BYTE_SIMD)
-    namespace simd = mei_byte_simd;
-    for (; bytes - byte >= simd::bytes; byte += simd::bytes) {
-        const auto a = simd::load(left + byte);
-        const auto b = simd::load(center + byte);
-        const auto c = simd::load(right + byte);
-        simd::store(output + byte, simd::average(b, simd::average(a, c)));
-    }
+#if defined(YZK_CODEC_USE_HIGHWAY) && !defined(YZK_CODEC_PORTABLE_MATH_TEST)
+    byte = mei_byte_simd::blend_prefix(left, center, right, output, bytes);
 #endif
     for (; byte < bytes; ++byte)
         output[byte] = mei_legacy::average_pixels(center[byte], mei_legacy::average_pixels(left[byte], right[byte]));

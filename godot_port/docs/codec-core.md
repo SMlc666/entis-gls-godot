@@ -70,3 +70,25 @@ contract.
 - The extraction does not add worker threads, SIMD, new formats, or a new
   compatibility claim against the original engine. Full original SDK
   evidence is a separate gate.
+
+### Positive-format coverage report
+
+On Linux with GCC/gcov, CMake and Python 3.9 or later, run the standalone
+positive-test allowlist with:
+
+```sh
+godot_port/tools/run_positive_codec_coverage.sh /path/to/pinned/arc_unpacker /tmp/new-codec-coverage
+```
+
+The output directory must be new and outside the project. The script
+reports executed lines and taken branches in `positive-coverage.json`,
+excluding vendor, test and header code. It runs the consumer, shading,
+ordinary decode and writer-generated positive corpus suites. The corpus
+covers deterministic ERISA-N data patterns, varied valid chunk counts,
+PCM16 and mono/stereo PCM8 in MIO and MEI with exact output assertions.
+This is not a malformed-media fuzzer or a measurement of security.
+
+A GCC 14.2 Debug baseline observed 758 of 982 lines and 664 of 1,212
+branch edges in the selected core translation units. Use those numbers
+as a local baseline, not a universal threshold across compilers. The
+independent game-resource and official vendor checks are separate.

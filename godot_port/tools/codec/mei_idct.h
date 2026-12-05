@@ -7,12 +7,6 @@
 #include <cstddef>
 #include <cstdint>
 
-#if !defined(YZK_CODEC_PORTABLE_MATH_TEST) && defined(__x86_64__) && defined(__SSE2__)
-#include <emmintrin.h>
-#elif !defined(YZK_CODEC_PORTABLE_MATH_TEST) && defined(__aarch64__) && defined(__ARM_NEON)
-#include <arm_neon.h>
-#endif
-
 namespace yzk::mei_idct {
 
 using Block = std::array<int16_t, 64>;
@@ -118,136 +112,20 @@ inline void sparse_transform(const Block &spectrum, Block &samples) {
     }
 }
 
-#if !defined(YZK_CODEC_PORTABLE_MATH_TEST) && defined(__x86_64__) && defined(__SSE2__)
-
+// Keep Highway types and its per-ISA headers out of the public kernel headers.
+#if defined(YZK_CODEC_USE_HIGHWAY) && !defined(YZK_CODEC_PORTABLE_MATH_TEST)
+void highway_horizontal(const Block &spectrum, Block &horizontal);
+void highway_transform(const Block &spectrum, Block &samples);
 inline constexpr bool has_native_backend = true;
-using Vec = __m128i;
 
-inline void transpose(Vec (&a)[8]) {
-    Vec b[8], c[8];
-    for (size_t i = 0; i < 4; ++i) {
-        b[2 * i] = _mm_unpacklo_epi16(a[2 * i], a[2 * i + 1]);
-        b[2 * i + 1] = _mm_unpackhi_epi16(a[2 * i], a[2 * i + 1]);
-    }
-    for (size_t i = 0; i < 8; i += 4) {
-        c[i] = _mm_unpacklo_epi32(b[i], b[i + 2]);
-        c[i + 1] = _mm_unpackhi_epi32(b[i], b[i + 2]);
-        c[i + 2] = _mm_unpacklo_epi32(b[i + 1], b[i + 3]);
-        c[i + 3] = _mm_unpackhi_epi32(b[i + 1], b[i + 3]);
-    }
-    for (size_t i = 0; i < 4; ++i) {
-        a[2 * i] = _mm_unpacklo_epi64(c[i], c[i + 4]);
-        a[2 * i + 1] = _mm_unpackhi_epi64(c[i], c[i + 4]);
-    }
+inline void native_horizontal(const Block &spectrum, Block &horizontal) {
+    highway_horizontal(spectrum, horizontal);
 }
 
-// a+b can exceed signed 32 bits. floor((a+b)/2^N) is the sum of
-// floor(a/2^N), floor(b/2^N) and a carry from their nonnegative remainders.
-template <unsigned N>
-inline Vec merge_floor_shift(Vec a, Vec b) {
-    static_assert(N == 14 || N == 16);
-    const Vec mask = _mm_set1_epi32((1 << N) - 1);
-    const Vec carry = _mm_srli_epi32(_mm_add_epi32(_mm_and_si128(a, mask), _mm_and_si128(b, mask)), N);
-    return _mm_add_epi32(_mm_add_epi32(_mm_srai_epi32(a, N), _mm_srai_epi32(b, N)), carry);
+inline void native_transform(const Block &spectrum, Block &samples) {
+    highway_transform(spectrum, samples);
 }
-
-template <unsigned N>
-inline void native_pass(const Vec (&a)[8], Vec (&out)[8]) {
-    Vec low[4], high[4];
-    for (size_t pair = 0; pair < 4; ++pair) {
-        low[pair] = _mm_unpacklo_epi16(a[2 * pair], a[2 * pair + 1]);
-        high[pair] = _mm_unpackhi_epi16(a[2 * pair], a[2 * pair + 1]);
-    }
-    for (size_t i = 0; i < 8; ++i) {
-        Vec L[4], H[4];
-        for (size_t pair = 0; pair < 4; ++pair) {
-            const int16_t first = matrix[i][2 * pair], second = matrix[i][2 * pair + 1];
-            const Vec weights = _mm_set_epi16(second, first, second, first, second, first, second, first);
-            L[pair] = _mm_madd_epi16(low[pair], weights);
-            H[pair] = _mm_madd_epi16(high[pair], weights);
-        }
-        const Vec shifted_l = merge_floor_shift<N>(_mm_add_epi32(L[0], L[1]), _mm_add_epi32(L[2], L[3]));
-        const Vec shifted_h = merge_floor_shift<N>(_mm_add_epi32(H[0], H[1]), _mm_add_epi32(H[2], H[3]));
-        out[i] = _mm_packs_epi32(shifted_l, shifted_h);
-    }
-}
-
-inline void load(const Block &source, Vec (&rows)[8]) {
-    for (size_t i = 0; i < 8; ++i)
-        rows[i] = _mm_loadu_si128(reinterpret_cast<const __m128i *>(source.data() + i * 8));
-}
-
-inline void store(const Vec (&rows)[8], Block &destination) {
-    for (size_t i = 0; i < 8; ++i)
-        _mm_storeu_si128(reinterpret_cast<__m128i *>(destination.data() + i * 8), rows[i]);
-}
-
-#elif !defined(YZK_CODEC_PORTABLE_MATH_TEST) && defined(__aarch64__) && defined(__ARM_NEON)
-
-inline constexpr bool has_native_backend = true;
-using Vec = int16x8_t;
-
-inline void transpose(Vec (&a)[8]) {
-    // Pairwise lane transposes at increasing granularity: halfword, word, doubleword.
-    int16x8_t b[8];
-    int32x4_t c[8];
-    for (size_t i = 0; i < 8; i += 2) {
-        b[i] = vtrn1q_s16(a[i], a[i + 1]);
-        b[i + 1] = vtrn2q_s16(a[i], a[i + 1]);
-    }
-    for (size_t i = 0; i < 8; i += 4) {
-        for (size_t lane = 0; lane < 2; ++lane) {
-            const auto left = vreinterpretq_s32_s16(b[i + lane]);
-            const auto right = vreinterpretq_s32_s16(b[i + lane + 2]);
-            c[i + lane] = vtrn1q_s32(left, right);
-            c[i + lane + 2] = vtrn2q_s32(left, right);
-        }
-    }
-    for (size_t i = 0; i < 4; ++i) {
-        const auto left = vreinterpretq_s64_s32(c[i]);
-        const auto right = vreinterpretq_s64_s32(c[i + 4]);
-        a[i] = vreinterpretq_s16_s64(vtrn1q_s64(left, right));
-        a[i + 4] = vreinterpretq_s16_s64(vtrn2q_s64(left, right));
-    }
-}
-
-template <unsigned N>
-inline int32x4_t merge_floor_shift(int32x4_t a, int32x4_t b) {
-    static_assert(N == 14 || N == 16);
-    const int32x4_t mask = vdupq_n_s32((1 << N) - 1);
-    const int32x4_t carry = vshrq_n_s32(vaddq_s32(vandq_s32(a, mask), vandq_s32(b, mask)), N);
-    return vaddq_s32(vaddq_s32(vshrq_n_s32(a, N), vshrq_n_s32(b, N)), carry);
-}
-
-template <unsigned N>
-inline void native_pass(const Vec (&a)[8], Vec (&out)[8]) {
-    for (size_t i = 0; i < 8; ++i) {
-        int32x4_t l1 = vmull_n_s16(vget_low_s16(a[0]), matrix[i][0]);
-        int32x4_t h1 = vmull_high_n_s16(a[0], matrix[i][0]);
-        int32x4_t l2 = vmull_n_s16(vget_low_s16(a[4]), matrix[i][4]);
-        int32x4_t h2 = vmull_high_n_s16(a[4], matrix[i][4]);
-        for (size_t tap = 1; tap < 4; ++tap) {
-            l1 = vmlal_n_s16(l1, vget_low_s16(a[tap]), matrix[i][tap]);
-            h1 = vmlal_high_n_s16(h1, a[tap], matrix[i][tap]);
-            l2 = vmlal_n_s16(l2, vget_low_s16(a[tap + 4]), matrix[i][tap + 4]);
-            h2 = vmlal_high_n_s16(h2, a[tap + 4], matrix[i][tap + 4]);
-        }
-        out[i] = vqmovn_high_s32(vqmovn_s32(merge_floor_shift<N>(l1, l2)), merge_floor_shift<N>(h1, h2));
-    }
-}
-
-inline void load(const Block &source, Vec (&rows)[8]) {
-    for (size_t i = 0; i < 8; ++i)
-        rows[i] = vld1q_s16(source.data() + i * 8);
-}
-
-inline void store(const Vec (&rows)[8], Block &destination) {
-    for (size_t i = 0; i < 8; ++i)
-        vst1q_s16(destination.data() + i * 8, rows[i]);
-}
-
 #else
-
 inline constexpr bool has_native_backend = false;
 
 inline void native_horizontal(const Block &spectrum, Block &horizontal) {
@@ -256,30 +134,6 @@ inline void native_horizontal(const Block &spectrum, Block &horizontal) {
 
 inline void native_transform(const Block &spectrum, Block &samples) {
     sparse_transform(spectrum, samples);
-}
-
-#endif
-
-#if !defined(YZK_CODEC_PORTABLE_MATH_TEST) && ((defined(__x86_64__) && defined(__SSE2__)) || (defined(__aarch64__) && defined(__ARM_NEON)))
-inline void native_horizontal(const Block &spectrum, Vec (&horizontal)[8]) {
-    Vec input[8];
-    load(spectrum, input);
-    transpose(input);
-    native_pass<14>(input, horizontal);
-    transpose(horizontal);
-}
-
-inline void native_horizontal(const Block &spectrum, Block &horizontal) {
-    Vec rows[8];
-    native_horizontal(spectrum, rows);
-    store(rows, horizontal);
-}
-
-inline void native_transform(const Block &spectrum, Block &samples) {
-    Vec horizontal[8], result[8];
-    native_horizontal(spectrum, horizontal);
-    native_pass<16>(horizontal, result);
-    store(result, samples);
 }
 #endif
 

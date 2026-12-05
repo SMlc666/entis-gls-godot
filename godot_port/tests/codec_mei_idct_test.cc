@@ -1,6 +1,10 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "../tools/codec/mei_idct.h"
 
+#if defined(YZK_CODEC_USE_HIGHWAY) && !defined(YZK_CODEC_PORTABLE_MATH_TEST)
+#include "hwy/targets.h"
+#endif
+
 #include <array>
 #include <chrono>
 #include <cstdlib>
@@ -191,6 +195,16 @@ void run_bench() {
 
 int main(int argc, char **argv) {
     if (argc == 1) {
+#if defined(YZK_CODEC_USE_HIGHWAY) && !defined(YZK_CODEC_PORTABLE_MATH_TEST)
+        // Never execute a target the current CPU has not advertised.
+        // Include the baseline dispatch after the explicit hardware targets.
+        for (const auto target : hwy::SupportedAndGeneratedTargets()) {
+            std::cout << "Highway target " << hwy::TargetName(target) << '\n';
+            hwy::SetSupportedTargetsForTest(target);
+            run_verify();
+        }
+        hwy::SetSupportedTargetsForTest(0);
+#endif
         run_verify();
     } else if (argc == 2 && std::string_view(argv[1]) == "--bench") {
         run_bench();

@@ -16,14 +16,16 @@ clearance review.
   applies CMake/header adjustments there; it does not edit a vendored source
   tree in place.
 
-## Optional xsimd MEI SIMD backend
+## Google Highway MEI SIMD backend
 
-- Upstream: [xtensor-stack/xsimd](https://github.com/xtensor-stack/xsimd),
-  v13.2.0 commit `1f8dd9c8e162968d9b4ff0251c56d431b8777f36`.
-- The opted-in CMake build checks the archive SHA-256 before using its headers.
-  There is no additional dependency in the default build.
-- Include [the BSD 3-Clause notice](tools/xsimd-LICENSE.txt) with binary
-  distributions that opt into the xsimd backend.
+- Upstream: [google/highway](https://github.com/google/highway), v1.4.0 at
+  `2607d3b5b0113992fe84d3848859eae13b3b52c1`.
+- The CMake build verifies the immutable release archive by SHA-256,
+  then builds only the static Highway runtime/dispatch library. The codec
+  does not use contrib, examples, tests or a system Highway shared library.
+- Use the permissive BSD 3-Clause option of the dual license. Include
+  [Highway's upstream notices](tools/highway-LICENSE.txt) when distributing
+  binaries using this backend.
 
 ## Generated Linux artifacts
 
