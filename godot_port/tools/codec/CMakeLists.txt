@@ -29,7 +29,13 @@ endif()
 # Keep explicit portable builds network-independent. The pinned subproject
 # builds only the static runtime and CPU-dispatch support, not upstream tests,
 # examples, contrib or any benchmark/install artifacts.
-option(YZK_CODEC_USE_HIGHWAY "Use pinned Google Highway for MEI portable SIMD" OFF)
+set(_yzk_highway_default OFF)
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND NOT CMAKE_CROSSCOMPILING
+    AND CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$")
+  set(_yzk_highway_default ON)
+endif()
+option(YZK_CODEC_USE_HIGHWAY "Use pinned Google Highway for MEI portable SIMD"
+  "${_yzk_highway_default}")
 if(YZK_CODEC_USE_HIGHWAY)
   include(FetchContent)
   if(POLICY CMP0135)
@@ -41,8 +47,11 @@ if(YZK_CODEC_USE_HIGHWAY)
   endforeach()
   FetchContent_Declare(yzk_highway
     URL "https://codeload.github.com/google/highway/tar.gz/2607d3b5b0113992fe84d3848859eae13b3b52c1"
-    URL_HASH SHA256=741d705781e0b3e406beda8f1f994fbae01321237ce8023a1ad90fbaf7940c25)
+    URL_HASH SHA256=741d705781e0b3e406beda8f1f994fbae01321237ce8023a1ad90fbaf7940c25
+    SOURCE_SUBDIR no-build-system)
   FetchContent_MakeAvailable(yzk_highway)
+  # EXCLUDE_FROM_ALL also omits upstream diagnostic tools on older CMake.
+  add_subdirectory("${yzk_highway_SOURCE_DIR}" "${yzk_highway_BINARY_DIR}" EXCLUDE_FROM_ALL)
   # Compile each multi-target backend once for the facade, core and tests.
   add_library(yzk_codec_mei_highway OBJECT mei_byte_hwy.cc mei_idct_hwy.cc)
   target_include_directories(yzk_codec_mei_highway PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
