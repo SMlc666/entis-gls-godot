@@ -109,6 +109,39 @@ func _initialize() -> void:
 		_fail("Disabling animeAction must finish a normal activation at its endpoint")
 		return
 	host.sprite_animation_flags |= 2
+	sprite.set_alpha_image(null)
+	sprite.set_transparency(256)
+	sprite.set_blending_envelope(0)
+	sprite.activation_curves[0] = [Vector2.ZERO, Vector2(20, 0), Vector2(40, 0), Vector2(60, 0)]
+	sprite.begin_activation(200, 1)
+	host.advance_sprite_animations(0.1)
+	var cancelled_position := sprite.position
+	var cancelled_alpha := sprite.transparency
+	if cancelled_position != Vector2i(30, 0) or cancelled_alpha != 128:
+		_fail("Loop must actually have reached its intermediate pose before cancellation")
+		return
+	var cancelled_generation := sprite.activation_generation
+	sprite.fields["activation_position"] = Vector2i(99, 88)
+	if vm._dispatch_sprite_method(sprite, "CancelActivation", []) != 0 or not vm.last_error.is_empty():
+		_fail("Original CancelActivation must be a supported sprite call")
+		return
+	host.advance_sprite_animations(1.0)
+	if sprite.is_activation() != 0 or host.active_sprites.has(sprite.get_instance_id()) or sprite.activation_generation <= cancelled_generation:
+		_fail("Cancellation must release the scheduler and invalidate the old activation lease")
+		return
+	if sprite.position != cancelled_position or sprite.transparency != cancelled_alpha or sprite.fields.has("activation_position"):
+		_fail("CancelActivation must preserve the displayed pose and discard the pending endpoint")
+		return
+	if vm._dispatch_sprite_method(sprite, "CancelActivation", []) != 0:
+		_fail("CancelActivation must also succeed when inactive")
+		return
+	sprite.set_blending_envelope(256)
+	sprite.begin_activation(100)
+	host.advance_sprite_animations(0.05)
+	if sprite.position != cancelled_position or sprite.transparency != 192:
+		_fail("Replacement fade must begin at the cancelled pose without orphaned motion")
+		return
+	sprite.flush_activation()
 	print("PASS Sprite activation")
 	quit(0)
 

@@ -1846,14 +1846,23 @@ class HostSprite extends RefCounted:
 			set_blend_degree(activation_end_alpha if is_activating else clampi(activation_target_alpha, 0, 256))
 		if is_activating:
 			_apply_activation_curves(1.0)
+		if fields.has("activation_position"):
+			position = fields["activation_position"]
+		_clear_activation()
+
+	func cancel_activation() -> void:
+		# StaffRollView cancels a moving sprite before starting its fade.
+		# Keep the displayed pose; unlike flush, do not apply an endpoint.
+		invalidate_activation_lease()
+		_clear_activation()
+
+	func _clear_activation() -> void:
 		activation_curves = [[], [], []]
 		activation_fade_enabled = false
 		is_activating = false
+		fields.erase("activation_position")
 		if host != null:
 			host.active_sprites.erase(get_instance_id())
-		if fields.has("activation_position"):
-			position = fields["activation_position"]
-			fields.erase("activation_position")
 
 	func is_activation() -> int:
 		return -1 if is_activating else 0

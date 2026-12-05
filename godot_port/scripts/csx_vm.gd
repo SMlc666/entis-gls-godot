@@ -1961,6 +1961,9 @@ func _dispatch_sprite_method(spr: CsxHostClass.HostSprite, method: String, args:
 		"FlushActivation":
 			spr.flush_activation()
 			return 0
+		"CancelActivation":
+			spr.cancel_activation()
+			return 0
 		"IsActivation":
 			if is_synchronous_call and spr.is_activating:
 				spr.flush_activation()
