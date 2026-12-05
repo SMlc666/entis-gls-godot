@@ -1,0 +1,154 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+#pragma once
+
+#include "decode_worker.h"
+#include "../core/mei_pcm_stream.h"
+#include <algorithm>
+#include <cstdint>
+#include <filesystem>
+#include <fstream>
+#include <memory>
+#include <string>
+#include <vector>
+
+namespace yzk::media {
+
+
+enum class PcmMessage { opened, samples, progress, end, error, cancelled };
+
+struct PcmPacket {
+    PcmMessage kind = PcmMessage::error;
+    uint64_t epoch = 0;
+    uint64_t first_frame = 0;
+    yzk::codec::MeiPcmFormat format;
+    std::vector<uint8_t> pcm;
+    std::string error;
+    uint64_t reserved_bytes = 0;
+};
+
+using PcmPumpWorker = yzk::media::DecodeWorker<PcmPacket>;
+inline constexpr std::size_t kPcmNativeBudget = 128U * 1024U * 1024U;
+inline constexpr std::size_t kPacketFrameLimit = 2048;
+inline constexpr std::size_t kDefaultSeekWork = 32;
+
+inline PcmPacket pcm_error(std::string message) {
+    PcmPacket result;
+    result.error = std::move(message);
+    return result;
+}
+
+inline PcmPacket pcm_control(PcmMessage kind, uint64_t epoch = 0, uint64_t first = 0) {
+    PcmPacket result;
+    result.kind = kind;
+    result.epoch = epoch;
+    result.first_frame = first;
+    return result;
+}
+
+struct PcmPumpState {
+    std::unique_ptr<yzk::codec::MeiPcmStream> reader;
+    std::vector<uint8_t> pending;
+    std::size_t offset = 0;
+    uint64_t first = 0;
+    uint64_t epoch = 0;
+    std::size_t stride = 0;
+
+    PcmPacket open(const std::string &filename, const PcmPumpWorker::Cancel &cancel) {
+        std::ifstream file(std::filesystem::u8path(filename), std::ios::binary | std::ios::ate);
+        const auto length = file.tellg();
+        if (length < 64 || static_cast<uint64_t>(length) >= kPcmNativeBudget)
+            return pcm_error("PCM source cannot be opened as a bounded loose file.");
+        std::vector<uint8_t> bytes(static_cast<std::size_t>(length));
+        file.seekg(0);
+        for (std::size_t pos = 0; pos < bytes.size();) {
+            if (cancel.requested())
+                return pcm_control(PcmMessage::cancelled);
+            const auto block = std::min<std::size_t>(bytes.size() - pos, 1U << 20);
+            file.read(reinterpret_cast<char *>(bytes.data() + pos), static_cast<std::streamsize>(block));
+            if (!file)
+                return pcm_error("PCM file changed while reading.");
+            pos += block;
+        }
+        if (file.peek() != std::char_traits<char>::eof() || file.bad())
+            return pcm_error("PCM file length changed while reading.");
+        auto immutable = std::make_shared<const yzk::codec::ImmutableMeiSource>(std::move(bytes));
+        return open_shared(std::move(immutable), cancel);
+    }
+
+    PcmPacket open_shared(std::shared_ptr<const yzk::codec::ImmutableMeiSource> source,
+                          const PcmPumpWorker::Cancel &cancel) {
+        auto opened = yzk::codec::MeiPcmStream::open(std::move(source), kPcmNativeBudget - (1U << 20));
+        if (!opened)
+            return pcm_error(opened.status.message());
+        if (cancel.requested())
+            return pcm_control(PcmMessage::cancelled);
+        auto outcome = pcm_control(PcmMessage::opened);
+        outcome.format = opened.value->format();
+        // Include retained/sliced transport payload in addition to core scratch.
+        outcome.reserved_bytes = opened.value->accounted_bytes() + (1U << 20);
+        if (outcome.format.channels < 1 || outcome.format.channels > 2)
+            return pcm_error("PCM generator prototype requires mono or stereo media.");
+        reader = std::move(opened.value);
+        stride = outcome.format.channels * 2U;
+        return outcome;
+    }
+
+    PcmPacket next(uint64_t new_epoch, int64_t seek_frame, bool qualified, std::size_t frames,
+                   const PcmPumpWorker::Cancel &cancel) {
+        using namespace yzk::codec;
+        if (!reader)
+            return pcm_error("PCM source is not ready.");
+        const PcmStreamCancel hook{[](const void *state) noexcept {
+            return static_cast<const PcmPumpWorker::Cancel *>(state)->requested();
+        }, &cancel};
+        if (seek_frame >= 0) {
+            if (new_epoch <= epoch)
+                return pcm_error("Cannot seek a retired PCM epoch.");
+            const auto positioned = reader->seek(static_cast<uint64_t>(seek_frame), kDefaultSeekWork, hook,
+                qualified ? PcmWarmup::validated_initializers : PcmWarmup::from_start);
+            if (!positioned)
+                return pcm_error(positioned.status.message());
+            if (positioned.value == PcmSeek::cancelled)
+                return pcm_control(PcmMessage::cancelled, new_epoch);
+            epoch = new_epoch;
+            pending.clear();
+            offset = 0;
+        } else if (epoch != new_epoch) {
+            return pcm_error("PCM epoch needs a committed initial timestamp.");
+        }
+        if (offset >= pending.size()) {
+            // Do not decode more than one native frame-block for a read.
+            const auto sink = [](void *state, const MeiPcmBlock &block) {
+                auto &pump = *static_cast<PcmPumpState *>(state);
+                // Bound retained transport payload independently of core scratch.
+                if (block.interleaved_s16le.size > (512U << 10))
+                    throw std::runtime_error("PCM chunk is too large for the experimental ring.");
+                pump.pending.assign(block.interleaved_s16le.data,
+                    block.interleaved_s16le.data + block.interleaved_s16le.size);
+                pump.offset = 0;
+                pump.first = block.first_frame;
+                return true;
+            };
+            const auto pulled = reader->pull({sink, this}, hook);
+            if (!pulled)
+                return pcm_error(pulled.status.message());
+            if (pulled.value == PcmPull::end)
+                return pcm_control(PcmMessage::end, epoch, reader->next_frame());
+            if (pulled.value == PcmPull::cancelled)
+                return pcm_control(PcmMessage::cancelled, epoch);
+            if (pulled.value == PcmPull::advanced_without_pcm)
+                return pcm_control(PcmMessage::progress, epoch, reader->next_frame());
+            if (pulled.value != PcmPull::delivered || pending.empty())
+                return pcm_error("PCM sink did not receive the requested decoder block.");
+        }
+        if (cancel.requested())
+            return pcm_control(PcmMessage::cancelled, epoch);
+        auto packet = pcm_control(PcmMessage::samples, epoch, first + offset / stride);
+        const auto count = std::min(pending.size() - offset, frames * stride);
+        packet.pcm.assign(pending.data() + offset, pending.data() + offset + count);
+        offset += count;
+        return packet;
+    }
+};
+
+} // namespace yzk::media

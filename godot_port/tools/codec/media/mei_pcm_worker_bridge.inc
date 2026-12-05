@@ -1,0 +1,124 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Only this bridge converts neutral packets into Godot values.
+using yzk::media::PcmMessage;
+using yzk::media::PcmPacket;
+using yzk::media::PcmPumpState;
+using yzk::media::PcmPumpWorker;
+using yzk::media::kPacketFrameLimit;
+using yzk::media::kPcmNativeBudget;
+
+
+class YzkMeiPcmReader final : public RefCounted {
+    GDCLASS(YzkMeiPcmReader, RefCounted)
+    std::shared_ptr<PcmPumpState> native_ = std::make_shared<PcmPumpState>();
+    std::unique_ptr<PcmPumpWorker> worker_;
+
+protected:
+    static void _bind_methods() {
+        ClassDB::bind_method(D_METHOD("queue_open", "filename"), &YzkMeiPcmReader::queue_open);
+        ClassDB::bind_method(D_METHOD("queue_read", "epoch", "seek_frame", "qualified_initializers",
+            "max_frames"), &YzkMeiPcmReader::queue_read);
+        ClassDB::bind_method(D_METHOD("poll", "request"), &YzkMeiPcmReader::poll);
+        ClassDB::bind_method(D_METHOD("cancel"), &YzkMeiPcmReader::cancel);
+        ClassDB::bind_method(D_METHOD("is_idle"), &YzkMeiPcmReader::is_idle);
+    }
+
+public:
+    int64_t queue_open(const String &filename) try {
+        if (filename.is_empty() || worker_)
+            return -1;
+        worker_ = std::make_unique<PcmPumpWorker>(kPcmNativeBudget);
+        const CharString utf8 = filename.utf8();
+        return static_cast<int64_t>(worker_->submit(kPcmNativeBudget,
+            [state = native_, path = std::string(utf8.get_data(), static_cast<std::size_t>(utf8.length()))]
+            (const auto &cancel) {
+                return state->open(path, cancel);
+            }));
+    } catch (...) {
+        return -1;
+    }
+
+    int64_t queue_open_shared(std::shared_ptr<const yzk::codec::ImmutableMeiSource> source) try {
+        if (!source || worker_)
+            return -1;
+        worker_ = std::make_unique<PcmPumpWorker>(kPcmNativeBudget);
+        return static_cast<int64_t>(worker_->submit(kPcmNativeBudget,
+            [state = native_, source = std::move(source)](const auto &cancel) {
+                return state->open_shared(source, cancel);
+            }));
+    } catch (...) {
+        return -1;
+    }
+
+    int64_t queue_read(int64_t epoch, int64_t seek_frame, bool qualified, int64_t max_frames) try {
+        if (!worker_ || epoch <= 0 || seek_frame < -1 || max_frames <= 0 ||
+             static_cast<uint64_t>(max_frames) > kPacketFrameLimit)
+            return -1;
+        if (!worker_->idle())
+            return 0;
+        return static_cast<int64_t>(worker_->submit(kPcmNativeBudget,
+            [state = native_, epoch = static_cast<uint64_t>(epoch), seek_frame, qualified,
+             frames = static_cast<std::size_t>(max_frames)]
+            (const auto &cancel) {
+                return state->next(epoch, seek_frame, qualified, frames, cancel);
+            }));
+    } catch (...) {
+        return -1;
+    }
+
+    Dictionary poll(int64_t request) try {
+        Dictionary result;
+        result["status"] = "pending";
+        if (request <= 0 || !worker_)
+            return result;
+        worker_->consume(static_cast<uint64_t>(request), [&](const auto &event) {
+            if (event.failure)
+                std::rethrow_exception(event.failure);
+            if (!event.value) {
+                result["status"] = "error";
+                result["error"] = "No PCM result.";
+                return;
+            }
+            const auto &packet = *event.value;
+            result["epoch"] = static_cast<int64_t>(packet.epoch);
+            result["first_frame"] = static_cast<int64_t>(packet.first_frame);
+            switch (packet.kind) {
+                case PcmMessage::opened:
+                    result["status"] = "opened";
+                    result["frames"] = static_cast<int64_t>(packet.format.frames);
+                    result["sample_rate"] = static_cast<int64_t>(packet.format.sample_rate);
+                    result["channels"] = static_cast<int64_t>(packet.format.channels);
+                    result["reserved_bytes"] = static_cast<int64_t>(packet.reserved_bytes);
+                    break;
+                case PcmMessage::samples:
+                    result["status"] = "samples";
+                    result["pcm"] = copy_packed_output(packet.pcm.data(), packet.pcm.size());
+                    break;
+                case PcmMessage::end: result["status"] = "end"; break;
+                case PcmMessage::progress: result["status"] = "progress"; break;
+                case PcmMessage::cancelled: result["status"] = "cancelled"; break;
+                case PcmMessage::error:
+                    result["status"] = "error";
+                    result["error"] = String::utf8(packet.error.c_str());
+                    break;
+            }
+        });
+        return result;
+    } catch (const std::exception &error) {
+        Dictionary result;
+        result["status"] = "error";
+        result["error"] = String::utf8(error.what());
+        return result;
+    } catch (...) {
+        Dictionary result;
+        result["status"] = "error";
+        result["error"] = "Unknown experimental PCM error.";
+        return result;
+    }
+
+    void cancel() {
+        if (worker_)
+            worker_->cancel();
+    }
+    bool is_idle() const { return !worker_ || worker_->idle(); }
+};

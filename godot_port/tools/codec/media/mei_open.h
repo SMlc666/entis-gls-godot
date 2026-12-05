@@ -4,7 +4,8 @@
 #include "decode_worker.h"
 #include "../core/mei_audio.h"
 #include "../core/mei_frame.h"
-#include "../core/limits.h"
+#include "../core/mei_pcm_stream.h"
+#include "../core/codec_limits.h"
 
 #include <filesystem>
 #include <fstream>
@@ -16,17 +17,18 @@ namespace yzk::media {
 using MovieBytes = std::vector<uint8_t>;
 
 struct PreparedMovie {
-    std::shared_ptr<const MovieBytes> source;
+    std::shared_ptr<const codec::ImmutableMeiSource> source;
     codec::MeiIndexMetadata index;
     codec::Result<codec::DecodedMeiFrame> first_frame;
     MovieBytes pcm;
     uint64_t validation_us = 0;
+    bool pcm_included = true;
 };
 
 using MeiOpenResult = codec::Result<PreparedMovie>;
 using MeiOpenWorker = DecodeWorker<MeiOpenResult>;
 
-inline MeiOpenResult open_movie_file(const std::string &filename,
+inline MeiOpenResult open_movie_file(const std::string &filename, bool include_pcm,
                                      const MeiOpenWorker::Cancel &cancel) {
     using codec::ErrorCode;
     if (cancel.requested())
@@ -55,8 +57,10 @@ inline MeiOpenResult open_movie_file(const std::string &filename,
         return {{}, {ErrorCode::invalid_input, "MEI file length changed while reading."}};
 
     PreparedMovie movie;
+    movie.pcm_included = include_pcm;
+    movie.source = std::make_shared<const codec::ImmutableMeiSource>(std::move(*source));
     const auto begin = std::chrono::steady_clock::now();
-    const codec::ByteView view{source->data(), source->size()};
+    const auto view = movie.source->view();
     auto parsed = codec::inspect_mei(view);
     if (!parsed)
         return {{}, parsed.status};
@@ -64,7 +68,6 @@ inline MeiOpenResult open_movie_file(const std::string &filename,
         std::chrono::steady_clock::now() - begin).count();
     movie.validation_us = static_cast<uint64_t>(micros);
     movie.index = std::move(parsed.value);
-    movie.source = std::move(source);
     if (cancel.requested())
         return {{}, {ErrorCode::sink_rejected, "Movie open cancelled."}};
     const auto allocate = [](void *opaque, std::size_t count) -> uint8_t * {
@@ -72,9 +75,13 @@ inline MeiOpenResult open_movie_file(const std::string &filename,
         destination.resize(count);
         return destination.data();
     };
-    const auto audio = codec::detail::decode_mei_audio_preflighted(view, movie.index, {allocate, &movie.pcm});
-    if (!audio)
-        return {{}, audio};
+    if (include_pcm) {
+        const auto audio = codec::detail::decode_mei_audio_preflighted(view, movie.index, {allocate, &movie.pcm});
+        if (!audio)
+            return {{}, audio};
+    } else if (movie.index.has_audio() && (movie.index.bits_per_sample != 16 || movie.index.channels > 2)) {
+        return {{}, {ErrorCode::unsupported, "The opt-in PCM path supports only mono/stereo PCM16."}};
+    }
     if (cancel.requested())
         return {{}, {ErrorCode::sink_rejected, "Movie open cancelled."}};
     const auto &first = movie.index.frames.front();

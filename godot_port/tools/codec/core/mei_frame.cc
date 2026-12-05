@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "mei_frame.h"
-#include "limits.h"
+#include "codec_limits.h"
 #include "../defined_integer.h"
+#include "../entis_gamma.h"
 #include "../mei_legacy_math.h"
 
 #include "dec/entis/common/huffman_tree.h"
@@ -40,24 +41,12 @@ private:
     size_t bit_ = 0;
 };
 
-bool mei_gamma(MeiBitReader &bits, uint32_t &value) {
-    uint32_t bit = 0;
-    if (!bits.read(1, bit)) return false;
-    if (!bit) { value = 1; return true; }
-    uint32_t base = 2, code = 0;
-    for (unsigned n = 0; n < 31; ++n) {
-        if (!bits.read(1, bit)) return false;
-        code = (code << 1) | bit;
-        if (!bits.read(1, bit)) return false;
-        if (!bit) { value = code + base; return true; }
-        if (base > (UINT32_MAX >> 1)) return false;
-        base <<= 1;
-    }
-    return false;
+bool mei_gamma(MeiBitReader &bits, uint32_t limit, uint32_t &value) {
+    return yzk::read_entis_gamma([&](uint32_t &bit) { return bits.read(1, bit); }, limit, value);
 }
 
 bool mei_huffman(MeiBitReader &bits, au::dec::entis::common::HuffmanTree &tree,
-    bool gamma_escape, int &value) {
+    uint32_t gamma_limit, int &value) {
     using namespace au::dec::entis::common;
     if (tree.escape != HuffmanNodes::Null) {
         int entry = HuffmanNodes::Root;
@@ -74,8 +63,8 @@ bool mei_huffman(MeiBitReader &bits, au::dec::entis::common::HuffmanTree &tree,
         if (code != HuffmanFlags::Escape) { value = static_cast<int>(code); return true; }
     }
     uint32_t raw = 0;
-    if (gamma_escape) {
-        if (!mei_gamma(bits, raw)) return false;
+    if (gamma_limit) {
+        if (!mei_gamma(bits, gamma_limit, raw)) return false;
     } else if (!bits.read(8, raw)) return false;
     value = static_cast<int>(raw);
     tree.add_new_entry(value);
@@ -94,18 +83,16 @@ bool mei_gamma_bytes(MeiBitReader &bits, size_t count, std::vector<int8_t> &deco
     size_t cursor = 0;
     while (cursor < decoded.size()) {
         uint32_t run = 0;
-        if (!mei_gamma(bits, run) || run == 0) {
+        if (!mei_gamma(bits, static_cast<uint32_t>(decoded.size() - cursor), run)) {
             error = "First MEI frame gamma-coded run is invalid.";
             return false;
         }
-        const size_t run_size = std::min<size_t>(run, decoded.size() - cursor);
         if (zero_run) {
-            cursor += run_size;
+            cursor += run;
         } else {
-            for (size_t i = 0; i < run_size; ++i) {
+            for (size_t i = 0; i < run; ++i) {
                 uint32_t sign = 0, magnitude = 0;
-                if (!bits.read(1, sign) || !mei_gamma(bits, magnitude)
-                    || magnitude == 0 || magnitude > 128) {
+                if (!bits.read(1, sign) || !mei_gamma(bits, sign ? 128U : 127U, magnitude)) {
                     error = "First MEI frame gamma-coded value is invalid.";
                     return false;
                 }
@@ -145,7 +132,7 @@ bool decode_mei_i_frame_coefficients(const uint8_t *frame, size_t frame_size,
     HuffmanTree initial_tree;
     for (uint8_t &item : quantization) {
         int symbol = 0;
-        if (!mei_huffman(bits, initial_tree, false, symbol) || symbol < 0 || symbol > 255) {
+        if (!mei_huffman(bits, initial_tree, 0, symbol) || symbol < 0 || symbol > 255) {
             error = "First MEI frame quantization table is truncated.";
             return false;
         }
@@ -166,26 +153,21 @@ bool decode_mei_i_frame_coefficients(const uint8_t *frame, size_t frame_size,
     HuffmanTree data_tree, length_tree;
     coefficients.clear();
     coefficients.reserve(total);
-    size_t pending_zeros = 0;
     while (coefficients.size() < total) {
-        if (pending_zeros) {
-            const size_t count = std::min(pending_zeros, total - coefficients.size());
-            coefficients.insert(coefficients.end(), count, 0);
-            pending_zeros -= count;
-            continue;
-        }
         int symbol = 0;
-        if (!mei_huffman(bits, data_tree, false, symbol) || symbol < 0 || symbol > 255) {
+        if (!mei_huffman(bits, data_tree, 0, symbol) || symbol < 0 || symbol > 255) {
             error = "First MEI frame ERINA coefficient stream is truncated.";
             return false;
         }
         if (symbol == 0) {
             int run = 0;
-            if (!mei_huffman(bits, length_tree, true, run) || run <= 0 || static_cast<size_t>(run) > total) {
+            const size_t remaining = total - coefficients.size();
+            if (!mei_huffman(bits, length_tree, static_cast<uint32_t>(remaining), run)
+                || run <= 0 || static_cast<size_t>(run) > remaining) {
                 error = "First MEI frame ERINA zero run is invalid.";
                 return false;
             }
-            pending_zeros = static_cast<size_t>(run);
+            coefficients.insert(coefficients.end(), static_cast<size_t>(run), 0);
         } else {
             coefficients.push_back(yzk::wrap_s8(symbol));
         }

@@ -17,9 +17,15 @@ struct EriDecodeShape {
 struct MioChunkPcmRange {
     std::size_t declared_bytes;
     std::size_t padded_bytes;
+    std::size_t compressed_offset;
+    std::size_t compressed_bytes;
+    std::uint32_t samples;
+    std::uint8_t version;
+    bool initial;
 };
 
 struct MioDecodeEstimate {
+    std::size_t sound_info_offset = 0;
     std::uint32_t pcm_bytes_per_sample = 0;
     std::uint64_t decoded_audio_bytes = 0;
     std::uint64_t declared_audio_bytes = 0;
@@ -59,6 +65,9 @@ struct MeiIndexMetadata {
     std::uint32_t bits_per_sample = 0;
     MioDecodeEstimate audio_estimate;
     std::uint64_t metadata_estimate_bytes = 0;
+
+    // Video-only MEI has no SoundInf, no SoundStm, and zero PCM metadata.
+    bool has_audio() const noexcept { return channels != 0; }
 };
 
 // These calculate decode bounds and metadata; they never decode payloads.

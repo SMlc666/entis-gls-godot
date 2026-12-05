@@ -17,6 +17,7 @@ std::uint64_t estimate_mei_frame_working_set(std::size_t input_bytes,
 // Public audio extraction validates the same immutable movie bytes it reads.
 // Interleaved bytes follow the native format in inspected metadata: unsigned
 // PCM8 for 8 bits, signed little-endian PCM for 16 bits.
+// On a valid video-only MEI both APIs succeed without calling the PCM sink.
 Status decode_mei_audio_into(ByteView movie, AllocateOutput output) noexcept;
 Status decode_mei_audio(ByteView movie, ConsumeOutput output) noexcept;
 
