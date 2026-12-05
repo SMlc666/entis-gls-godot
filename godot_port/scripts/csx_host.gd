@@ -1304,7 +1304,17 @@ class HostResourceManager extends RefCounted:
 				if not column_info.is_empty():
 					bar_sprite.fields["scroll_%s_column" % state_name] = column_info["texture"]
 			bar_sprite.position = Vector2i(bar.get("x", 0), bar.get("y", 0))
-			bar_sprite.size = Vector2i(bar.get("width", 0), bar.get("height", 0))
+			var form_width := int(bar.get("width", 0))
+			var form_height := int(bar.get("height", 0))
+			if bar_sprite.fields["scroll_axis"] == "vert" and form_width > 0 and form_height == 0:
+				# One-dimensional authored bars specify travel along their axis as
+				# width, including vertical bars. Resolve the cross-axis thickness
+				# from the normal skin before Godot lays out the hit and paint rects.
+				form_height = form_width
+				var column := bar_sprite.fields.get("scroll_normal_column") as Texture2D
+				var knob := bar_sprite.fields.get("scroll_normal_bar") as Texture2D
+				form_width = maxi(column.get_width() if column != null else 0, knob.get_width() if knob != null else 0)
+			bar_sprite.size = Vector2i(form_width, form_height)
 			bar_sprite.is_visible = true
 			bar_sprite.form_resources = self
 			parent_sprite.add_sprite(buttons.size() + bar_index, bar_sprite)
