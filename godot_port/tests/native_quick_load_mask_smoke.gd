@@ -1,7 +1,6 @@
 extends "res://tests/native_modal_focus_smoke.gd"
 
 
-
 func _run() -> void:
 	Engine.max_fps = 90
 	var args := OS.get_cmdline_user_args()
@@ -11,8 +10,11 @@ func _run() -> void:
 		quit(2)
 		return
 	var before := _original_hashes(game)
-	if await _boot(game, false) and _expect(await _wait(_story_ready, 900), "Reach the authored Story quick menu"):
-		await _verify_quick_load(args.has("--render-pixels"))
+	var from_title := args.has("--title")
+	if await _boot(game, from_title):
+		if not from_title or await _from_original_title():
+			if _expect(await _wait(_story_ready, 900), "Reach the authored Story quick menu"):
+				await _verify_quick_load(args.has("--render-pixels"))
 	await _teardown()
 	_expect(not before.has("") and before == _original_hashes(game), "The original game files must remain unchanged")
 	for error: String in errors:
@@ -20,6 +22,16 @@ func _run() -> void:
 	if errors.is_empty():
 		print("PASS authored Q.Load veil, color/layer ownership, pointer No and Yes, read-only fixture")
 	quit(0 if errors.is_empty() else 1)
+
+
+func _from_original_title() -> bool:
+	if not _expect(await _wait(func() -> bool:
+		return player.is_title_mode and _stack("GetCommand") and _is_interactive(_button(_find("ID_START"))), 900),
+		"The normal --title entry must expose the original Start button"):
+		return false
+	_pointer_click(_button(_find("ID_START")))
+	return _expect(await _wait(func() -> bool: return not player.is_title_mode, 900),
+		"Pointer Start must enter native Story from the normal Title entry")
 
 
 func _verify_quick_load(render_pixels: bool) -> void:
