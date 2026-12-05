@@ -224,10 +224,82 @@ jobs:
       - name: Decode generated media using the instrumented extension
         run: ./godot_port/tests/run_asset_free_ci_smoke.sh --native-codec-sanitized
 
+  codec-arm64:
+    name: Native Linux ARM64 Codec (Highway and scalar)
+    needs: scope
+    if: needs.scope.outputs.run_codec_sanitizers == 'true'
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 15
+    env:
+      YOSUGA_GAME_DIR: ''
+    steps:
+      - name: Check out source without persisted credentials
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          fetch-depth: 1
+
+      - name: Verify native AArch64 and asset isolation
+        run: |
+          set -euo pipefail
+          [[ "$(uname -m)" == aarch64 ]]
+          ./godot_port/tests/asset_free_checkout_guard.sh "$GITHUB_WORKSPACE" "$RUNNER_TEMP"
+
+      - name: Fetch only the pinned public codec source
+        run: |
+          set -euo pipefail
+          revision=456834ecf2e5686813802c37efd829310485c57d
+          arc="$RUNNER_TEMP/codec-arm64-arc"
+          git init -q "$arc"
+          git -C "$arc" fetch -q --depth=1 https://github.com/vn-tools/arc_unpacker.git "$revision"
+          git -C "$arc" checkout -q --detach FETCH_HEAD
+          [[ "$(git -C "$arc" rev-parse HEAD)" == "$revision" ]]
+
+      - name: Compile and test Highway and the scalar reference
+        run: |
+          set -euo pipefail
+          for mode in highway scalar; do
+            enabled=OFF
+            if [[ "$mode" == highway ]]; then enabled=ON; fi
+            build="$RUNNER_TEMP/codec-arm64-$mode"
+            cmake -S godot_port/tools/codec -B "$build" -G Ninja \
+              -DCMAKE_BUILD_TYPE=Release -DYZK_BUILD_GDEXTENSION=OFF \
+              -DYZK_CODEC_CORE_TESTS=ON -DYZK_CODEC_USE_HIGHWAY="$enabled" \
+              -DAU_SOURCE_DIR="$RUNNER_TEMP/codec-arm64-arc"
+            cmake --build "$build" --target codec_check_targets --parallel 4
+            ctest --test-dir "$build" --output-on-failure --timeout 120
+          done
+
+      - name: Confirm real Highway vector dispatch on the ARM runner
+        run: |
+          set -euo pipefail
+          build="$RUNNER_TEMP/codec-arm64-highway"
+          "$build/codec_mei_idct_test" | tee "$build/idct-targets.log"
+          "$build/codec_mei_filter_test" | tee "$build/filter-targets.log"
+          "$build/codec_mei_prediction_test" | tee "$build/prediction-targets.log"
+          grep -Eq '^Highway target (NEON|SVE)' "$build/idct-targets.log"
+          for check in filter prediction; do
+            grep -Eq '^MEI byte backend: (NEON|SVE)' "$build/$check-targets.log"
+          done
+
+      - name: Record standalone IDCT timings without a performance gate
+        run: |
+          set -euo pipefail
+          {
+            echo '### Native Linux ARM64 codec'
+            echo 'Generated IDCT blocks; shared VM, not Android frame rate. Timing is informational.'
+            for mode in scalar highway highway scalar; do
+              printf '\n%s\n' "$mode"
+              echo '```text'
+              "$RUNNER_TEMP/codec-arm64-$mode/codec_mei_idct_test" --bench
+              echo '```'
+            done
+          } | tee -a "$GITHUB_STEP_SUMMARY"
+
   result:
     name: Runtime CI result
     if: always()
-    needs: [scope, quick-guards, full-regression, codec-sanitizers]
+    needs: [scope, quick-guards, full-regression, codec-sanitizers, codec-arm64]
     runs-on: ubuntu-24.04
     steps:
       - name: Require every selected phase to pass
@@ -239,6 +311,7 @@ jobs:
           FULL_REGRESSION_RESULT: ${{ needs.full-regression.result }}
           RUN_CODEC_SANITIZERS: ${{ needs.scope.outputs.run_codec_sanitizers }}
           CODEC_SANITIZERS_RESULT: ${{ needs.codec-sanitizers.result }}
+          CODEC_ARM64_RESULT: ${{ needs.codec-arm64.result }}
         run: |
           set -euo pipefail
           if [[ "$SCOPE_RESULT" != success ]]; then
@@ -257,6 +330,10 @@ jobs:
             echo "Codec ASan and UBSan regression did not pass: $CODEC_SANITIZERS_RESULT" >&2
             exit 1
           fi
+          if [[ "$RUN_CODEC_SANITIZERS" == true && "$CODEC_ARM64_RESULT" != success ]]; then
+            echo "Native ARM64 codec comparison did not pass: $CODEC_ARM64_RESULT" >&2
+            exit 1
+          fi
           if [[ "$RUN_QUICK_GUARDS" != true && "$RUN_FULL_REGRESSION" != true ]]; then
             echo 'Markdown-only change: heavy Runtime CI phases were intentionally skipped.'
           elif [[ "$RUN_FULL_REGRESSION" != true ]]; then
@@ -265,5 +342,5 @@ jobs:
             echo 'Quick safety guards and full Runtime CI passed.'
           fi
           if [[ "$RUN_CODEC_SANITIZERS" == true ]]; then
-            echo 'Codec ASan and UBSan checks passed.'
+            echo 'Codec ASan/UBSan and native ARM64 comparisons passed.'
           fi
