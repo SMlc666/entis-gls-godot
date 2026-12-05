@@ -39,7 +39,21 @@ successful synthetic comparator test as game compatibility evidence.
 | Story → Config → Voice Details → Story | focus/acceptance, parent wave appearance before and during modal, cancel target, first accepted Story input | Original modal case observed; port has deterministic replay. Raw VM events must not be inferred from screenshots. |
 | Cold continue | checkpoint identity, restored scene and cursor, independently decoded save and progression after restore | Cross-process port and original save interoperability have run records. They are not one paired timeline. |
 
-This change provides the comparator and synthetic qualification, **not** an
-original or port collector for these recipes. Keep their status open until both
+This change provides the comparator and synthetic qualification, not a
+complete original and port collector pair for these recipes. Keep their status open until both
 captures are collected with one agreed recipe. Disjoint observations and
 unobservable internals remain evidence separately, not invented matching data.
+
+The port-side behavior-only modal adapter can be exercised separately:
+
+    godot --headless --path godot_port --script res://tests/native_modal_focus_smoke.gd -- /abs/read-only-game --story-only > port-modal.log
+    python3 -B godot_port/tools/capture_port_modal_observations.py port-modal.log recipe.json --commit <full-commit> > port-modal.json
+
+Use a disposable checkout, imported codec, and isolated user-data directory.
+Describe the exact run in `recipe.json`. Only use the result with a
+reference collected using that recipe and the same observation meaning.
+`item_interactive` and `slider_editable` are port probe states, not native
+engine internals; the reference must observe actual accepted inputs rather
+than assuming that internal flags match. The smoke's synthetic probes and
+native user input are not yet one shared input driver. The adapter emits only
+the behavior subset; it does not produce any visual or audio acceptance.
