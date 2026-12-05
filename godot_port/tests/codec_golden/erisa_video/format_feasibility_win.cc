@@ -1,0 +1,126 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Fixed, positive SDK-authoring probes. No arbitrary input media are accepted.
+#define WIN32_LEAN_AND_MEAN
+#define _DISABLE_ESL_NEW
+#include <windows.h>
+#include <xerisa.h>
+
+extern "C" int _fltused = 0;
+
+struct Profile {
+    const char *name;
+    ERIAnimationWriter::FileIdentity kind;
+    ERISAEncoder::PresetParameter preset;
+    DWORD sampling_override;
+    DWORD architecture_override;
+    DWORD type;
+    DWORD depth;
+    DWORD width;
+    DWORD height;
+    DWORD frames;
+};
+
+using Writer = ERIAnimationWriter;
+using Encoder = ERISAEncoder;
+
+static constexpr Profile profiles[] = {
+    {"dct-rgb-411", Writer::fidMovie, Encoder::ppHighQuality, 0, 0, ERI_RGB_IMAGE, 32, 64, 48, 7},
+    {"dct-rgb-444", Writer::fidMovie, Encoder::ppClearQuality, 0, 0, ERI_RGB_IMAGE, 32, 64, 48, 7},
+    {"dct-rgb-444-edges", Writer::fidMovie, Encoder::ppClearQuality, 0, 0, ERI_RGB_IMAGE, 32, 61, 47, 7},
+    {"dct-rgb-422", Writer::fidMovie, Encoder::ppClearQuality, ERISF_YUV_4_2_2, 0, ERI_RGB_IMAGE, 32, 64, 48, 7},
+    {"lot-rgb-411", Writer::fidMovie, Encoder::ppLowQuality, 0, 0, ERI_RGB_IMAGE, 32, 64, 48, 7},
+    {"lot-rgb-444", Writer::fidMovie, Encoder::ppLowQuality, ERISF_YUV_4_4_4, 0, ERI_RGB_IMAGE, 32, 64, 48, 7},
+    {"dct-rgba-411", Writer::fidMovie, Encoder::ppHighQuality, 0, 0, ERI_RGBA_IMAGE, 32, 64, 48, 7},
+    {"dct-rgba-444", Writer::fidMovie, Encoder::ppClearQuality, 0, 0, ERI_RGBA_IMAGE, 32, 64, 48, 7},
+    {"dct-rgb-huffman-header", Writer::fidMovie, Encoder::ppClearQuality, 0, ERI_RUNLENGTH_HUFFMAN, ERI_RGB_IMAGE, 32, 64, 48, 7},
+    {"dct-rgb-nemesis-header", Writer::fidMovie, Encoder::ppClearQuality, 0, ERISA_NEMESIS_CODE, ERI_RGB_IMAGE, 32, 64, 48, 7},
+    {"still-dct-rgb-411", Writer::fidImage, Encoder::ppHighQuality, 0, 0, ERI_RGB_IMAGE, 32, 64, 48, 1},
+    {"still-dct-rgb-444", Writer::fidImage, Encoder::ppClearQuality, 0, 0, ERI_RGB_IMAGE, 32, 64, 48, 1},
+    {"still-lot-rgb-411", Writer::fidImage, Encoder::ppLowQuality, 0, 0, ERI_RGB_IMAGE, 32, 64, 48, 1},
+};
+
+static bool write_all(HANDLE out, const void *ptr, DWORD size) {
+    DWORD written = 0;
+    return WriteFile(out, ptr, size, &written, 0) && written == size;
+}
+
+static void describe(const Profile &profile) {
+    const char *name = profile.name;
+    DWORD len = 0;
+    while (name[len]) len++;
+    HANDLE out = GetStdHandle(STD_ERROR_HANDLE);
+    write_all(out, name, len);
+    write_all(out, "\n", 1);
+}
+
+extern "C" void mainCRTStartup() {
+    HANDLE argument = CreateFileA("sdk-profile.bin", GENERIC_READ, FILE_SHARE_READ, 0,
+        OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, 0);
+    DWORD index = 0, got = 0;
+    if (argument == INVALID_HANDLE_VALUE || !ReadFile(argument, &index, sizeof(index), &got, 0)
+        || got != sizeof(index) || index >= sizeof(profiles) / sizeof(profiles[0]))
+        ExitProcess(2);
+    CloseHandle(argument);
+    const Profile &profile = profiles[index];
+    describe(profile);
+    eriInitializeLibrary();
+    const DWORD width = profile.width, height = profile.height;
+    const DWORD pitch = ((width * (profile.depth / 8)) + 3) & ~3u, bytes = pitch * height;
+    auto *pixels = static_cast<BYTE *>(VirtualAlloc(0, bytes, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE));
+    if (!pixels) ExitProcess(2);
+
+    ERI_INFO_HEADER info{};
+    Encoder::PARAMETER parameters;
+    parameters.LoadPresetParam(profile.preset, info);
+    info.fdwFormatType = profile.type;
+    info.nImageWidth = width;
+    info.nImageHeight = -static_cast<LONG>(height);
+    info.dwBitsPerPixel = profile.depth;
+    if (profile.sampling_override) info.dwSamplingFlags = profile.sampling_override;
+    if (profile.architecture_override) info.dwArchitecture = profile.architecture_override;
+    {
+        Encoder initialization_probe;
+        if (initialization_probe.Initialize(info) != eslErrSuccess) ExitProcess(10);
+    }
+    EGL_IMAGE_INFO view{};
+    view.dwInfoSize = sizeof(view);
+    view.fdwFormatType = info.fdwFormatType;
+    view.ptrImageArray = pixels;
+    view.dwImageWidth = width;
+    view.dwImageHeight = height;
+    view.dwBitsPerPixel = info.dwBitsPerPixel;
+    view.dwBytesPerLine = pitch;
+    view.dwSizeOfImage = bytes;
+    EMemoryFile file;
+    Writer writer;
+    if (file.Create(0) || writer.Open(&file, profile.kind) || writer.BeginFileHeader(4, 0, 2)
+        || writer.WriteEriInfoHeader(info))
+        ExitProcess(11);
+    writer.SetImageCompressionParameter(parameters);
+    writer.EndFileHeader();
+    if (writer.BeginStream()) ExitProcess(12);
+    for (DWORD frame = 0; frame < profile.frames; frame++) {
+        for (DWORD y = 0; y < height; y++) for (DWORD x = 0; x < width; x++) {
+            if (profile.depth == 8) {
+                pixels[pitch*y+x] = (x*11+y*9+(x^y)*3 + frame*19) & 255;
+                continue;
+            }
+            BYTE *out = pixels + pitch*y + x*4;
+            out[0] = (x*9+y*3+frame*27) & 255;
+            out[1] = (x*2+y*7+frame*13) & 255;
+            out[2] = (x*5+y*2+frame*9) & 255;
+            out[3] = (profile.type & ERI_WITH_ALPHA) ? ((x*7+y*3+frame*11)&255) : 0;
+        }
+        if (writer.WriteImageData(view, Encoder::efTopDown | Encoder::efNormalCmpr))
+            ExitProcess(13);
+    }
+    if (writer.EndStream(profile.frames * 50)) ExitProcess(14);
+    writer.Close();
+    const DWORD length = file.GetPosition();
+    if (!length || length > (1U << 20)) ExitProcess(15);
+    HANDLE out = CreateFileA("sdk-generated-media", GENERIC_WRITE, 0, 0,
+        CREATE_NEW, FILE_ATTRIBUTE_NORMAL, 0);
+    if (out == INVALID_HANDLE_VALUE || !write_all(out, file.GetBuffer(), length) || !CloseHandle(out))
+        ExitProcess(2);
+    ExitProcess(0);
+}

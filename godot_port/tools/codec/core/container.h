@@ -34,6 +34,19 @@ struct MioDecodeEstimate {
     std::uint32_t subband_degree = 0;
 };
 
+enum class MeiChromaSampling : std::uint32_t {
+    yuv411 = 0x00040101,
+    yuv444 = 0x00040404,
+};
+
+constexpr std::size_t mei_blocks_per_macroblock(MeiChromaSampling sampling) noexcept {
+    switch (sampling) {
+    case MeiChromaSampling::yuv411: return 6;
+    case MeiChromaSampling::yuv444: return 12;
+    }
+    return 0;
+}
+
 struct MeiFrameRecord {
     std::string record_type;
     std::size_t offset = 0;
@@ -43,6 +56,7 @@ struct MeiFrameRecord {
     std::uint8_t encode_type = 0;
     std::uint8_t bit_count = 0;
     char picture_type = 'P';
+    MeiChromaSampling chroma = MeiChromaSampling::yuv411;
 };
 
 // Owns its metadata but not the movie bytes. Offsets are only valid against
@@ -51,6 +65,7 @@ struct MeiIndexMetadata {
     std::size_t width = 0;
     std::size_t height = 0;
     std::vector<MeiFrameRecord> frames;
+    MeiChromaSampling chroma = MeiChromaSampling::yuv411;
     std::uint32_t declared_frames = 0;
     std::uint32_t duration_ms = 0;
     std::uint32_t declared_samples = 0;
