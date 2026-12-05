@@ -56,3 +56,18 @@ underruns. Both process media ledgers went to zero at teardown. A single
 post-teardown PSS sample window is not a leak trend or allocator return
 guarantee. No GPU memory or power figures were available on this host.
 The default is unchanged.
+
+## ThreadSanitizer: current fix candidate
+
+The `22e637e8` source tree ran all 15 registered standalone native
+tests under Linux GCC ThreadSanitizer with Highway disabled. The normal
+positive-media cases and ordinary output-callback contracts passed.
+Separately, the recorded 126-second opening was the unchanged input for
+a paired-worker pressure scenario: four workers, 32 video publications,
+32 PCM publications, 32 cancellations, no reported race, and zero
+reservations after the final owner retired.
+
+These tests cover the native core and its worker queue/ownership rules.
+Godot, the platform mixer, the render driver, Highway and Android were
+not instrumented in this TSan run. Separate Android Bionic and normal
+Highway CI check those implemented platform paths, not TSan equivalence.
