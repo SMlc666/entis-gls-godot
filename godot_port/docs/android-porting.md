@@ -69,6 +69,11 @@
 
 Godot 4.7 的完整 Android 导出还需要 Android SDK、Java SDK 和相同 Godot
 版本的导出模板。安装要求见 [Godot 4.7 Android 导出文档](https://docs.godotengine.org/en/4.7/tutorials/export/exporting_for_android.html)。
+在独立导出工作区启用 `rendering/textures/vram_compression/import_etc2_astc`
+并重新导入，再用 Android 预设导出。当前脚手架如果没启用该项，Godot 会拒绝
+导出。详见 [Godot Android 项目设置](https://docs.godotengine.org/en/latest/tutorials/platform/android/embedding_in_android_projects.html)。
+不要为处理导入失败清理真实资源或存档目录。
+
 下面的结果必须分开记录：
 
 1. **ELF/ABI**：NDK r28b 的 ARM64 GDExtension 已验证 C 导出和 16 KiB ELF 段对齐。该检查没有启动 Godot。

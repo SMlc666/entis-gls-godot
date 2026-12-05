@@ -25,8 +25,10 @@ process, renderer or device memory. It covers encoded source, working decode,
 known retained video/PCM, and the packed transfer. While a canceled open is still
 decoding a native audio unit, the next open waits for its reservation. The
 synchronous compatibility path is retained for older extensions and unsupported
-prefetch working sets. PCM is not streamed in this version, and device-level
-A/V sync, physical Android pause/resume and GPU/process memory still require measurement.
+prefetch working sets. Default playback still uses complete WAV clips;
+[Linux has an explicit streaming opt-in](mei-pcm-stream-prototype.md).
+Device-level A/V sync, physical Android pause/resume and GPU/process
+memory still require measurement.
 
 Asset-free checks: run tests/run_native_media_worker_smoke.sh for standalone
 threading and frame-order tests, and the native-codec allowlist for generated
