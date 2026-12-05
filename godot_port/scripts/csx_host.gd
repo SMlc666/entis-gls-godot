@@ -1568,6 +1568,8 @@ class HostSprite extends RefCounted:
 	var activation_curves: Array = [[], [], []]
 	var rev_center: Vector2i = Vector2i.ZERO
 	var size: Vector2i = Vector2i.ZERO
+	## Diagnostic only; not part of the persisted sprite fields.
+	var window_readback_omissions := 0
 	var z_order: int = 0
 	var filename: String = ""
 	var archive_hint: String = ""
@@ -2728,6 +2730,13 @@ class HostSprite extends RefCounted:
 				src_img = src.readback_bitmap_subtree().image if flags != null and (int(flags) & DRAW_SPRITE_SUBTREE) != 0 else src.image
 			elif frame > 0 and frame < src.animation_frames.size():
 				src_img = src.animation_frames[frame]
+		elif src is HostWindow and frame == 0:
+			var snapshot: NativeBitmapCompositor.Readback = src.readback_bitmap()
+			# Failed or over-budget reads leave the destination unchanged.
+			if snapshot.status != NativeBitmapCompositor.Status.OK or snapshot.image == null:
+				return 0
+			window_readback_omissions = snapshot.omitted_features
+			src_img = snapshot.image
 		elif src is HostResource:
 			if not src.image_frames.is_empty() and frame >= 0 and frame < src.image_frames.size():
 				src_img = src.image_frames[frame]
@@ -2984,6 +2993,26 @@ class HostWindow extends RefCounted:
 		host = p_host
 		if host != null and not host.runtime_shutdown:
 			host._register_runtime_member(&"windows", host.runtime_windows, self)
+
+	## Window DrawImage captures the logical display surface, not the raw
+	## background texture or an untransformed CG taken in isolation.
+	func readback_bitmap() -> NativeBitmapCompositor.Readback:
+		return NativeBitmapCompositor.compose(self, _describe_window_readback_layer)
+
+	func _describe_window_readback_layer(source: Variant, parent: Variant) -> NativeBitmapCompositor.Layer:
+		if source == self:
+			var surface := NativeBitmapCompositor.Layer.new()
+			surface.extent = viewport_size
+			surface.children = root_sprites
+			return surface
+		var sprite := source as HostSprite
+		if sprite == null:
+			return null
+		if parent == self:
+			if sprite.root_window != self or sprite.parent_sprite != null:
+				return null
+			return sprite._describe_bitmap_readback_layer(sprite, null)
+		return sprite._describe_bitmap_readback_layer(sprite, parent)
 
 	func add_sprite(z: int, spr: Variant) -> void:
 		if spr is HostSprite:
