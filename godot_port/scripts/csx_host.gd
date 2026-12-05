@@ -2999,6 +2999,8 @@ class HostWindow extends RefCounted:
 	var host: CsxHost
 	var viewport_size: Vector2i = Vector2i(800, 600)
 	var redraw_revision: int = 0
+	# Original Window keeps one visibility bit, separate from pointer input.
+	var cursor_visible: bool = false
 	var root_sprites: Array[HostSprite] = []
 	var fields: Dictionary = {}
 	var focused_sprite: HostSprite = null
@@ -3161,8 +3163,12 @@ class HostWindow extends RefCounted:
 					point.set_field("y", 0)
 		return 0
 
-	func show_cursor(_show_flag: int) -> int:
+	func show_cursor(show_flag: int = -1) -> int:
+		cursor_visible = show_flag != 0
 		return 0
+
+	func is_show_cursor() -> int:
+		return -1 if cursor_visible else 0
 
 	func set_optional_func_flag(_flag: int) -> int:
 		return 0

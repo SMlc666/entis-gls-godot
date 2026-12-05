@@ -131,7 +131,7 @@ func _run() -> void:
 	sprite.fields["scroll_vert_pos"] = 13
 	player._sync_host_window_canvas()
 	var vertical := wrapper.get_node_or_null("NativeScroll") as VSlider
-	_expect(vertical != null and vertical.value == 13 and vertical.max_value == 40 and vertical.has_focus(), "Same slider sprite changing axis must become vertical and retain focus")
+	_expect(vertical != null and vertical.value == 27 and vertical.max_value == 40 and vertical.has_focus(), "Same slider sprite changing axis must project top-origin 13 as Godot value 27 and retain focus")
 	if horizontal != null:
 		horizontal.value_changed.emit(5)
 		_expect(horizontal.get_parent() == null and sprite.fields["scroll_vert_pos"] == 13 and not host.has_pending_commands(), "Retired slider must not dispatch or mutate a new axis")

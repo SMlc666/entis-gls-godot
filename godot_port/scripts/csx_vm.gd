@@ -2917,7 +2917,9 @@ func _dispatch_window_method(win: CsxHostClass.HostWindow, method: String, args:
 			win.get_parameter(param)
 			return param if param is CsxInstance else 0
 		"ShowCursor":
-			return win.show_cursor(_to_int(args[0]) if args.size() > 0 else 0)
+			return win.show_cursor(_to_int(args[0]) if args.size() > 0 else -1)
+		"IsShowCursor":
+			return win.is_show_cursor()
 		"SetOptionalFuncFlag":
 			return win.set_optional_func_flag(_to_int(args[0]) if args.size() > 0 else 0)
 		"Lock":

@@ -39,6 +39,7 @@ case "$mode" in
       native_sprite_error_contract
       native_bitmap_compositor
       native_window_bitmap_readback
+      native_window_cursor
       native_canvas_layout
       native_sprite_methods
       native_sprite_pointer_hit

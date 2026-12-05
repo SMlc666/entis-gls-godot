@@ -487,6 +487,11 @@ func _process(delta: float) -> void:
 ## Godot supplies ticks in production. Headless replay can supply the same
 ## sequence of frame instants without changing script or asset data.
 func run_runtime_frame(delta: float, now_usec: int) -> void:
+	_run_runtime_frame(delta, now_usec)
+	_sync_native_cursor_visibility()
+
+
+func _run_runtime_frame(delta: float, now_usec: int) -> void:
 	_cleanup_abandoned_movie_owner()
 	_process_mei_movie(delta)
 	if not is_initialized:
@@ -2266,6 +2271,30 @@ static func _transformed_rect_covers_rect(
 	return true
 
 
+var _mouse_mode_before_native_window := -1
+var _native_cursor_mouse_mode := -1
+
+
+func _sync_native_cursor_visibility() -> void:
+	var cursor_window := vm.native_ui_host_window() if vm != null and not runtime_shutdown else null
+	var requested_mode := -1
+	if cursor_window != null and cursor_window.host == host:
+		requested_mode = Input.MOUSE_MODE_VISIBLE if cursor_window.cursor_visible else Input.MOUSE_MODE_HIDDEN
+	if requested_mode == _native_cursor_mouse_mode:
+		return
+	_native_cursor_mouse_mode = requested_mode
+	if DisplayServer.get_name() == "headless":
+		return
+	if requested_mode < 0:
+		if _mouse_mode_before_native_window >= 0:
+			Input.mouse_mode = _mouse_mode_before_native_window as Input.MouseMode
+			_mouse_mode_before_native_window = -1
+		return
+	if _mouse_mode_before_native_window < 0:
+		_mouse_mode_before_native_window = Input.mouse_mode
+	Input.mouse_mode = requested_mode as Input.MouseMode
+
+
 func _get_host_cursor_position() -> Vector2i:
 	return NativeCanvasLayout.logical_cursor(get_viewport_rect().size, get_global_mouse_position())
 
@@ -2974,6 +3003,7 @@ func _shutdown_runtime_session() -> void:
 	if runtime_shutdown:
 		return
 	runtime_shutdown = true
+	_sync_native_cursor_visibility()
 	# This player owns a terminal runtime session. Stop the scheduler before
 	# releasing the host graph so no queued input or deferred frame can resume it.
 	is_running = false

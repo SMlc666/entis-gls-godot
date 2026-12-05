@@ -107,3 +107,20 @@
     - **场景流转与无缝返回**：点击回想卡片后，触发宿主 `EnterRecollectMode`，清理当前 ADV 画布与文本，将执行权移交给 `ScenarioLoop(scenario_name)`。当场景执行完成或用户在菜单中选择“返回标题”时，触发 `LeaveRecollectMode`，自动无缝返回鉴赏窗口并恢复至所选主角标签页。
 
 另外检查过 [CUFFS](https://github.com/Senko-heart/CUFFS)：它是 Godot 小说引擎，但使用 `.gss` 剧本，无法直接执行此处的 CSX；截至检查时仓库未声明源码许可证，因此没有复制其代码。
+
+### 原版 Window 光标
+
+本作原版 PE 中，Window 方法表将 `ShowCursor` / `IsShowCursor` 绑定到
+`0x448AB0` / `0x448B50`（登记点 `0x447650` / `0x44765A`）。
+构造函数清零 `+0x5B4`；ShowCursor 缺省入参为 −1，显式 0 隐藏，其他整数显示；
+调用返回 0，查询返回脚本布尔值 0/−1。Windows 的光标回调（`0x446330`）读取
+该位，隐藏时走 `SetCursor(NULL)`。它不是输入开关，不捕获、不屏蔽鼠标，也不改写位置。
+真实 CSX 的 `PlayMovie` 在开播前 `0x5E38` 调用 ShowCursor(0)，结束后
+在 `0x60ED` 调用 ShowCursor(−1)。
+
+移植版由每个 HostWindow 保存该位，渲染适配器只投影 VM 当前显示窗口的状态；
+退出或无窗口时还原原 Godot 鼠标模式。剧情、标题和视频统一走这条投影路径，
+不是通过文件名或视频分支硬编码光标。运行 `native_window_cursor_smoke.gd`
+可测脚本返回约定；传给它只读真实游戏目录还会从 Title 启动原版 `PlayMovie`
+及真实 MEI，验证显示→隐藏→恢复。无图形时验证的是 Host 和投影请求，
+有图形时另检查 Godot 的平台模式及退出后还原。
