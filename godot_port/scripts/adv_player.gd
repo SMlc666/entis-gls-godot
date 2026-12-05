@@ -125,7 +125,6 @@ var host: CsxHostClass = null
 var vm: CsxVMReader = null
 var runtime_kernel := NativeRuntimeKernel.new()
 var settings_state = PlayerSettingsState.new()
-var native_config_needs_save := false
 const NATIVE_CONFIG_AUDIO := {
 	"bgm": ["volBgm", "SetBgmVolume"],
 	"se": ["volSe", "SetSeVolume"],
@@ -149,25 +148,7 @@ var adv_temp_materials: Dictionary[int, ShaderMaterial] = {}
 var message_label: RichTextLabel
 var title_label: Label
 
-# Config / Options Modal UI Nodes
-var config_panel: PanelContainer
-var is_config_open: bool = false
-var cfg_btn_window: TextureButton
-var cfg_btn_fullscreen: TextureButton
-var cfg_slider_bgm: HSlider
-var cfg_slider_se: HSlider
-var cfg_slider_system: HSlider
-var cfg_slider_voice: HSlider
-var cfg_slider_speed: HSlider
-var cfg_slider_auto_speed: HSlider
-var cfg_check_bgm: TextureButton
-var cfg_check_se: TextureButton
-var cfg_check_system: TextureButton
-var cfg_check_voice: TextureButton
-var cfg_btn_voice_details: TextureButton
-var is_voice_details_open: bool = false
-var voice_details_panel: PanelContainer
-var voice_char_buttons: Dictionary = {}
+# Legacy per-character audio state (independent of modal projection).
 var voice_char_mutes: Dictionary = {
 	"ID_SORA": false,
 	"ID_AKIRA": false,
@@ -179,9 +160,6 @@ var voice_char_mutes: Dictionary = {
 	"ID_RYOUHEI": false,
 	"ID_OTHER": false
 }
-var tex_sound_on_normal: Texture2D
-var tex_sound_on_checked: Texture2D
-var tex_sound_on_focus: Texture2D
 
 
 
@@ -723,8 +701,6 @@ func _is_story_paused() -> bool:
 	return (
 		not is_running
 		or is_backlog_open
-		or is_config_open
-		or is_voice_details_open
 		or is_appreciation_open
 		or (confirm_panel != null and confirm_panel.visible)
 		or (cg_fullscreen_panel != null and cg_fullscreen_panel.visible)
@@ -849,14 +825,6 @@ func _unhandled_input(event: InputEvent) -> void:
 				return
 			if cg_fullscreen_panel != null and cg_fullscreen_panel.visible:
 				_close_cg_fullscreen()
-				get_viewport().set_input_as_handled()
-				return
-			if is_voice_details_open:
-				_close_voice_details_modal()
-				get_viewport().set_input_as_handled()
-				return
-			if is_config_open:
-				_close_config_modal()
 				get_viewport().set_input_as_handled()
 				return
 			if is_appreciation_open:
@@ -3473,7 +3441,7 @@ func _native_story_menu_modal_active() -> bool:
 
 ## True means the verified native path owns this Story menu request. A
 ## temporarily unavailable control must not open a second Godot UI.
-func _try_open_native_story_menu(command_id: String) -> bool:
+func _try_open_native_story_menu(command_id: String, diagnose_unavailable: bool = false) -> bool:
 	if is_title_mode or not story_window_compositor_active or host == null or vm == null or vm.data_vars.size() <= 4:
 		return false
 	var native_entry: String = NativeUiModal.STORY_MENU.get(command_id, "")
@@ -3493,6 +3461,8 @@ func _try_open_native_story_menu(command_id: String) -> bool:
 	# Leave ambiguous, hidden, or disabled requests to the original UI. A
 	# Godot overlay must not bypass a restriction of the native control.
 	if targets.size() != 1:
+		if diagnose_unavailable:
+			push_warning("Original Story command %s has %d authored controls in the active window; expected exactly one." % [command_id, targets.size()])
 		return true
 	var sprite := targets[0]
 	var wrapper := host_sprite_controls.get(sprite.get_instance_id(), null) as Control
@@ -3504,6 +3474,8 @@ func _try_open_native_story_menu(command_id: String) -> bool:
 		# transition alpha. The original Story menu can be interactive while
 		# an ancestor is fading. An alternate entry uses the target's position.
 		_queue_host_sprite_command(sprite, _host_sprite_logical_center(sprite))
+	elif diagnose_unavailable and button == null:
+		push_warning("Original Story command %s has no projected control; no replacement UI is provided." % command_id)
 	return true
 
 
@@ -3845,28 +3817,6 @@ func _sync_fallback_audio_from_native() -> void:
 			settings_state.set_audio_volume(channel, float(config.get_field(NATIVE_CONFIG_AUDIO[channel][0])))
 
 
-func _set_fallback_audio_volume(channel: String, value: float) -> void:
-	if not is_finite(value):
-		return
-	var config := _native_audio_config(channel)
-	if config == null:
-		settings_state.set_audio_volume(channel, value)
-		return
-	var names: Array = NATIVE_CONFIG_AUDIO[channel]
-	var before := float(config.get_field(names[0]))
-	var desired := roundf(clampf(value, 0.0, 1.0) * 256.0) / 256.0
-	if not is_equal_approx(before, desired):
-		var result := vm.call_function_sync(names[1], [desired], 100_000)
-		var observed: Variant = config.get_field(names[0])
-		if not result.get("ok", false) or not (observed is int or observed is float) or not is_equal_approx(float(observed), desired):
-			push_warning("Native volume update failed for %s: %s" % [channel, result.get("error", "value not applied")])
-			_apply_config_state(false)
-			return
-		native_config_needs_save = true
-	settings_state.set_audio_volume(channel, desired)
-	_apply_config_state(false)
-
-
 func _apply_audio_channel(channel: String, fallback_player: AudioStreamPlayer) -> void:
 	var volume := settings_state.audio_volume(channel)
 	var muted := settings_state.is_muted(channel)
@@ -3889,70 +3839,11 @@ func _apply_audio_channel(channel: String, fallback_player: AudioStreamPlayer) -
 
 func _apply_config_state(apply_audio: bool = true) -> void:
 	steps_per_frame = settings_state.message_speed()
-	if cfg_slider_bgm != null:
-		cfg_slider_bgm.step = (1.0 / 256.0) if _native_audio_config("bgm") != null else 0.02
-		cfg_slider_bgm.set_value_no_signal(settings_state.audio_volume("bgm"))
-	if cfg_slider_se != null:
-		cfg_slider_se.step = (1.0 / 256.0) if _native_audio_config("se") != null else 0.02
-		cfg_slider_se.set_value_no_signal(settings_state.audio_volume("se"))
-	if cfg_slider_system != null:
-		cfg_slider_system.step = (1.0 / 256.0) if _native_audio_config("system") != null else 0.02
-		cfg_slider_system.set_value_no_signal(settings_state.audio_volume("system"))
-	if cfg_slider_voice != null:
-		cfg_slider_voice.step = (1.0 / 256.0) if _native_audio_config("voice") != null else 0.02
-		cfg_slider_voice.set_value_no_signal(settings_state.audio_volume("voice"))
-	if cfg_slider_speed != null:
-		cfg_slider_speed.set_value_no_signal(float(settings_state.message_speed()))
-	if cfg_slider_auto_speed != null:
-		cfg_slider_auto_speed.set_value_no_signal(settings_state.auto_delay_seconds())
 	if apply_audio:
 		_apply_audio_channel("BGM", bgm_player)
 		_apply_audio_channel("SE", se_player)
 		_apply_audio_channel("SYSTEM", system_player)
 		_apply_audio_channel("VOICE", voice_player)
-	_refresh_mute_indicators()
-
-
-func _refresh_mute_indicators() -> void:
-	if cfg_check_bgm != null:
-		cfg_check_bgm.modulate = Color(0.5, 0.5, 0.5, 1.0) if settings_state.is_muted("bgm") else Color.WHITE
-	if cfg_check_se != null:
-		cfg_check_se.modulate = Color(0.5, 0.5, 0.5, 1.0) if settings_state.is_muted("se") else Color.WHITE
-	if cfg_check_system != null:
-		cfg_check_system.modulate = Color(0.5, 0.5, 0.5, 1.0) if settings_state.is_muted("system") else Color.WHITE
-	if cfg_check_voice != null:
-		cfg_check_voice.modulate = Color(0.5, 0.5, 0.5, 1.0) if settings_state.is_muted("voice") else Color.WHITE
-
-
-func _toggle_bgm_mute() -> void:
-	settings_state.set_muted("bgm", not settings_state.is_muted("bgm"))
-	_apply_audio_channel("BGM", bgm_player)
-	_refresh_mute_indicators()
-
-
-func _toggle_se_mute() -> void:
-	settings_state.set_muted("se", not settings_state.is_muted("se"))
-	_apply_audio_channel("SE", se_player)
-	_refresh_mute_indicators()
-
-
-func _toggle_system_mute() -> void:
-	settings_state.set_muted("system", not settings_state.is_muted("system"))
-	_apply_audio_channel("SYSTEM", system_player)
-	_refresh_mute_indicators()
-
-
-func _toggle_voice_mute() -> void:
-	settings_state.set_muted("voice", not settings_state.is_muted("voice"))
-	_apply_audio_channel("VOICE", voice_player)
-	_refresh_mute_indicators()
-
-
-func _on_config_default_pressed() -> void:
-	settings_state.reset_defaults()
-	for channel: String in NATIVE_CONFIG_AUDIO:
-		_set_fallback_audio_volume(channel, settings_state.audio_volume(channel))
-	_apply_config_state()
 
 
 func _restore_player_settings() -> void:
@@ -3961,34 +3852,12 @@ func _restore_player_settings() -> void:
 	settings_state.restore(values)
 	var character_mutes: Variant = values.get("voice_char_mutes")
 	if character_mutes is Dictionary:
-		# Voice filtering is runtime state even when its fallback controls
-		# have never been built.
+		# Preserve existing player audio preferences without constructing UI.
 		for char_id in voice_char_mutes:
 			var muted: Variant = character_mutes.get(char_id)
 			if muted is bool:
 				voice_char_mutes[char_id] = muted
 				host.voice_char_mutes[char_id] = muted
-
-
-func _persist_player_settings() -> void:
-	if host == null:
-		return
-	if native_config_needs_save and vm != null:
-		var config: Variant = vm.globals_by_name.get("cnfObj")
-		# SaveConfigData uses the same host SaveObject route. Check the actual
-		# persistence result rather than assuming the CSX wrapper returned it.
-		if config is CsxVMReader.CsxInstance and host.save_object_file("config.dat", config):
-			native_config_needs_save = false
-		else:
-			push_warning("Native config could not be persisted: " + host.last_error)
-	var values := settings_state.to_dictionary()
-	values["voice_char_mutes"] = voice_char_mutes
-	host.write_save_atomically(host.get_save_path("player-settings.json"), JSON.stringify(values))
-
-
-func _notification(what: int) -> void:
-	if what == NOTIFICATION_WM_CLOSE_REQUEST and is_config_open:
-		_persist_player_settings()
 
 
 func _exit_tree() -> void:
@@ -4074,27 +3943,9 @@ func _disconnect_host_callback(signal_name: String, method_name: String) -> void
 
 
 func _open_config_modal() -> void:
-	# Prefer the original Story menu when it is ready. Never stack this
-	# fallback writer over an active native Config or Save/Load window.
-	if _native_story_menu_modal_active() or _native_stack_contains("ConfigWindow::run") or _try_open_native_story_menu("ID_CONFIG"):
+	if _native_story_menu_modal_active() or _native_stack_contains("ConfigWindow::run") or _try_open_native_story_menu("ID_CONFIG", true):
 		return
-	if config_panel == null:
-		_build_config_ui()
-		_apply_config_skin()
-	_sync_fallback_audio_from_native()
-	_apply_config_state()
-	is_config_open = true
-	config_panel.visible = true
-	print("[AdvPlayer] Opened project-owned Config fallback modal.")
-
-
-func _close_config_modal() -> void:
-	if config_panel == null:
-		return
-	_persist_player_settings()
-	is_config_open = false
-	config_panel.visible = false
-	print("[AdvPlayer] Closed project-owned Config fallback modal.")
+	push_warning("Original Story ConfigWindow is unavailable; no replacement settings UI is provided.")
 
 
 func _exit_title_to_game() -> void:
@@ -4157,152 +4008,6 @@ func _on_home_button_pressed() -> void:
 		_show_confirm_dialog("确定要退出场景回想吗？", _end_scene_recollection)
 	else:
 		_show_confirm_dialog("确定要返回标题画面吗？未保存的进度将会丢失。", _show_title_screen)
-
-
-# ==============================================================================
-# Voice Volume Details Sub-Window (ID_PAGE_VOICE_DETAILS)
-# ==============================================================================
-
-func _build_voice_details_ui() -> void:
-	voice_details_panel = PanelContainer.new()
-	voice_details_panel.name = "VoiceDetailsPanel"
-	voice_details_panel.z_index = config_panel.z_index if config_panel != null else 4096
-	voice_details_panel.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
-	voice_details_panel.visible = false
-	voice_details_panel.mouse_filter = Control.MOUSE_FILTER_STOP
-
-	var overlay_style := StyleBoxFlat.new()
-	overlay_style.bg_color = Color(0, 0, 0, 0.45)
-	voice_details_panel.add_theme_stylebox_override("panel", overlay_style)
-	add_child(voice_details_panel)
-
-	# Container box 335 x 179 centered
-	var win_box := Control.new()
-	win_box.name = "VoiceDetailsBox"
-	win_box.anchor_left = 0.5
-	win_box.anchor_right = 0.5
-	win_box.anchor_top = 0.5
-	win_box.anchor_bottom = 0.5
-	win_box.offset_left = -167.0
-	win_box.offset_right = 168.0
-	win_box.offset_top = -89.0
-	win_box.offset_bottom = 90.0
-	voice_details_panel.add_child(win_box)
-
-	var bg_rect := TextureRect.new()
-	bg_rect.name = "VoiceDetailsBg"
-	bg_rect.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
-	bg_rect.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
-	win_box.add_child(bg_rect)
-
-	# Close button at top right
-	var close_btn := TextureButton.new()
-	close_btn.name = "ID_CLOSE"
-	close_btn.position = Vector2(310, 4)
-	close_btn.size = Vector2(16, 17)
-	close_btn.pressed.connect(_close_voice_details_modal)
-	win_box.add_child(close_btn)
-
-	var char_defs := [
-		{"id": "ID_SORA", "pos": Vector2(128, 13)},
-		{"id": "ID_AKIRA", "pos": Vector2(290, 13)},
-		{"id": "ID_NAO", "pos": Vector2(128, 43)},
-		{"id": "ID_KAZUHA", "pos": Vector2(290, 43)},
-		{"id": "ID_MOTOKA", "pos": Vector2(128, 73)},
-		{"id": "ID_KOZUE", "pos": Vector2(290, 73)},
-		{"id": "ID_YAHIRO", "pos": Vector2(128, 103)},
-		{"id": "ID_RYOUHEI", "pos": Vector2(290, 103)},
-		{"id": "ID_OTHER", "pos": Vector2(128, 133)},
-	]
-	voice_char_buttons.clear()
-	for cd in char_defs:
-		var btn := TextureButton.new()
-		btn.name = cd["id"]
-		btn.position = cd["pos"]
-		btn.size = Vector2(37, 27)
-		btn.pressed.connect(_toggle_character_voice.bind(cd["id"]))
-		win_box.add_child(btn)
-		voice_char_buttons[cd["id"]] = btn
-
-
-func _apply_voice_details_skin() -> void:
-	if host == null or voice_details_panel == null:
-		return
-	var res_mgr := CsxHostClass.HostResourceManager.new(host)
-	if res_mgr.load_resource("frame.noa") != 1:
-		return
-
-	var win_box: Control = voice_details_panel.find_child("VoiceDetailsBox", true, false)
-	if win_box == null:
-		return
-
-	var bg_rect: TextureRect = win_box.find_child("VoiceDetailsBg", true, false)
-	var bg_res := host.load_image("FRM_0231.eri", res_mgr.loaded_archive_name)
-	if bg_res.get("ok", false) and bg_res.get("texture") != null and bg_rect != null:
-		bg_rect.texture = bg_res["texture"]
-
-	var close_btn: TextureButton = win_box.find_child("ID_CLOSE", true, false)
-	if close_btn != null:
-		var st_close: Dictionary = res_mgr.skin_styles.get("ID_BTN_ADV_CLOSE", {})
-		var n_c := res_mgr._resolve_skin_image(st_close.get("normal", ""))
-		var f_c := res_mgr._resolve_skin_image(st_close.get("focus", ""))
-		if n_c.has("texture"): close_btn.texture_normal = n_c["texture"]
-		if f_c.has("texture"): close_btn.texture_hover = f_c["texture"]
-
-	var st_snd: Dictionary = res_mgr.skin_styles.get("ID_BTN_CONFIG_SOUND_ON", {})
-	var snd_normal := res_mgr._resolve_skin_image(st_snd.get("normal", ""))
-	var snd_focus := res_mgr._resolve_skin_image(st_snd.get("focus", ""))
-	var snd_pushed := res_mgr._resolve_skin_image(st_snd.get("pushed", ""))
-	if snd_normal.has("texture"): tex_sound_on_normal = snd_normal["texture"]
-	if snd_focus.has("texture"): tex_sound_on_focus = snd_focus["texture"]
-	if snd_pushed.has("texture"): tex_sound_on_checked = snd_pushed["texture"]
-
-	for char_id in voice_char_buttons:
-		var btn: TextureButton = voice_char_buttons[char_id]
-		if btn != null:
-			if tex_sound_on_normal != null: btn.texture_normal = tex_sound_on_normal
-			if tex_sound_on_focus != null: btn.texture_hover = tex_sound_on_focus
-			if tex_sound_on_checked != null: btn.texture_pressed = tex_sound_on_checked
-			_update_voice_char_button_visual(char_id)
-
-
-func _open_voice_details_modal() -> void:
-	if voice_details_panel == null:
-		_build_voice_details_ui()
-		_apply_voice_details_skin()
-	is_voice_details_open = true
-	voice_details_panel.visible = true
-	for char_id in voice_char_buttons:
-		_update_voice_char_button_visual(char_id)
-	print("[AdvPlayer] Opened native Voice Details Window.")
-
-
-func _close_voice_details_modal() -> void:
-	if voice_details_panel == null:
-		return
-	is_voice_details_open = false
-	voice_details_panel.visible = false
-	print("[AdvPlayer] Closed native Voice Details Window.")
-
-
-func _toggle_character_voice(char_id: String) -> void:
-	var cur_val: bool = voice_char_mutes.get(char_id, false)
-	voice_char_mutes[char_id] = not cur_val
-	if host != null:
-		host.voice_char_mutes[char_id] = not cur_val
-	_update_voice_char_button_visual(char_id)
-	print("[AdvPlayer] Voice for %s set to %s" % [char_id, "MUTED" if voice_char_mutes[char_id] else "ACTIVE"])
-
-
-func _update_voice_char_button_visual(char_id: String) -> void:
-	var btn: TextureButton = voice_char_buttons.get(char_id, null)
-	if btn == null:
-		return
-	var is_muted: bool = voice_char_mutes.get(char_id, false)
-	if is_muted:
-		btn.modulate = Color(0.35, 0.35, 0.35, 0.8)
-	else:
-		btn.modulate = Color(1.0, 1.0, 1.0, 1.0)
 
 
 # ==============================================================================

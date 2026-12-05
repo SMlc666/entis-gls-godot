@@ -109,12 +109,12 @@ func _run() -> void:
 		var failure_message := "Original ConfigWindow page geometry changed: position=%s size=%s" % [str(config_page_wrapper.position), str(config_page_wrapper.size)]
 		await _fail_after_cleanup(player, save_dir, original_hashes, failure_message)
 		return
-	if player.is_title_mode or player.is_config_open:
+	if player.is_title_mode or _has_replacement_settings(player):
 		await _fail_after_cleanup(player, save_dir, original_hashes, "Story ID_CONFIG must use the original CSX ConfigWindow, not the title or project-owned fallback state")
 		return
 
 	player._open_config_modal()
-	if player.is_config_open or player.config_panel != null:
+	if _has_replacement_settings(player):
 		await _fail_after_cleanup(player, save_dir, original_hashes, "Project fallback must not open over the active native ConfigWindow")
 		return
 
@@ -234,7 +234,7 @@ func _exercise_native_voice_details(
 	var values: Variant = config_state.get_field("voiceDetails")
 	if (_stack_has(player.vm.call_stack, "ConfigWindow::voiceDetails")
 		or not _stack_has(player.vm.call_stack, NATIVE_CONFIG_RUN)
-		or not config_page.is_enabled or not bgm_slider.editable or player.config_panel != null):
+		or not config_page.is_enabled or not bgm_slider.editable or _has_replacement_settings(player)):
 		return "A quick viewport Esc must close only original Voice Details and thaw its parent (pc=%d wait=%s owner=%d stack=%s)" % [
 			player.vm.ip, player.host.is_waiting_input, player.host._native_config_cancel_owner, _stack_names(player.vm.call_stack)
 		]
@@ -364,3 +364,6 @@ func _cleanup(player: Node, save_dir: String) -> void:
 func _fail(message: String) -> void:
 	printerr("FAIL ", message)
 	quit(1)
+
+func _has_replacement_settings(player: Node) -> bool:
+	return player.find_child("ConfigModal", true, false) != null or player.find_child("VoiceDetailsPanel", true, false) != null

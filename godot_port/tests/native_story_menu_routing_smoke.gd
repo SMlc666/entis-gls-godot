@@ -166,3 +166,6 @@ func _finish(error: String, command: String = "", page: String = "") -> void:
 		return
 	print("PASS Story alternate %s entry uses one original HostWindow command and shows %s without fallback overlay" % [command, page])
 	quit(0)
+
+func _has_replacement_settings() -> bool:
+	return player.find_child("ConfigModal", true, false) != null or player.find_child("VoiceDetailsPanel", true, false) != null
