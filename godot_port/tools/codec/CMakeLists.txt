@@ -88,6 +88,10 @@ endif()
 
 if(YZK_CODEC_CORE_TESTS)
   enable_testing()
+  # This is a normal static-library client: no private include or compiler flags.
+  add_executable(codec_public_consumer_test core/tests/public_consumer_test.cc)
+  target_link_libraries(codec_public_consumer_test PRIVATE yzk_codec_core)
+  add_test(NAME codec_public_consumer COMMAND codec_public_consumer_test)
   add_executable(codec_shading_test core/tests/shading_test.cc)
   target_link_libraries(codec_shading_test PRIVATE yzk_codec_core)
   add_test(NAME codec_shading_parity COMMAND codec_shading_test)
@@ -100,10 +104,12 @@ if(YZK_CODEC_CORE_TESTS)
   add_executable(codec_valid_corpus_test core/tests/valid_corpus_test.cc)
   target_link_libraries(codec_valid_corpus_test PRIVATE yzk_codec_core)
   add_test(NAME codec_valid_corpus_properties COMMAND codec_valid_corpus_test)
+  add_custom_target(codec_core_check_targets DEPENDS codec_public_consumer_test
+    codec_shading_test codec_container_test codec_decode_test codec_valid_corpus_test)
   add_executable(codec_core_benchmark core/tests/core_benchmark.cc)
   target_link_libraries(codec_core_benchmark PRIVATE yzk_codec_core)
   if(YZK_CODEC_SANITIZERS)
-    foreach(test IN ITEMS codec_shading_test codec_container_test codec_decode_test codec_valid_corpus_test)
+    foreach(test IN ITEMS codec_public_consumer_test codec_shading_test codec_container_test codec_decode_test codec_valid_corpus_test)
       target_compile_options(${test} PRIVATE
         -g -O1 -fno-omit-frame-pointer -fno-pie
         -fsanitize=address,undefined -fno-sanitize-recover=all)

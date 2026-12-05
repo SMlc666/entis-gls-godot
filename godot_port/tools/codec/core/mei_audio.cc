@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "mei_audio.h"
-#include "limits.h"
+#include "codec_limits.h"
 #include "pcm_output.h"
 #include "vendor/arc_memory.h"
 

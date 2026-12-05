@@ -43,8 +43,7 @@ cmake -S "$project_dir/tools/codec" -B "$build_dir" \
 cmake --build "$build_dir" --target yzk_codec --parallel "${YOSUGA_BUILD_JOBS:-4}"
 
 if [[ "$core_tests" == 1 ]]; then
-  cmake --build "$build_dir" --target codec_shading_test codec_container_test \
-    codec_decode_test codec_valid_corpus_test --parallel "${YOSUGA_BUILD_JOBS:-4}"
+  cmake --build "$build_dir" --target codec_core_check_targets --parallel "${YOSUGA_BUILD_JOBS:-4}"
   (cd "$build_dir" && ctest --output-on-failure --timeout 90)
 fi
 

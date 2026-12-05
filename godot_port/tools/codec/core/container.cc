@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "container.h"
-#include "limits.h"
+#include "codec_limits.h"
 
 #include <algorithm>
 #include <cstring>

@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "mei_frame.h"
-#include "limits.h"
+#include "codec_limits.h"
 #include "../defined_integer.h"
 #include "../mei_legacy_math.h"
 

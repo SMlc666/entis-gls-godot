@@ -14,7 +14,7 @@
 #include <vector>
 
 #include "codec/core/container.h"
-#include "codec/core/limits.h"
+#include "codec/core/codec_limits.h"
 #include "codec/core/shading.h"
 #include "codec/core/erisan.h"
 #include "codec/core/mei_audio.h"

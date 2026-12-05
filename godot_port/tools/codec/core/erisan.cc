@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "erisan.h"
-#include "limits.h"
+#include "codec_limits.h"
 
 #include "../erisan_literal_encoder.h"
 #include "dec/entis/common/erisan_decoder.h"
