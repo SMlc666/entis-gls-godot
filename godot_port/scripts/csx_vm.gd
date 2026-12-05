@@ -238,12 +238,16 @@ static func is_truthy(val: Variant) -> bool:
 	return true
 
 
+const INLINE_STRING_CACHE_ENTRIES := 4096
+const INLINE_STRING_CACHE_MAX_UNITS := 128
+var _inline_strings: Dictionary[int, String] = {}
 var _image := PackedByteArray()
 var image: PackedByteArray:
 	get:
 		return _image
 	set(value):
 		_image = value
+		_inline_strings.clear()
 		instruction_starts = PackedInt32Array()
 		_image_validation_attempted = false
 		_image_validation_error = ""
@@ -350,6 +354,7 @@ func shutdown_runtime() -> void:
 	host_confirmation_resolved = false
 	host_confirmation_result = 0
 	_image = PackedByteArray()
+	_inline_strings.clear()
 	const_strings.clear()
 	instruction_starts = PackedInt32Array()
 	_image_validation_attempted = false
@@ -3119,46 +3124,51 @@ func _read_string() -> String:
 	if length < 0:
 		last_error = "字符串长度标记无效：%d" % length
 		return ""
-	if length > CsxBytecodeReader.MAX_STRING_UNITS or length * 2 > image.size() - ip:
+	if length > CsxBytecodeReader.MAX_STRING_UNITS or length * 2 > _image.size() - ip:
 		last_error = "字符串长度超出 image 区段范围：%d" % length
 		return ""
-	var raw := image.slice(ip, ip + length * 2)
+	var start := ip
 	ip += length * 2
-	return raw.get_string_from_utf16()
+	if _inline_strings.has(start):
+		return _inline_strings[start]
+	var decoded := _image.slice(start, ip).get_string_from_utf16()
+	if length <= INLINE_STRING_CACHE_MAX_UNITS and _inline_strings.size() < INLINE_STRING_CACHE_ENTRIES:
+		_inline_strings[start] = decoded
+	return decoded
 
 
 func _read_u8() -> int:
-	if ip < 0 or ip >= image.size():
+	if ip < 0 or ip >= _image.size():
 		last_error = "指令缺少 1 字节操作数 @ 0x%X" % ip
 		return 0
-	var value := image[ip]
+	var value := _image[ip]
 	ip += 1
 	return value
 
 
 func _read_u16() -> int:
-	if ip < 0 or image.size() - ip < 2:
+	if ip < 0 or _image.size() - ip < 2:
 		last_error = "指令缺少 2 字节操作数 @ 0x%X" % ip
 		return 0
-	var value := image.decode_u16(ip)
+	var value := _image.decode_u16(ip)
 	ip += 2
 	return value
 
 
 func _read_s32() -> int:
-	if ip < 0 or image.size() - ip < 4:
+	if ip < 0 or _image.size() - ip < 4:
 		last_error = "指令缺少 4 字节操作数 @ 0x%X" % ip
 		return 0
-	var value := image.decode_s32(ip)
+	var value := _image.decode_s32(ip)
 	ip += 4
 	return value
 
 
 func _read_double() -> float:
-	if ip < 0 or image.size() - ip < 8:
+	if ip < 0 or _image.size() - ip < 8:
 		last_error = "指令缺少 8 字节实数操作数 @ 0x%X" % ip
 		return 0.0
-	var value := image.decode_double(ip)
+	var value := _image.decode_double(ip)
 	ip += 8
 	return value
 
@@ -3200,7 +3210,7 @@ func _throw_script_exception(code: int, message: String) -> bool:
 func _is_valid_instruction_target(target: int) -> bool:
 	if not _ensure_image_validated():
 		return false
-	if target < 0 or target >= image.size():
+	if target < 0 or target >= _image.size():
 		return false
 	return _is_instruction_boundary(target)
 

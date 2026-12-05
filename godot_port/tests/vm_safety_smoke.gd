@@ -46,6 +46,21 @@ func _run() -> void:
 	vm.ip = 0
 	vm.last_error = ""
 	_check(vm._read_string().is_empty() and not vm.last_error.is_empty(), "out-of-range conststr reference must fail explicitly", failures)
+	# The short literal at one offset is decoded once per immutable image.
+	var first_literal := PackedByteArray()
+	_append_s32(first_literal, 2)
+	first_literal.append_array("桜光".to_utf16_buffer())
+	vm.image = first_literal
+	vm.last_error = ""
+	for pass_index in range(2):
+		vm.ip = 0
+		_check(vm._read_string() == "桜光" and vm.ip == 8, "inline UTF-16 cache hit must preserve result and IP", failures)
+	var replacement := PackedByteArray()
+	_append_s32(replacement, 2)
+	replacement.append_array("新規".to_utf16_buffer())
+	vm.image = replacement
+	vm.ip = 0
+	_check(vm._read_string() == "新規" and vm.ip == 8, "cached literal must not leak across replacement image", failures)
 	# The startup boundary scan need not materialize debug operands, but it
 	# must still use the same span checks and leave full decoding untouched.
 	var literal := PackedByteArray([2, 0, 6])
