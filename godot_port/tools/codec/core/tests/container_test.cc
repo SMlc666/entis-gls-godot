@@ -46,16 +46,15 @@ int main() {
     using namespace yzk::codec;
 
 #if defined(YZK_CODEC_LOT_CORE_API)
+    // Every geometry residue is admitted; a real packet must still prove
+    // that it carries a complete grid rather than an old half-tile stream.
     for (std::size_t tail = 0; tail < 16; ++tail) {
-        const bool qualified = tail == 0 || tail >= 9;
-        const auto rgb444 = MeiChromaSampling::yuv444;
-        const auto rgb411 = MeiChromaSampling::yuv411;
-        CHECK(lot::LotMovie::admits_canvas(48 + tail, 64, rgb444) == qualified);
-        CHECK(lot::LotMovie::admits_canvas(96, 64 + tail, rgb444) == qualified);
-        CHECK(lot::LotMovie::admits_canvas(48 + tail, 64 + tail, rgb411));
+        CHECK(lot::LotMovie::admits_canvas(48 + tail, 64));
+        CHECK(lot::LotMovie::admits_canvas(96, 64 + tail));
+        CHECK(lot::LotMovie::admits_canvas(48 + tail, 64 + tail));
     }
-    CHECK(lot::LotMovie::admits_canvas(512, 288, MeiChromaSampling::yuv444));
-    CHECK(!lot::LotMovie::admits_canvas(513, 288, MeiChromaSampling::yuv411));
+    CHECK(lot::LotMovie::admits_canvas(512, 288));
+    CHECK(!lot::LotMovie::admits_canvas(513, 288));
 #endif
 
     const auto eri = make_eri();

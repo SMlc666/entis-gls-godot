@@ -2,13 +2,14 @@
 extends "res://tests/native_mei_video_only_smoke.gd"
 
 const WITNESSES := "res://tests/codec_golden/"
+const COMPLETE_GRID_WITNESS := "reference_sdk_lot_complete_grid_v1.json"
 const FILTERS := [0, 1024, 2048, 3072]
 
 
 func _find_case(sha: String) -> Dictionary:
 	for manifest in ["reference_sdk_formats_v1.json", "reference_sdk_lot_geometry_v1.json",
 			"reference_sdk_lot_soundtrack_v1.json", "reference_sdk_lot_expanded_rgb_v1.json",
-			"reference_sdk_lot_expanded_rgba_v1.json"]:
+			"reference_sdk_lot_expanded_rgba_v1.json", COMPLETE_GRID_WITNESS]:
 		var parsed: Variant = JSON.parse_string(FileAccess.get_file_as_string(WITNESSES + manifest))
 		if not parsed is Dictionary:
 			continue
@@ -40,6 +41,10 @@ func _run() -> void:
 		args = PackedStringArray([mounted])
 	for fixture: String in args:
 		var sha := FileAccess.get_sha256(fixture)
+		if _is_stock_short_grid(sha):
+			await _exercise_short_grid(fixture)
+			_check(sha == FileAccess.get_sha256(fixture), "short LOT source unchanged")
+			continue
 		var witness := _find_case(sha)
 		if witness.is_empty():
 			printerr("Not a pinned SDK LOT fixture: ", fixture.get_file())
@@ -51,6 +56,36 @@ func _run() -> void:
 	if not failed:
 		print("PASS LOT exact original pixels and authored seeks through AdvPlayer, native stream only for audio")
 	quit(int(failed))
+
+
+func _is_stock_short_grid(sha: String) -> bool:
+	var parsed: Variant = JSON.parse_string(FileAccess.get_file_as_string(WITNESSES + COMPLETE_GRID_WITNESS))
+	if parsed is Dictionary:
+		for row in parsed.get("legacy_short", []):
+			if row.get("sha256") == sha:
+				return true
+	return false
+
+
+func _exercise_short_grid(fixture: String) -> void:
+	var player := FixturePlayer.new()
+	player.game_dir = fixture.get_base_dir()
+	root.add_child(player)
+	var owner := Host.HostSprite.new(9, player.host)
+	var opening := owner.begin_background_movie_open(fixture.get_file(), 0)
+	var deadline := Time.get_ticks_usec() + 3_000_000
+	while opening != null and not opening.resolved and Time.get_ticks_usec() < deadline:
+		player._advance_background_movie_open()
+		await create_timer(0.002).timeout
+	_check(opening != null and opening.resolved and owner.finish_background_movie_open(opening) == 0,
+		"stock short LOT fails the actual deferred open")
+	_check(player.mei_movie_last_decode_error.contains("lacks a complete lapped grid")
+		and player.displayed.is_empty() and player.mei_movie_open_path.is_empty(),
+		"generic 4:4:4 dimension is allowed but the incomplete anchor publishes nothing")
+	player._shutdown_runtime_session()
+	player.queue_free()
+	await process_frame
+	await create_timer(0.08).timeout
 
 
 func _exercise_lot(fixture: String, witness: Dictionary, flags: int) -> void:

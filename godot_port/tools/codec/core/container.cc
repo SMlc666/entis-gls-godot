@@ -565,12 +565,8 @@ bool validate_mei_size(
         || (profile == MeiIndexProfile::native_preview && lot_research)
 #endif
         ;
-    if (guarded_lot && lot::LotMovie::has_ambiguous_tail(width, height, chroma)) {
-        error = lot::LotMovie::kAmbiguousTailMessage;
-        return false;
-    }
     if (guarded_lot
-        && (!lot::LotMovie::admits_canvas(width, height, chroma)
+        && (!lot::LotMovie::admits_canvas(width, height)
             || (sound_info && read_u32_le(data + sound_info->offset + 16) != 32000))) {
         error = "Guarded LOT requires a qualified RGB/RGBA canvas up to 512×512 and optional mono 32 kHz PCM16.";
         return false;

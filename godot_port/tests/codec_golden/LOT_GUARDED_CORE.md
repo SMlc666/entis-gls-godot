@@ -15,21 +15,17 @@ vendor SDK dependency. The SDK authors and checks the private controls.
   views, not caller-supplied offsets, flags or dimensions.
 - RGB/RGBA, 4:1:1/4:4:4, top-down, up to 512 pixels per axis.
   Odd width and height work separately or together in both layouts,
-  with and without Alpha. In 4:4:4 only, a final 1–8 pixels on
-  either axis remain gated. ERISA 1.07e's encoder groups eight-pixel
-  units into pairs with floor division for 4:4:4, while its decoder
-  rounds directly to sixteen pixels. For example, 53×64 RGBA,
-  56×64 RGBA, and 96×71 RGBA are writable by the SDK, but the bounded
-  reader cannot recover a full lapped grid. The compiled SDK's frame
-  API returning success is insufficient. With visible dimensions
-  53×64 RGBA its decoder grid asks for 25,600 symbols and requests more
-  data after the packet ends; the encoder grid consumes 20,480 symbols
-  and finishes with only normal bit padding. With 96×71 RGBA the two
-  counts are 43,008 and 35,840. The independent SDK entropy witness sees
-  the complete latter runs without an EOF read. The port does not fill
-  the missing blocks with guessed coefficients. Aligned or 9–15-pixel edge controls
-  remain supported. This does not restrict 4:1:1 or ordinary DCT.
-  Lapped I
+  with and without Alpha, including 4:4:4 on a final 1–8 pixels if the
+  actual anchor packet contains its full lapped coefficient grid.
+  ERISA 1.07e's stock encoder groups eight-pixel units into pairs with
+  floor division for 4:4:4, while its decoder rounds directly to sixteen
+  pixels. On 53×64 RGBA, for example, the encoder writes 20,480 symbols;
+  the SDK decoder asks for 25,600 and attempts to read after EOF.
+  Previously these dimensions were blocked outright. The port now
+  verifies the actual complete grid and legal zero flush padding;
+  it opens complete files and rejects incomplete stock anchors before
+  publishing any image. No data is guessed or borrowed from another
+  packet. Lapped I
   anchor packets and ordinary DCT P/B delta packets are the
   qualified combination. The typed packet transform, picture order and
   lengths come from the validated snapshot. The input starts with I
@@ -76,6 +72,22 @@ cmake -S ../../tools/codec -B "$LOT_BUILD" \
 cmake --build "$LOT_BUILD"
 ctest --test-dir "$LOT_BUILD" --output-on-failure
 ```
+
+### Complete and short 4:4:4 grids
+
+Use two SDK encoder builds. The default generator is stock. Build an
+additional test-only generator with `ENTIS_ORACLE_FULL_LOT_GRID=1` and
+`build_format_feasibility.sh`, and pass it as `--complete-grid-generator`
+alongside the stock `--generator`. This replaces only the encoder's
+geometry calculation. The independent SDK decoder is unchanged except
+for the already documented explicit zero motion guard. The harness
+checks complete anchors with 1- or 8-pixel tails on either or both axes,
+RGB and RGBA, aligned and wider-edge controls, and I/P/B playback with
+all three filters. It also checks four stock outputs that lack the full
+grid. Their exact hashes are pinned, but no PCM, pixels, SDK executable,
+or encoded bytes are checked in. Both types are exercised through the
+default Godot player by passing the privately generated `.mei` fixtures
+to `native_lot_sdk_preview_smoke.gd`.
 
 The guarded call uses a smaller-than-quoted memory limit as a refusal
 check on each ordinary SDK positive, then frees its input buffer after

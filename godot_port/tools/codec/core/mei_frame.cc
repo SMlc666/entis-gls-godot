@@ -199,6 +199,18 @@ bool decode_mei_i_frame_coefficients(const uint8_t *frame, size_t frame_size,
             coefficients.push_back(yzk::wrap_s8(symbol));
         }
     }
+    if (required_encoding == 0) {
+        // A LOT anchor has a fixed number of coefficients. The SDK's
+        // ERINA writer flushes only zero padding to a 32-bit boundary.
+        // Refuse trailing encoded words or nonzero flush padding.
+        const auto tail = bits.remaining();
+        uint32_t padding = 0;
+        if (frame_size % 4 != 0 || tail >= 32
+            || !bits.read(static_cast<unsigned>(tail), padding) || padding != 0) {
+            error = "LOT anchor does not end at the complete lapped coefficient grid.";
+            return false;
+        }
+    }
     return true;
 }
 
@@ -709,10 +721,7 @@ Result<DecodedMeiFrame> decode_mei_frame(ByteView encoded_frame, std::size_t wid
     ByteView next_rgba, std::uint32_t flags, MeiTileExecutor executor) noexcept {
 #if defined(YZK_CODEC_LOT_NATIVE_PREVIEW)
     if (record.profile == MeiVideoProfile::lapped_intra
-        && lot::LotMovie::has_ambiguous_tail(width, height, record.chroma))
-        return {{}, {ErrorCode::unsupported, lot::LotMovie::kAmbiguousTailMessage}};
-    if (record.profile == MeiVideoProfile::lapped_intra
-        && !lot::LotMovie::admits_canvas(width, height, record.chroma))
+        && !lot::LotMovie::admits_canvas(width, height))
         return {{}, {ErrorCode::unsupported, "LOT preview requires a guarded canvas."}};
     if (record.profile == MeiVideoProfile::lapped_intra && record.picture_type == 'I') {
         const auto mode = (flags & kMeiPlayNoLoopFilter) ? kMeiPlayNoLoopFilter

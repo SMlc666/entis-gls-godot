@@ -62,11 +62,15 @@ def main():
                         help="validate the explicit guarded core route")
     parser.add_argument("--portrait-oracle-player", type=lambda p: Path(p).resolve(strict=True),
                         help="verify portraits with the explicit zero-guard SDK animation wrapper")
+    parser.add_argument("--complete-grid-generator", type=lambda p: Path(p).resolve(strict=True),
+                        help="also check complete half-block edges and reject stock compact anchors")
     parser.add_argument("--expanded-rgb", action="store_true",
                         help="verify separately authored wide and odd RGB LOT against the pinned zero-guard SDK")
     parser.add_argument("--expanded-rgba", action="store_true",
                         help="verify separately authored Alpha anchors/deltas across all four channels")
     args = parser.parse_args()
+    if args.complete_grid_generator and (not args.portrait_oracle_player or not args.guarded_core):
+        parser.error("complete-grid validation requires guarded core and zero-guard SDK playback")
     if args.portrait_oracle_player and args.diagnostic_portrait:
         parser.error("the historic diagnostic and fixed portrait comparison are exclusive")
     if (args.expanded_rgb or args.expanded_rgba) and not args.portrait_oracle_player:
@@ -91,13 +95,20 @@ def main():
         if len(expanded) != 8:
             raise ValueError("Expected eight separately authored RGBA LOT cases")
         controls.extend({**case, "zero_guard": True} for case in expanded)
+    grids = None
+    if args.complete_grid_generator:
+        grids = json.loads((HERE / "reference_sdk_lot_complete_grid_v1.json").read_text())
+        if len(grids["cases"]) != 20 or len(grids["legacy_short"]) != 4:
+            raise ValueError("Expected twenty complete-grid controls and four stock encoder cases")
+        controls.extend({**case, "zero_guard": True, "corrected_author": True} for case in grids["cases"])
     failed = False
     with tempfile.TemporaryDirectory(dir=args.work_root, prefix="entis-lot-mixed-positive-") as scratch:
         for case in controls:
             work = Path(scratch) / case["name"]
             work.mkdir()
             (work / "sdk-profile.bin").write_bytes(struct.pack("<I", case["id"]))
-            authored = run((args.wibo, args.generator), work, capture_output=True, check=True)
+            generator = args.complete_grid_generator if case.get("corrected_author") else args.generator
+            authored = run((args.wibo, generator), work, capture_output=True, check=True)
             if authored.stderr.decode("utf-8").strip() != case["name"]:
                 raise ValueError("Original author selected a different fixture")
             media = work / "sdk-generated-media"
@@ -125,6 +136,20 @@ def main():
                     fmt = "RGBA" if case["info"][3] & 0x04000000 else "RGB"
                     print(f"{case['name']} {width}×{height} flags={flags}: "
                           f"7/7 stored display + reference {fmt} exact" + (" (zero-guard SDK)" if with_zero_guard else ""))
+        if grids is not None:
+            for case in grids["legacy_short"]:
+                work = Path(scratch) / ("stock-grid-" + str(case["id"]))
+                work.mkdir()
+                (work / "sdk-profile.bin").write_bytes(struct.pack("<I", case["id"]))
+                authored = run((args.wibo, args.generator), work, capture_output=True, check=True)
+                if authored.stderr.decode("utf-8").strip() != case["name"]:
+                    raise ValueError("Stock encoder selected a different fixture")
+                media = work / "sdk-generated-media"
+                check_pin(media, case["sha256"])
+                result = run((args.candidate, media, "0", "--guarded-core"), work, capture_output=True)
+                if result.returncode != 1 or result.stdout or b"lacks a complete lapped grid" not in result.stderr:
+                    raise ValueError("Short stock grid did not fail before publishing any picture")
+                print(f"{case['name']}: incomplete stock grid explicitly refused")
     if failed:
         raise SystemExit(1)
 

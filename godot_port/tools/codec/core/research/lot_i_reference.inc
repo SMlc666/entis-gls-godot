@@ -142,12 +142,19 @@ Result<LotIResult> decode_lot_i(ByteView payload, std::size_t width,
     std::vector<std::int8_t> coefficients, operations, flags, motion;
     std::array<std::uint8_t,128> quantization{};
     std::string error;
-    // LOT emits one surrounding macroblock in each direction. This I-only
-    // witness deliberately has no motion table, whose dimensions differ.
+    // LOT emits one surrounding macroblock in each direction. Some older
+    // 4:4:4 encoders paired 8-pixel blocks with floor division and wrote
+    // a shorter grid. Never synthesize the missing coefficients: accept
+    // the complete grid by its actual packet, regardless of dimensions.
     if (!decode_mei_i_frame_coefficients(payload.data,payload.size,width+16,height+16,
         blocks,coefficients,quantization,operations,flags,motion,error,0)
-        || coefficients.size()!=samples)
+        || coefficients.size()!=samples) {
+        const auto half_tail = [](std::size_t size) { return size % 16 > 0 && size % 16 <= 8; };
+        if (full && (half_tail(width) || half_tail(height)))
+            return {{},{ErrorCode::incomplete_stream,
+                "LOT 4:4:4 anchor lacks a complete lapped grid (legacy short edge)."}};
         return {{},{ErrorCode::invalid_input,error.empty() ? "LOT coefficients do not match the lapped grid." : error.c_str()}};
+    }
 
     const auto full_rate = [full](size_t plane) { return full || plane == 0 || plane == 3; };
     const auto unsigned_intra = [](size_t plane) { return plane == 0 || plane == 3; };
