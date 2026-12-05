@@ -1007,6 +1007,14 @@ func _input(event: InputEvent) -> void:
 		last_host_input_was_pointer = false
 		_native_cancel_visual_frame = null
 
+	# Hidden authored dialogue is waiting in its own filter poll, not the
+	# ordinary line-advance path. Do not deliver this click to both.
+	if (event is InputEventMouseButton and event.pressed and event.button_index == MOUSE_BUTTON_LEFT
+		and story_window_compositor_active and not is_title_mode and not _is_story_paused()
+		and runtime_kernel.submit_dialogue_reveal(vm, host)):
+		get_viewport().set_input_as_handled()
+		return
+
 	# Capture a quick cancel tap before the focused Godot Control can eat it.
 	if not wants_cancel or host == null or vm == null or _project_ui_owns_input():
 		return

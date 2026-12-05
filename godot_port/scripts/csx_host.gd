@@ -104,9 +104,9 @@ var auto_advance: bool = false
 var advance_requested: bool = false
 var advance_ticks: int = 0
 var skip_input_pending: bool = false
-var _native_modal_cancel_owner: int = -1
-var _native_modal_cancel_frame: WeakRef
-var _native_modal_cancel_index := -1
+var _scoped_input_press_owner: int = -1
+var _scoped_input_press_frame: WeakRef
+var _scoped_input_press_index := -1
 var advance_query_count: int = 0
 # -1 is a legacy wait with no known HostWindow owner.
 var _input_wait_window_id: int = -1
@@ -3212,38 +3212,40 @@ class HostFile extends RefCounted:
 		return 0
 
 
-func queue_native_modal_cancel(window_id: int, modal_frame: RefCounted, index: int) -> void:
-	if runtime_shutdown or window_id == -1 or modal_frame == null or index < 0:
+## One native input edge leased to an exact window, CSX frame and filter index.
+## begin_command_scope clears it before a new owner can read it.
+func queue_scoped_input_press(window_id: int, frame: RefCounted, index: int) -> void:
+	if runtime_shutdown or window_id == -1 or frame == null or index < 0:
 		return
-	_native_modal_cancel_owner = window_id
-	_native_modal_cancel_frame = weakref(modal_frame)
-	_native_modal_cancel_index = index
+	_scoped_input_press_owner = window_id
+	_scoped_input_press_frame = weakref(frame)
+	_scoped_input_press_index = index
 	if is_waiting_input and (_input_wait_window_id == -1 or _input_wait_window_id == window_id):
 		is_waiting_input = false
 
 
-func has_pending_native_modal_cancel() -> bool:
-	return _native_modal_cancel_frame != null
+func has_pending_scoped_input_press() -> bool:
+	return _scoped_input_press_frame != null
 
 
-func clear_native_modal_cancel() -> void:
-	_native_modal_cancel_owner = -1
-	_native_modal_cancel_frame = null
-	_native_modal_cancel_index = -1
+func clear_scoped_input_press() -> void:
+	_scoped_input_press_owner = -1
+	_scoped_input_press_frame = null
+	_scoped_input_press_index = -1
 
 
 # Scoped to both the original frame and exact device query. Raw input.xml
 # indexes and regular advance/skip latches are unaffected.
-func consume_native_modal_cancel(window_id: int, modal_frame: RefCounted, index: int) -> bool:
-	if _native_modal_cancel_frame == null:
+func consume_scoped_input_press(window_id: int, frame: RefCounted, index: int) -> bool:
+	if _scoped_input_press_frame == null:
 		return false
-	var expected: Variant = _native_modal_cancel_frame.get_ref()
+	var expected: Variant = _scoped_input_press_frame.get_ref()
 	if expected == null:
-		clear_native_modal_cancel()
+		clear_scoped_input_press()
 		return false
-	if window_id != _native_modal_cancel_owner or expected != modal_frame or index != _native_modal_cancel_index:
+	if window_id != _scoped_input_press_owner or expected != frame or index != _scoped_input_press_index:
 		return false
-	clear_native_modal_cancel()
+	clear_scoped_input_press()
 	return true
 
 
@@ -3383,7 +3385,7 @@ func begin_command_scope(context_id: String) -> int:
 	if runtime_shutdown:
 		return -1
 	var scope := _command_events.begin_scope(context_id)
-	clear_native_modal_cancel()
+	clear_scoped_input_press()
 	native_command_dispatch_windows.clear()
 	clear_command_cursor_override()
 	command_overflow_reported = false

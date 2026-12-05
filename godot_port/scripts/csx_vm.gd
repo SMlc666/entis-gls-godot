@@ -2234,14 +2234,43 @@ func native_ui_host_window() -> CsxHostClass.HostWindow:
 	return data_vars[4].get("value", null) as CsxHostClass.HostWindow if data_vars.size() > 4 else null
 
 
-func _consume_ui_filter_cancel(window: CsxHostClass.HostWindow, index: int) -> bool:
-	if host == null or not host.has_pending_native_modal_cancel():
+## Authored ID_CLOSE hides the MessageFrame inside AdvScreen::hitret,
+## then calls TestHitret and shows the same frame after its input poll.
+## Other uses of TestHitret (e.g. before dialogue) are not a reveal target.
+const DIALOGUE_REVEAL_INPUT_INDEX := 5
+
+
+func native_dialogue_reveal_wait_frame() -> StackFrame:
+	if is_synchronous_call or front_native_modal_frame() != null:
+		return null
+	for index in range(call_stack.size() - 1, 0, -1):
+		var wait := call_stack[index]
+		if wait.name != "TestHitret":
+			continue
+		var owner := call_stack[index - 1]
+		var adv := owner.this_obj as CsxInstance
+		if owner.name != "AdvScreen::hitret" or owner.get_local("isShow") != -1 or adv == null:
+			return null
+		var message := adv.get_field("msgFrame") as CsxInstance
+		if message != null and message.type_name == "MessageFrame" and message.get_field("isShow") == 0:
+			return wait
+		return null
+	return null
+
+
+func _consume_scoped_ui_filter_press(window: CsxHostClass.HostWindow, index: int) -> bool:
+	if host == null or not host.has_pending_scoped_input_press() or call_stack.is_empty() or is_synchronous_call:
 		return false
+	var frame := call_stack.back() as StackFrame
 	var modal := front_native_modal_frame()
+	if modal != null:
+		return (
+			frame == modal and NativeUiModal.cancel_index(modal.name) == index
+			and host.consume_scoped_input_press(window.get_instance_id(), frame, index)
+		)
 	return (
-		modal != null and not call_stack.is_empty() and call_stack.back() == modal
-		and NativeUiModal.cancel_index(modal.name) == index
-		and host.consume_native_modal_cancel(window.get_instance_id(), modal, index)
+		index == DIALOGUE_REVEAL_INPUT_INDEX and frame == native_dialogue_reveal_wait_frame()
+		and host.consume_scoped_input_press(window.get_instance_id(), frame, index)
 	)
 
 
@@ -2276,7 +2305,7 @@ func _dispatch_input_filter_method(flt: CsxHostClass.HostInputFilter, method: St
 			var key := int(args[0]) if args.size() > 0 else 0
 			var dev := int(args[1]) if args.size() > 1 else 0
 			var window := native_ui_host_window()
-			if flt.host != null and window != null and _consume_ui_filter_cancel(window, key):
+			if flt.host != null and window != null and _consume_scoped_ui_filter_press(window, key):
 				return 1
 			return _settle_story_input_poll(key, flt.get_joy_button_pushed(key, dev, _is_polling_sprite_activation()))
 		"FlushJoyButtonPushed":
