@@ -46,6 +46,9 @@ inline PcmPacket pcm_control(PcmMessage kind, uint64_t epoch = 0, uint64_t first
 }
 
 struct PcmPumpState {
+    // Optional for standalone codec clients. The Godot adapter admits this
+    // lease before starting the worker; its lifetime covers retirement.
+    MediaBudget::Lease lease;
     std::unique_ptr<yzk::codec::MeiPcmStream> reader;
     std::vector<uint8_t> pending;
     std::size_t offset = 0;
@@ -72,11 +75,12 @@ struct PcmPumpState {
         if (file.peek() != std::char_traits<char>::eof() || file.bad())
             return pcm_error("PCM file length changed while reading.");
         auto immutable = std::make_shared<const yzk::codec::ImmutableMeiSource>(std::move(bytes));
-        return open_shared(std::move(immutable), cancel);
+        return open_shared(std::move(immutable), cancel, false);
     }
 
     PcmPacket open_shared(std::shared_ptr<const yzk::codec::ImmutableMeiSource> source,
-                          const PcmPumpWorker::Cancel &cancel) {
+                          const PcmPumpWorker::Cancel &cancel, bool source_is_shared = true) {
+        const auto source_bytes = source ? source->view().size : 0;
         auto opened = yzk::codec::MeiPcmStream::open(std::move(source), kPcmNativeBudget - (1U << 20));
         if (!opened)
             return pcm_error(opened.status.message());
@@ -88,6 +92,9 @@ struct PcmPumpState {
         outcome.reserved_bytes = opened.value->accounted_bytes() + (1U << 20);
         if (outcome.format.channels < 1 || outcome.format.channels > 2)
             return pcm_error("PCM generator prototype requires mono or stereo media.");
+        const uint64_t local_source = source_is_shared ? 0 : source_bytes;
+        if (lease && !lease.resize({local_source, outcome.reserved_bytes - source_bytes, 0, 0}))
+            return pcm_error("Process media working-set budget is occupied.");
         reader = std::move(opened.value);
         stride = outcome.format.channels * 2U;
         return outcome;

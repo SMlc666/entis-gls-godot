@@ -75,4 +75,14 @@ Result<EriDecodeShape> inspect_eri(ByteView input) noexcept;
 Result<MioDecodeEstimate> inspect_mio(ByteView input) noexcept;
 Result<MeiIndexMetadata> inspect_mei(ByteView input) noexcept;
 
+namespace detail {
+// Variables needed for internal bridge admission, not part of the public
+// EriDecodeShape/result layout.
+struct EriWorkspace {
+    std::uint64_t padded_bytes = 0;
+    std::uint64_t scratch_bytes = 0;
+};
+Result<EriDecodeShape> inspect_eri_working_set(ByteView input, EriWorkspace &workspace) noexcept;
+} // namespace detail
+
 } // namespace yzk::codec

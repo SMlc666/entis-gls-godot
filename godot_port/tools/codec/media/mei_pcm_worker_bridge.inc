@@ -27,6 +27,9 @@ public:
     int64_t queue_open(const String &filename) try {
         if (filename.is_empty() || worker_)
             return -1;
+        auto admitted = process_media_budget().acquire(charge(MediaBytes::scratch, kPcmNativeBudget));
+        if (!admitted) return kProcessBudgetBusy;
+        native_->lease = std::move(*admitted);
         worker_ = std::make_unique<PcmPumpWorker>(kPcmNativeBudget);
         const CharString utf8 = filename.utf8();
         return static_cast<int64_t>(worker_->submit(kPcmNativeBudget,
@@ -38,9 +41,13 @@ public:
         return -1;
     }
 
-    int64_t queue_open_shared(std::shared_ptr<const yzk::codec::ImmutableMeiSource> source) try {
-        if (!source || worker_)
+    int64_t queue_open_shared(std::shared_ptr<const yzk::codec::ImmutableMeiSource> source, uint64_t reservation) try {
+        if (!source || worker_ || reservation >= kPcmNativeBudget || reservation < source->view().size)
             return -1;
+        const auto own_bytes = reservation - source->view().size + (1U << 20);
+        auto admitted = process_media_budget().acquire(charge(MediaBytes::scratch, std::max(own_bytes, kIndexAllowance)));
+        if (!admitted) return kProcessBudgetBusy;
+        native_->lease = std::move(*admitted);
         worker_ = std::make_unique<PcmPumpWorker>(kPcmNativeBudget);
         return static_cast<int64_t>(worker_->submit(kPcmNativeBudget,
             [state = native_, source = std::move(source)](const auto &cancel) {

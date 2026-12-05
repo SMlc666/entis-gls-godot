@@ -53,13 +53,16 @@ var _next_b_index: int
 var _status := PENDING
 var _reference_ready := false
 var _next_rgba := PackedByteArray()
+var next_reference_reservation: RefCounted
+var _previous_reservation: RefCounted
 var _width := 0
 var _height := 0
 
 
-func _init(anchor_index: int, anchor_rgba: PackedByteArray, max_queue_bytes: int) -> void:
+func _init(anchor_index: int, anchor_rgba: PackedByteArray, max_queue_bytes: int, previous_reservation: RefCounted = null) -> void:
 	previous_index = anchor_index
 	_previous_reference_rgba = anchor_rgba
+	_previous_reservation = previous_reservation
 	_max_queue_bytes = max_queue_bytes
 	_scan_index = anchor_index + 1
 	_next_b_index = anchor_index + 1
@@ -106,6 +109,7 @@ func step(codec: Object, movie_bytes: PackedByteArray, frame_index: Array, decod
 		if frame_buffer_bytes > _max_queue_bytes:
 			return _fail("reference group would exceed the %d MiB frame queue budget" % (_max_queue_bytes / (1024 * 1024)))
 		_next_rgba = result["rgba"]
+		next_reference_reservation = result.get("media_reservation")
 		next_reference_rgba = result.get("reference_rgba", _next_rgba)
 		if next_reference_rgba.is_empty():
 			next_reference_rgba = _next_rgba
@@ -117,9 +121,9 @@ func step(codec: Object, movie_bytes: PackedByteArray, frame_index: Array, decod
 		var result: Variant = codec.call("decode_mei_b_frame", movie_bytes, _next_b_index, _previous_reference_rgba, next_reference_rgba, decode_flags)
 		if not is_valid_frame_result(result, _width, _height):
 			return _fail("B-frame %d failed: %s" % [_next_b_index, result.get("error", "invalid pixel data") if result is Dictionary else "invalid result"])
-		frames.append(_frame(result["rgba"], _next_b_index))
+		frames.append(_frame(result["rgba"], _next_b_index, result.get("media_reservation")))
 		_next_b_index += 1
-	frames.append(_frame(_next_rgba, next_anchor_index))
+	frames.append(_frame(_next_rgba, next_anchor_index, next_reference_reservation))
 	_status = READY
 	return _status
 
@@ -137,8 +141,8 @@ static func is_valid_frame_result(result: Variant, width: int, height: int, requ
 	return true
 
 
-func _frame(rgba: PackedByteArray, index: int) -> Dictionary:
-	return {"rgba": rgba, "width": _width, "height": _height, "index": index}
+func _frame(rgba: PackedByteArray, index: int, reservation: RefCounted) -> Dictionary:
+	return {"rgba": rgba, "width": _width, "height": _height, "index": index, "media_reservation": reservation}
 
 
 func _fail(message: String) -> int:
@@ -146,5 +150,6 @@ func _fail(message: String) -> int:
 	frames.clear()
 	next_reference_rgba = PackedByteArray()
 	_next_rgba = PackedByteArray()
+	next_reference_reservation = null
 	_status = ERROR
 	return _status

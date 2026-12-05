@@ -116,14 +116,18 @@ var tone_material: ShaderMaterial
 class DetachedMeiAudio extends RefCounted:
 	var stream: AudioStreamWAV
 	var pcm: PackedByteArray
+	var pcm_reservation: RefCounted
 	var pcm_bits: int
 	var pcm_encoding: String
 	var prepared := false
 	var task := -1
 
-	func _init(target: AudioStreamWAV, samples: PackedByteArray, bits: int, encoding: String) -> void:
+	func _init(target: AudioStreamWAV, samples: PackedByteArray, bits: int, encoding: String, reservation: RefCounted = null) -> void:
 		stream = target
 		pcm = samples
+		pcm_reservation = reservation
+		if reservation != null:
+			stream.set_meta(&"_yzk_media_reservation", reservation)
 		pcm_bits = bits
 		pcm_encoding = encoding
 
@@ -154,6 +158,8 @@ var mei_video_backdrop: ColorRect
 var mei_video_rect: TextureRect
 var mei_movie_texture: ImageTexture
 var mei_movie_image: Image
+var _mei_display_reservation: RefCounted
+var _mei_anchor_reservation: RefCounted
 var mei_audio_player: AudioStreamPlayer
 var mei_movie_codec: Object
 var mei_movie_open_path := ""
@@ -169,6 +175,7 @@ var _mei_authored_seek_ticket: CsxHostClass.MovieSeekTicket
 var _mei_authored_seek_codec: Object
 var _mei_seek_pcm_request := 0
 var _mei_seek_pcm_install: DetachedMeiAudio
+var _mei_seek_pcm_reservation: RefCounted
 var _mei_seek_pcm_bytes := PackedByteArray()
 var _mei_seek_ready_wav: AudioStreamWAV
 var _mei_authored_previous_rewind := -1
@@ -1221,6 +1228,9 @@ func _advance_background_movie_open() -> void:
 			_fail_background_movie_open(path, "detached audio preparation failed")
 		return
 	var use_stream := not _mei_open_use_wav
+	if use_stream and not _mei_open_audio_decoded.is_empty():
+		_try_prepare_background_movie_pcm()
+		return
 	if _mei_open_generation <= 0:
 		var ordinary := ProjectSettings.globalize_path(path)
 		_mei_open_generation = int(_mei_open_codec.call("queue_mei_open", ordinary, false) if use_stream else _mei_open_codec.call("queue_mei_open", ordinary))
@@ -1242,29 +1252,34 @@ func _advance_background_movie_open() -> void:
 			_fail_background_movie_open(path, str(result.get("error", "invalid initial frame")))
 		return
 	var decoded: Dictionary = result["decoded"]
-	# A genuine video-only resource is allowed to use native async open.
-	# It does not construct or fabricate a WAV/PCM clock in either mode.
+	# Video-only resources do not need a prepared PCM reader.
 	if use_stream and bool(decoded.get("has_audio", true)):
-		var prepared: Dictionary = _mei_open_codec.call("create_prepared_pcm_reader")
-		_mei_open_stream = MeiPcmController.new()
-		_mei_open_stream.autoplay_when_ready = false
-		if not _mei_open_stream.open_prepared(mei_audio_player, prepared):
-			_retry_mei_open_as_wav()
-			return
-		_mei_stream_extra_bytes = -int(prepared["shared_encoded_bytes"])
 		_mei_open_audio_decoded = decoded
+		_try_prepare_background_movie_pcm()
 		return
 	var wav := _make_mei_audio_stream(decoded)
 	if wav == null:
 		_commit_background_movie_open(path, decoded)
 		return
 	var pending := DetachedMeiAudio.new(wav, decoded["audio_data"],
-		int(decoded["bits_per_sample"]), str(decoded.get("pcm_encoding", "")))
+		int(decoded["bits_per_sample"]), str(decoded.get("pcm_encoding", "")), decoded.get("pcm_reservation"))
 	if not pending.begin():
 		_fail_background_movie_open(path, "cannot schedule detached audio preparation")
 		return
 	_mei_open_audio = pending
 	_mei_open_audio_decoded = decoded
+
+
+func _try_prepare_background_movie_pcm() -> void:
+	var prepared: Dictionary = _mei_open_codec.call("create_prepared_pcm_reader")
+	if prepared.get("busy", false):
+		return # Reuse the prepared source rather than retrying as a bigger WAV open.
+	_mei_open_stream = MeiPcmController.new()
+	_mei_open_stream.autoplay_when_ready = false
+	if not _mei_open_stream.open_prepared(mei_audio_player, prepared):
+		_retry_mei_open_as_wav()
+		return
+	_mei_stream_extra_bytes = -int(prepared["shared_encoded_bytes"])
 
 
 func _reap_mei_stream() -> void:
@@ -1385,6 +1400,7 @@ func _install_mei_movie(path: String, codec: Object, bytes: PackedByteArray, dec
 	mei_movie_first_rgba = first_rgba
 	mei_movie_first_reference_rgba = first_reference_rgba
 	mei_movie_anchor_rgba = first_reference_rgba
+	_mei_anchor_reservation = decoded.get("media_reservation")
 	mei_movie_anchor_index = 0
 	mei_movie_queue.clear()
 	_mei_group_job = null
@@ -1404,13 +1420,15 @@ func _install_mei_movie(path: String, codec: Object, bytes: PackedByteArray, dec
 				prepared_audio = null
 			else:
 				prepared_audio.data = wav_data
+	if prepared_audio != null and decoded.get("pcm_reservation") != null:
+		prepared_audio.set_meta(&"_yzk_media_reservation", decoded["pcm_reservation"])
 	mei_audio_player.stream = prepared_audio
 	if host != null:
 		host.movie_total_frames = frame_count
 		host.movie_stored_frame_count = frames.size()
 		host.movie_total_time_ms = duration_ms
 		host.movie_current_frame = 0
-	_show_mei_frame(first_rgba, mei_movie_width, mei_movie_height, 0)
+	_show_reserved_mei_frame(first_rgba, mei_movie_width, mei_movie_height, 0, _mei_anchor_reservation)
 	mei_video_rect.visible = false
 	mei_video_backdrop.visible = false
 	return true
@@ -1516,7 +1534,8 @@ func _start_native_mei_movie(path: String, play_mode: int = 0, rewind_frame: int
 	if cached_first_frame_matches_play_mode:
 		mei_movie_anchor_index = 0
 		mei_movie_anchor_rgba = mei_movie_first_reference_rgba
-		_show_mei_frame(mei_movie_first_rgba, mei_movie_width, mei_movie_height, 0)
+		_mei_anchor_reservation = mei_movie_decoded.get("media_reservation")
+		_show_reserved_mei_frame(mei_movie_first_rgba, mei_movie_width, mei_movie_height, 0, _mei_anchor_reservation)
 	else:
 		if not _on_movie_seek_requested(resume_index, -1, false) or mei_movie_displayed_index != resume_index:
 			push_error("MEI could not restore frame %d before playback" % resume_index)
@@ -1684,11 +1703,11 @@ func _process_mei_movie(delta: float) -> void:
 				_advance_mei_rewind(budget)
 				return
 			if not frame_to_display.is_empty():
-				_show_mei_frame(
+				_show_reserved_mei_frame(
 					frame_to_display["rgba"],
 					int(frame_to_display["width"]),
 					int(frame_to_display["height"]),
-					int(frame_to_display["index"])
+					int(frame_to_display["index"]), frame_to_display.get("media_reservation")
 				)
 			_finish_mei_movie()
 			return
@@ -1696,11 +1715,11 @@ func _process_mei_movie(delta: float) -> void:
 		if not audio_clock_active:
 			mei_movie_elapsed = maxf(0.0, mei_movie_elapsed - mei_movie_frame_duration)
 	if mei_movie_active and not frame_to_display.is_empty():
-		_show_mei_frame(
+		_show_reserved_mei_frame(
 			frame_to_display["rgba"],
 			int(frame_to_display["width"]),
 			int(frame_to_display["height"]),
-			int(frame_to_display["index"])
+			int(frame_to_display["index"]), frame_to_display.get("media_reservation")
 		)
 
 
@@ -1801,6 +1820,9 @@ func _promote_mei_stream_to_wav() -> bool:
 		push_warning("MEI streaming/WAV handoff rejected: %s" % str(pcm.get("error", "invalid PCM16 metadata")))
 		return false
 	wav.data = pcm["audio_data"]
+	decoded["pcm_reservation"] = pcm.get("media_reservation")
+	if decoded["pcm_reservation"] != null:
+		wav.set_meta(&"_yzk_media_reservation", decoded["pcm_reservation"])
 	_retire_mei_stream(audio)
 	_mei_stream_audio = null
 	mei_movie_decoded = decoded
@@ -1835,8 +1857,9 @@ func _commit_mei_seek(seek: MeiSeekDecoder, authored_clock_cursor: int = -1) -> 
 	mei_movie_queue = seek.queue
 	mei_movie_anchor_index = seek.anchor_index
 	mei_movie_anchor_rgba = seek.anchor_rgba
+	_mei_anchor_reservation = seek.anchor_reservation
 	mei_movie_elapsed = 0.0
-	_show_mei_frame(selected["rgba"], int(selected["width"]), int(selected["height"]), target_index)
+	_show_reserved_mei_frame(selected["rgba"], int(selected["width"]), int(selected["height"]), target_index, selected.get("media_reservation"))
 	if mei_movie_displayed_index != target_index:
 		return false
 	var timeline_index := target_index if authored_clock_cursor < 0 else authored_clock_cursor
@@ -1892,6 +1915,7 @@ func _finish_authored_movie_seek(status: int, restore_audio: bool) -> void:
 	_mei_seek_pcm_install = null
 	_mei_seek_ready_wav = null
 	_mei_seek_pcm_bytes = PackedByteArray()
+	_mei_seek_pcm_reservation = null
 	if restore_audio and _mei_stream_audio != null and not _mei_application_suspended:
 		_mei_stream_audio.resume_application()
 	if _mei_audio_paused_for_seek and restore_audio and mei_audio_player != null:
@@ -1952,6 +1976,7 @@ func _advance_authored_movie_seek() -> void:
 		_mei_stream_source = false
 		_mei_stream_extra_bytes = 0
 		mei_movie_decoded["audio_data"] = _mei_seek_pcm_bytes
+		mei_movie_decoded["pcm_reservation"] = _mei_seek_pcm_reservation
 		mei_audio_player.stream = _mei_seek_ready_wav
 	if _commit_mei_seek(seek, ticket.requested_frame):
 		_finish_authored_movie_seek(0, false)
@@ -1983,13 +2008,14 @@ func _prepare_authored_seek_wav() -> int:
 	if status != MEI_GROUP_READY:
 		return MeiGroupDecoder.ERROR
 	_mei_seek_pcm_bytes = audio["audio_data"]
+	_mei_seek_pcm_reservation = audio.get("media_reservation")
 	var decoded := mei_movie_decoded.duplicate()
 	decoded["audio_data"] = _mei_seek_pcm_bytes
 	var wav := _make_mei_audio_stream(decoded)
 	if wav == null:
 		return MeiGroupDecoder.ERROR
 	var pending := DetachedMeiAudio.new(wav, _mei_seek_pcm_bytes,
-		int(decoded["bits_per_sample"]), str(decoded.get("pcm_encoding", "")))
+		int(decoded["bits_per_sample"]), str(decoded.get("pcm_encoding", "")), _mei_seek_pcm_reservation)
 	if not pending.begin():
 		return MeiGroupDecoder.ERROR
 	_mei_seek_pcm_install = pending
@@ -2006,6 +2032,7 @@ func _unpack_detached_mei_seek(seek: MeiSeekDecoder, result: Dictionary) -> bool
 	seek.queue = frames
 	seek.anchor_index = int(result["anchor_index"])
 	seek.anchor_rgba = result["anchor_rgba"]
+	seek.anchor_reservation = result.get("anchor_reservation")
 	return true
 
 
@@ -2112,6 +2139,7 @@ func _prepare_next_mei_group(budget: MeiGroupDecoder.TickBudget = null) -> int:
 				mei_movie_queue.append_array(result["frames"])
 				mei_movie_anchor_index = int(result["anchor_index"])
 				mei_movie_anchor_rgba = result["anchor_rgba"]
+				_mei_anchor_reservation = result.get("anchor_reservation")
 				_queue_mei_background()
 			elif state == MEI_GROUP_DECODE_ERROR:
 				mei_movie_last_decode_error = str(result.get("error", "invalid completion"))
@@ -2122,7 +2150,7 @@ func _prepare_next_mei_group(budget: MeiGroupDecoder.TickBudget = null) -> int:
 		mei_movie_last_decode_error = "Cannot admit a video group with the active streaming PCM reservation."
 		return MEI_GROUP_DECODE_ERROR
 	if _mei_group_job == null or _mei_group_job.previous_index != mei_movie_anchor_index:
-		_mei_group_job = MeiGroupDecoder.new(mei_movie_anchor_index, mei_movie_anchor_rgba, MAX_MEI_GOP_BUFFER_BYTES)
+		_mei_group_job = MeiGroupDecoder.new(mei_movie_anchor_index, mei_movie_anchor_rgba, MAX_MEI_GOP_BUFFER_BYTES, _mei_anchor_reservation)
 	var status := _mei_group_job.step(mei_movie_codec, mei_movie_bytes, mei_movie_frames, mei_movie_decode_flags, budget)
 	if status == MeiGroupDecoder.PENDING:
 		return status
@@ -2132,8 +2160,16 @@ func _prepare_next_mei_group(budget: MeiGroupDecoder.TickBudget = null) -> int:
 		mei_movie_queue.append_array(_mei_group_job.frames)
 		mei_movie_anchor_index = _mei_group_job.next_anchor_index
 		mei_movie_anchor_rgba = _mei_group_job.next_reference_rgba
+		_mei_anchor_reservation = _mei_group_job.next_reference_reservation
 	_mei_group_job = null
 	return status
+
+
+func _show_reserved_mei_frame(rgba: PackedByteArray, width: int, height: int, frame_index: int, reservation: RefCounted) -> void:
+	# Keep the existing rendering hook stable for host/diagnostic subclasses.
+	_show_mei_frame(rgba, width, height, frame_index)
+	if width > 0 and height > 0 and rgba.size() == width * height * 4:
+		_mei_display_reservation = reservation
 
 
 func _show_mei_frame(rgba: PackedByteArray, width: int, height: int, frame_index: int) -> void:
@@ -2146,6 +2182,7 @@ func _show_mei_frame(rgba: PackedByteArray, width: int, height: int, frame_index
 	else:
 		mei_movie_image.set_data(width, height, false, Image.FORMAT_RGBA8, rgba)
 		mei_movie_texture.update(mei_movie_image)
+	_mei_display_reservation = null
 	mei_movie_displayed_index = frame_index
 	if host != null:
 		host.movie_current_frame = frame_index
@@ -2195,6 +2232,7 @@ func _close_native_mei_movie() -> void:
 		_mei_retiring_codec = mei_movie_codec
 	mei_movie_codec = null
 	mei_movie_image = null
+	_mei_display_reservation = null
 	mei_movie_texture = null
 	if mei_video_rect != null:
 		mei_video_rect.texture = null
@@ -2204,6 +2242,7 @@ func _close_native_mei_movie() -> void:
 	_mei_group_job = null
 	_mei_loop_seek_job = null
 	mei_movie_anchor_rgba = PackedByteArray()
+	_mei_anchor_reservation = null
 	mei_movie_first_rgba = PackedByteArray()
 	mei_movie_first_reference_rgba = PackedByteArray()
 	mei_movie_anchor_index = -1
@@ -2234,6 +2273,7 @@ func _restart_mei_movie() -> void:
 	_mei_loop_seek_job = null
 	mei_movie_anchor_index = 0
 	mei_movie_anchor_rgba = mei_movie_first_reference_rgba
+	_mei_anchor_reservation = mei_movie_decoded.get("media_reservation")
 	mei_movie_elapsed = 0.0
 	mei_movie_audio_clock_frame = 0
 	if mei_audio_player != null and mei_audio_player.stream != null:

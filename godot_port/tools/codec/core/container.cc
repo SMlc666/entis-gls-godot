@@ -111,7 +111,7 @@ int64_t read_s32_le(const uint8_t *data) {
 }
 
 bool validate_eri_shape(const uint8_t *data, size_t size, const char *&error,
-    EriDecodeShape &shape) {
+    EriDecodeShape &shape, detail::EriWorkspace &workspace) {
     ContainerSections sections;
     size_t scanned_count = 0;
     if (!read_container_sections(data, size, sections)
@@ -193,6 +193,8 @@ bool validate_eri_shape(const uint8_t *data, size_t size, const char *&error,
 
     shape.width = static_cast<size_t>(width);
     shape.height = static_cast<size_t>(height * frame_count);
+    workspace.padded_bytes = padded_width * padded_height * channels;
+    workspace.scratch_bytes = scratch;
     return true;
 }
 
@@ -434,18 +436,23 @@ bool validate_mei_size(
 
 } // namespace
 
-Result<EriDecodeShape> inspect_eri(ByteView input) noexcept try {
+Result<EriDecodeShape> detail::inspect_eri_working_set(ByteView input, EriWorkspace &workspace) noexcept try {
     if (!input.data || input.size < 64 || input.size > kMaxCodecInputBytes)
         return {{}, {ErrorCode::invalid_input, "ERI input size is outside the supported bounds."}};
     EriDecodeShape shape;
     const char *error = nullptr;
-    if (!validate_eri_shape(input.data, input.size, error, shape))
+    if (!validate_eri_shape(input.data, input.size, error, shape, workspace))
         return {{}, {ErrorCode::invalid_input, error}};
     return {shape, {}};
 } catch (const std::bad_alloc &) {
     return {{}, {ErrorCode::allocation_failure, "Cannot allocate the ERI section table."}};
 } catch (...) {
     return {{}, {ErrorCode::internal_error, "Unknown native ERI section parsing error."}};
+}
+
+Result<EriDecodeShape> inspect_eri(ByteView input) noexcept {
+    detail::EriWorkspace ignored;
+    return detail::inspect_eri_working_set(input, ignored);
 }
 
 Result<MioDecodeEstimate> inspect_mio(ByteView input) noexcept try {

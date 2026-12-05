@@ -84,6 +84,9 @@ inline MeiOpenResult open_movie_file(const std::string &filename, bool include_p
     }
     if (cancel.requested())
         return {{}, {ErrorCode::sink_rejected, "Movie open cancelled."}};
+    if (codec::estimate_mei_frame_working_set(view.size, movie.index, 0, 0)
+        > codec::kMaxMeiWorkingSetBytes)
+        return {{}, {ErrorCode::exhausted, "MEI first frame exceeds the session reservation."}};
     const auto &first = movie.index.frames.front();
     movie.first_frame = codec::decode_mei_first_frame({view.data + first.offset, first.payload_size}, movie.index.width,
         movie.index.height, first);

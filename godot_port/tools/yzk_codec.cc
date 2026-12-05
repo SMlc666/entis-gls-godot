@@ -48,6 +48,20 @@ extern "C" YZK_EXPORT int yzk_decode_erisan(const uint8_t *, size_t, uint8_t *, 
 namespace {
 
 namespace codec = yzk::codec;
+namespace media = yzk::media;
+using media::MediaBudget;
+using media::MediaBytes;
+using media::MediaCharges;
+using media::charge;
+using media::process_media_budget;
+constexpr uint64_t kIndexAllowance = 8ULL << 20;
+constexpr char kProcessBudgetError[] = "Process media working-set budget is occupied.";
+
+MediaCharges playback_charge(uint64_t pcm, uint64_t frame) {
+    return {0, pcm, frame, 0};
+}
+constexpr int64_t kProcessBudgetBusy = -2;
+
 using codec::kMaxCodecInputBytes;
 using codec::kMaxCodecOutputBytes;
 using codec::kMaxMeiWorkingSetBytes;
@@ -94,12 +108,43 @@ uint8_t *allocate_sink(void *state, size_t size) {
 
 namespace godot {
 
+// Result byte arrays are Copy-on-Write. The same token travels with every
+// logical owner (queue, predictor, detached WAV or display) instead of
+// reserving for each reference to the same backing allocation.
+class YzkMediaReservation final : public RefCounted {
+    GDCLASS(YzkMediaReservation, RefCounted)
+protected:
+    static void _bind_methods() {}
+public:
+    MediaBudget::Lease lease;
+};
+
+static Ref<YzkMediaReservation> publish_charge(MediaBudget::Lease &peak, MediaCharges amounts) {
+    auto donated = peak.transfer(MediaBytes::scratch, amounts);
+    if (!donated)
+        throw std::runtime_error("Media publication exceeded its admitted reservation.");
+    Ref<YzkMediaReservation> owner;
+    owner.instantiate();
+    owner->lease = std::move(*donated);
+    return owner;
+}
+
+struct ReservedMeiSource {
+    MediaBudget::Lease lease;
+    std::shared_ptr<const codec::ImmutableMeiSource> source;
+};
+
 #include "codec/media/mei_scalar_source.inc"
 
 class YzkCodec final : public RefCounted {
     GDCLASS(YzkCodec, RefCounted)
 
-    struct MeiMovieIndex : codec::MeiIndexMetadata {
+    // Metadata and the COW snapshot must die before their budget charge.
+    struct MeiMovieOwnership {
+        std::shared_ptr<MediaBudget::Lease> source_lease;
+        MediaBudget::Lease metadata_lease;
+    };
+    struct MeiMovieIndex : MeiMovieOwnership, codec::MeiIndexMetadata {
         PackedByteArray source;
         std::shared_ptr<const codec::ImmutableMeiSource> prepared_source;
         bool allow_streaming_audio = false;
@@ -117,6 +162,8 @@ class YzkCodec final : public RefCounted {
     // Main-thread COW guard. The worker's neutral source never calls Godot:
     // it receives an immutable pointer, and the worker joins before this
     // snapshot can be released. Rebind only when there are no outstanding jobs.
+    std::shared_ptr<MediaBudget::Lease> mei_background_input_lease_;
+    MediaBudget::Lease mei_background_index_lease_;
     PackedByteArray mei_background_input_;
     std::shared_ptr<const codec::ImmutableMeiSource> mei_background_owned_;
     std::unique_ptr<yzk::media::MeiOpenWorker> mei_open_worker_;
@@ -150,14 +197,19 @@ class YzkCodec final : public RefCounted {
             return mei_index_.valid;
         }
 
-        // Publish only a completed validation attempt. If allocation or
-        // validation throws, callers receive the exception at the API boundary
-        // and a subsequent request never reuses an incomplete index.
+        // Publish only valid indexes. A failed inspection or admission
+        // neither keeps a new COW snapshot nor changes the existing owner.
         MeiMovieIndex candidate;
         candidate.build_count = mei_index_.build_count + 1;
         candidate.reuse_count = mei_index_.reuse_count;
         candidate.validation_us = mei_index_.validation_us;
         candidate.attempted = true;
+        auto peak = process_media_budget().acquire(charge(MediaBytes::scratch,
+            static_cast<uint64_t>(input.size()) + kIndexAllowance));
+        if (!peak) {
+            error = kProcessBudgetError;
+            return false;
+        }
         candidate.source = input;
         const auto started = std::chrono::steady_clock::now();
         auto parsed = codec::inspect_mei({input.ptr(), static_cast<size_t>(input.size())});
@@ -168,16 +220,27 @@ class YzkCodec final : public RefCounted {
             return false;
         }
         candidate.valid = static_cast<bool>(parsed);
-        if (candidate.valid)
-            static_cast<codec::MeiIndexMetadata &>(candidate) = std::move(parsed.value);
-        else
-            candidate.error = parsed.status.message();
+        if (!candidate.valid) {
+            error = parsed.status.message();
+            return false;
+        }
+        const auto indexed_bytes = parsed.value.metadata_estimate_bytes;
+        auto ownership = peak->transfer(MediaBytes::scratch, charge(MediaBytes::source, input.size()));
+        auto metadata = peak->transfer(MediaBytes::scratch, charge(MediaBytes::scratch, indexed_bytes));
+        if (!ownership || !metadata) {
+            error = kProcessBudgetError;
+            return false;
+        }
+        candidate.source_lease = std::make_shared<MediaBudget::Lease>(std::move(*ownership));
+        candidate.metadata_lease = std::move(*metadata);
+        static_cast<codec::MeiIndexMetadata &>(candidate) = std::move(parsed.value);
         const auto elapsed = std::chrono::duration_cast<std::chrono::microseconds>(
             std::chrono::steady_clock::now() - started).count();
         candidate.validation_us += static_cast<uint64_t>(std::max<int64_t>(elapsed, 0));
         error = candidate.error;
+        MeiMovieIndex retiring = std::move(mei_index_);
         mei_index_ = std::move(candidate);
-        return mei_index_.valid;
+        return true;
     }
 
 protected:
@@ -191,6 +254,7 @@ public:
     Dictionary decode_mio(const PackedByteArray &input) const;
     Dictionary decode_mei(const PackedByteArray &input) const;
     Dictionary get_mei_index_stats() const;
+    Dictionary get_process_media_budget() const;
     Dictionary decode_mei_i_frame(const PackedByteArray &input, int64_t frame_index,
         int64_t play_mode_flags = 0) const;
     Dictionary decode_mei_p_frame(const PackedByteArray &input, int64_t frame_index,
@@ -215,7 +279,22 @@ public:
     Array build_shading_levels(const PackedByteArray &rgba, int64_t width, int64_t height) const;
 };
 
+Dictionary YzkCodec::get_process_media_budget() const {
+    const auto snapshot = process_media_budget().snapshot();
+    Dictionary result;
+    result["limit_bytes"] = static_cast<int64_t>(snapshot.limit);
+    result["reserved_bytes"] = static_cast<int64_t>(snapshot.total);
+    result["high_water_bytes"] = static_cast<int64_t>(snapshot.high_water);
+    result["refusals"] = static_cast<int64_t>(snapshot.refused);
+    result["source_bytes"] = static_cast<int64_t>(snapshot.by_kind[0]);
+    result["pcm_bytes"] = static_cast<int64_t>(snapshot.by_kind[1]);
+    result["frame_bytes"] = static_cast<int64_t>(snapshot.by_kind[2]);
+    result["scratch_bytes"] = static_cast<int64_t>(snapshot.by_kind[3]);
+    return result;
+}
+
 void YzkCodec::_bind_methods() {
+    ClassDB::bind_method(D_METHOD("get_process_media_budget"), &YzkCodec::get_process_media_budget);
     ClassDB::bind_method(D_METHOD("decode_erisan", "input", "expected_size"), &YzkCodec::decode_erisan);
     ClassDB::bind_method(D_METHOD("encode_native_context", "input"), &YzkCodec::encode_native_context);
     ClassDB::bind_method(D_METHOD("decode_native_context", "input", "expected_size"), &YzkCodec::decode_native_context);
@@ -335,6 +414,18 @@ Dictionary YzkCodec::decode_erisan(const PackedByteArray &input, int64_t expecte
 }
 
 Dictionary YzkCodec::decode_eri(const PackedByteArray &input) const try {
+    auto peak = process_media_budget().acquire(charge(MediaBytes::scratch, kIndexAllowance));
+    if (!peak) return codec_failure(kProcessBudgetError);
+    codec::detail::EriWorkspace workspace;
+    const auto shape = codec::detail::inspect_eri_working_set(bytes(input), workspace);
+    if (!shape) return codec_failure(shape.status.message());
+    const auto rgba = static_cast<uint64_t>(shape.value.width) * shape.value.height * 4;
+    // Include vendor input/section copies, frame composition and padded
+    // block allocations plus the packed bridge output during the call.
+    const MediaCharges estimate{0, 0, rgba,
+        kIndexAllowance + 3 * static_cast<uint64_t>(input.size()) + 2 * rgba
+        + workspace.padded_bytes + workspace.scratch_bytes};
+    if (!peak->resize(estimate)) return codec_failure(kProcessBudgetError);
     PackedByteArray pixels;
     const auto decoded = codec::decode_eri(bytes(input), {allocate_sink, &pixels});
     if (!decoded) return codec_failure(decoded.status.message());
@@ -351,6 +442,16 @@ Dictionary YzkCodec::decode_eri(const PackedByteArray &input) const try {
 }
 
 Dictionary YzkCodec::decode_mio(const PackedByteArray &input) const try {
+    auto peak = process_media_budget().acquire(charge(MediaBytes::scratch, kIndexAllowance));
+    if (!peak) return codec_failure(kProcessBudgetError);
+    const auto shape = codec::inspect_mio(bytes(input));
+    if (!shape) return codec_failure(shape.status.message());
+    const auto &mio = shape.value;
+    const auto scratch = kIndexAllowance + 2 * static_cast<uint64_t>(input.size())
+        + mio.compressed_chunk_bytes + 2 * mio.max_compressed_chunk_bytes
+        + 3 * mio.decoded_audio_bytes + 9 * mio.max_decoded_chunk_bytes;
+    if (!peak->resize({0, mio.declared_audio_bytes, 0, scratch}))
+        return codec_failure(kProcessBudgetError);
     PackedByteArray samples;
     const auto decoded = codec::decode_mio_into(bytes(input), {allocate_sink, &samples});
     if (!decoded) return codec_failure(decoded.status.message());
@@ -453,6 +554,12 @@ Dictionary YzkCodec::decode_mei(const PackedByteArray &input) const {
         const MeiMovieIndex &index = mei_index_;
         const auto &frame_records = index.frames;
         const size_t width = index.width, height = index.height;
+        const auto estimated = codec::estimate_mei_open_working_set(input.size(), index);
+        if (estimated > kMaxMeiWorkingSetBytes)
+            return codec_failure("MEI estimated live working set would exceed the 256 MiB session budget.");
+        auto peak = process_media_budget().acquire(charge(MediaBytes::scratch,
+            estimated - input.size() - index.metadata_estimate_bytes));
+        if (!peak) return codec_failure(kProcessBudgetError);
         PackedByteArray samples;
         const auto audio_status = codec::detail::decode_mei_audio_preflighted(
             bytes(input), index, {allocate_sink, &samples});
@@ -460,7 +567,15 @@ Dictionary YzkCodec::decode_mei(const PackedByteArray &input) const {
         const MeiFrameRecord &first_frame = frame_records.front();
         const auto decoded_first = codec::decode_mei_first_frame(
             {input.ptr() + first_frame.offset, first_frame.payload_size}, width, height, first_frame);
-        return pack_mei_open(index, samples, decoded_first);
+        auto result = pack_mei_open(index, samples, decoded_first);
+        if (static_cast<bool>(result["ok"])) {
+            const auto &frame = decoded_first.value;
+            result["media_reservation"] = publish_charge(*peak, playback_charge(0,
+                frame.rgba.size() + frame.reference_rgba.size() + frame.coefficients.size()));
+            result["pcm_reservation"] = publish_charge(*peak, playback_charge(
+                2 * static_cast<uint64_t>(samples.size()), 0));
+        }
+        return result;
     } catch (const std::exception &error) {
         return codec_failure(error.what());
     } catch (...) {
@@ -469,7 +584,7 @@ Dictionary YzkCodec::decode_mei(const PackedByteArray &input) const {
 }
 
 static Dictionary pack_mei_frame(const codec::Result<codec::DecodedMeiFrame> &decoded,
-    int64_t frame_index, size_t width, size_t height) {
+    int64_t frame_index, size_t width, size_t height, MediaBudget::Lease &peak) {
     if (!decoded) return codec_failure(decoded.status.message());
     const auto &frame = decoded.value;
     const PackedByteArray pixels = copy_packed_output(frame.rgba.data(), frame.rgba.size());
@@ -485,6 +600,8 @@ static Dictionary pack_mei_frame(const codec::Result<codec::DecodedMeiFrame> &de
     result["coefficient_count"] = static_cast<int64_t>(frame.coefficients.size());
     result["min_luma"] = frame.minimum_luma;
     result["max_luma"] = frame.maximum_luma;
+    result["media_reservation"] = publish_charge(peak,
+        playback_charge(0, frame.rgba.size() + frame.reference_rgba.size()));
     return result;
 }
 
@@ -500,17 +617,20 @@ Dictionary YzkCodec::decode_mei_i_frame(const PackedByteArray &input, int64_t fr
     const MeiMovieIndex &index = mei_index_;
     const size_t width = index.width, height = index.height;
     const std::vector<MeiFrameRecord> &frame_records = index.frames;
-    if (codec::estimate_mei_frame_working_set(view.size, index, 0, 0)
-        > kMaxMeiWorkingSetBytes)
+    const auto estimated = codec::estimate_mei_frame_working_set(view.size, index, 0, 0);
+    if (estimated > kMaxMeiWorkingSetBytes)
         return codec_failure("MEI frame estimated live working set would exceed the 256 MiB session budget.");
     if (frame_index < 0 || static_cast<uint64_t>(frame_index) >= frame_records.size())
         return codec_failure("MEI frame index is outside the stream.");
     const MeiFrameRecord &frame = frame_records[static_cast<size_t>(frame_index)];
     if (frame.picture_type != 'I' || frame.record_type != "ImageFrm")
         return codec_failure("Selected MEI frame is differential and needs reference frames.");
+    auto peak = process_media_budget().acquire(charge(MediaBytes::scratch,
+        estimated - view.size - index.metadata_estimate_bytes));
+    if (!peak) return codec_failure(kProcessBudgetError);
     return pack_mei_frame(codec::decode_mei_frame(
         {view.data + frame.offset, frame.payload_size}, width, height, frame,
-        {}, {}, static_cast<uint32_t>(play_mode_flags)), frame_index, width, height);
+        {}, {}, static_cast<uint32_t>(play_mode_flags)), frame_index, width, height, *peak);
 } catch (const std::exception &error) {
     return codec_failure(error.what());
 } catch (...) {
@@ -529,8 +649,8 @@ Dictionary YzkCodec::decode_mei_p_frame(const PackedByteArray &input, int64_t fr
     const MeiMovieIndex &index = mei_index_;
     const size_t width = index.width, height = index.height;
     const std::vector<MeiFrameRecord> &frame_records = index.frames;
-    if (codec::estimate_mei_frame_working_set(view.size, index,
-        static_cast<uint64_t>(previous_rgba.size()), 0) > kMaxMeiWorkingSetBytes)
+    const auto estimated = codec::estimate_mei_frame_working_set(view.size, index, static_cast<uint64_t>(previous_rgba.size()), 0);
+    if (estimated > kMaxMeiWorkingSetBytes)
         return codec_failure("MEI frame estimated live working set would exceed the 256 MiB session budget.");
     if (frame_index < 0 || static_cast<uint64_t>(frame_index) >= frame_records.size())
         return codec_failure("MEI frame index is outside the stream.");
@@ -539,9 +659,12 @@ Dictionary YzkCodec::decode_mei_p_frame(const PackedByteArray &input, int64_t fr
         return codec_failure("Selected MEI frame is not a unidirectional P-frame.");
     if (width > SIZE_MAX / height / 4 || previous_rgba.size() != static_cast<int64_t>(width * height * 4))
         return codec_failure("Previous MEI reference frame has invalid dimensions.");
+    auto peak = process_media_budget().acquire(charge(MediaBytes::scratch,
+        estimated - view.size - index.metadata_estimate_bytes - previous_rgba.size()));
+    if (!peak) return codec_failure(kProcessBudgetError);
     return pack_mei_frame(codec::decode_mei_frame(
         {view.data + frame.offset, frame.payload_size}, width, height, frame,
-        bytes(previous_rgba), {}, static_cast<uint32_t>(play_mode_flags)), frame_index, width, height);
+        bytes(previous_rgba), {}, static_cast<uint32_t>(play_mode_flags)), frame_index, width, height, *peak);
 } catch (const std::exception &error) {
     return codec_failure(error.what());
 } catch (...) {
@@ -561,9 +684,8 @@ Dictionary YzkCodec::decode_mei_b_frame(const PackedByteArray &input, int64_t fr
     const MeiMovieIndex &index = mei_index_;
     const size_t width = index.width, height = index.height;
     const std::vector<MeiFrameRecord> &frame_records = index.frames;
-    if (codec::estimate_mei_frame_working_set(view.size, index,
-        static_cast<uint64_t>(previous_rgba.size()), static_cast<uint64_t>(next_rgba.size()))
-        > kMaxMeiWorkingSetBytes)
+    const auto estimated = codec::estimate_mei_frame_working_set(view.size, index, static_cast<uint64_t>(previous_rgba.size()), static_cast<uint64_t>(next_rgba.size()));
+    if (estimated > kMaxMeiWorkingSetBytes)
         return codec_failure("MEI frame estimated live working set would exceed the 256 MiB session budget.");
     if (frame_index < 0 || static_cast<uint64_t>(frame_index) >= frame_records.size())
         return codec_failure("MEI frame index is outside the stream.");
@@ -574,9 +696,12 @@ Dictionary YzkCodec::decode_mei_b_frame(const PackedByteArray &input, int64_t fr
         || previous_rgba.size() != static_cast<int64_t>(width * height * 4)
         || next_rgba.size() != static_cast<int64_t>(width * height * 4))
         return codec_failure("MEI B-frame reference images have invalid dimensions.");
+    auto peak = process_media_budget().acquire(charge(MediaBytes::scratch,
+        estimated - view.size - index.metadata_estimate_bytes - previous_rgba.size() - next_rgba.size()));
+    if (!peak) return codec_failure(kProcessBudgetError);
     return pack_mei_frame(codec::decode_mei_frame(
         {view.data + frame.offset, frame.payload_size}, width, height, frame,
-        bytes(previous_rgba), bytes(next_rgba), static_cast<uint32_t>(play_mode_flags)), frame_index, width, height);
+        bytes(previous_rgba), bytes(next_rgba), static_cast<uint32_t>(play_mode_flags)), frame_index, width, height, *peak);
 } catch (const std::exception &error) {
     return codec_failure(error.what());
 } catch (...) {
@@ -597,7 +722,9 @@ int64_t YzkCodec::queue_mei_background(const PackedByteArray &input, int64_t ind
         return -1;
     std::lock_guard<std::mutex> index_lock(mei_index_mutex_);
     std::string error;
-    if (!get_or_build_mei_index(input, error) || static_cast<uint64_t>(index) >= mei_index_.frames.size())
+    if (!get_or_build_mei_index(input, error))
+        return error == kProcessBudgetError ? 0 : -1;
+    if (static_cast<uint64_t>(index) >= mei_index_.frames.size())
         return -1;
 
     const auto &frames = mei_index_.frames;
@@ -636,21 +763,30 @@ int64_t YzkCodec::queue_mei_background(const PackedByteArray &input, int64_t ind
     if (peak > kMaxMeiWorkingSetBytes)
         return -1;
 
-    if (!mei_worker_)
-        mei_worker_ = std::make_unique<yzk::media::MeiWorker>(kMaxMeiWorkingSetBytes);
-    if (!mei_worker_->idle())
+    if (mei_worker_ && !mei_worker_->idle())
         return 0;
+    const uint64_t worker_index_bytes = static_cast<uint64_t>(frames.size()) * sizeof(MeiFrameRecord);
+    auto global = process_media_budget().acquire(charge(MediaBytes::scratch,
+        peak - view.size - mei_index_.metadata_estimate_bytes - worker_index_bytes
+        - static_cast<uint64_t>(retained_bytes)));
+    if (!global) return 0;
     if (!mei_background_source_ || mei_background_source_->encoded_data() != view.data
         || mei_background_source_->encoded_size() != view.size) {
+        auto copied_index = process_media_budget().acquire(charge(MediaBytes::scratch, worker_index_bytes));
+        if (!copied_index) return 0;
         mei_background_source_ = std::make_shared<MeiScalarSource>(
             view.data, view.size, mei_index_.width, mei_index_.height, frames);
+        mei_background_index_lease_ = std::move(*copied_index);
         mei_background_input_ = input;
+        mei_background_input_lease_ = mei_index_.source_lease;
         mei_background_owned_ = input.is_empty() ? mei_index_.prepared_source : nullptr;
     }
     auto source = mei_background_source_;
     auto predictor = yzk::media::Bytes{};
     if (!seek)
         predictor.assign(previous.ptr(), previous.ptr() + previous.size());
+    if (!mei_worker_)
+        mei_worker_ = std::make_unique<yzk::media::MeiWorker>(kMaxMeiWorkingSetBytes);
     auto submitted = mei_worker_->submit(static_cast<size_t>(peak),
         [source = std::move(source), index = static_cast<size_t>(index), flags = static_cast<uint32_t>(flags),
          seek, queue_bytes = static_cast<size_t>(queue_bytes), previous = std::move(predictor)]
@@ -658,7 +794,7 @@ int64_t YzkCodec::queue_mei_background(const PackedByteArray &input, int64_t ind
             if (seek)
                 return yzk::media::decode_mei_seek(*source, index, flags, queue_bytes, cancel);
             return yzk::media::decode_mei_group(*source, index, previous, flags, queue_bytes, cancel);
-        });
+        }, std::move(*global));
     return static_cast<int64_t>(submitted);
 } catch (...) {
     return -1;
@@ -669,7 +805,7 @@ Dictionary YzkCodec::poll_mei_background(int64_t generation) try {
     result["status"] = 2; // Pending. All Godot publication is on this thread.
     if (generation <= 0 || !mei_worker_)
         return result;
-    mei_worker_->consume(static_cast<uint64_t>(generation), [&](const auto &event) {
+    mei_worker_->consume(static_cast<uint64_t>(generation), [&](auto &event) {
         if (event.failure)
             std::rethrow_exception(event.failure);
         if (!event.value) {
@@ -690,6 +826,7 @@ Dictionary YzkCodec::poll_mei_background(int64_t generation) try {
         TypedArray<Dictionary> frames;
         for (const auto &frame : batch.frames) {
             Dictionary item;
+            item["media_reservation"] = publish_charge(event.lease, playback_charge(0, frame.pixels.size()));
             item["rgba"] = copy_packed_output(frame.pixels.data(), frame.pixels.size());
             item["index"] = static_cast<int64_t>(frame.index);
             item["width"] = static_cast<int64_t>(mei_background_source_->width());
@@ -699,6 +836,7 @@ Dictionary YzkCodec::poll_mei_background(int64_t generation) try {
         result["frames"] = frames;
         result["anchor_index"] = static_cast<int64_t>(batch.anchor_index);
         result["anchor_rgba"] = copy_packed_output(batch.anchor_pixels.data(), batch.anchor_pixels.size());
+        result["anchor_reservation"] = publish_charge(event.lease, playback_charge(0, batch.anchor_pixels.size()));
         result["status"] = 1;
     });
     return result;
@@ -717,15 +855,17 @@ Dictionary YzkCodec::poll_mei_background(int64_t generation) try {
 int64_t YzkCodec::queue_mei_open(const String &filename, bool include_pcm) try {
     if (filename.is_empty() || mei_index_.attempted || mei_worker_)
         return -1;
+    if (mei_open_worker_ && !mei_open_worker_->idle())
+        return 0;
+    auto global = process_media_budget().acquire(charge(MediaBytes::scratch, kMaxMeiWorkingSetBytes));
+    if (!global) return 0; // Backpressure, not a synchronous-open fallback.
     if (!mei_open_worker_)
         mei_open_worker_ = std::make_unique<yzk::media::MeiOpenWorker>(kMaxMeiWorkingSetBytes);
-    if (!mei_open_worker_->idle())
-        return 0;
     const CharString utf8 = filename.utf8();
     const auto request = mei_open_worker_->submit(kMaxMeiWorkingSetBytes,
         [path = std::string(utf8.get_data(), static_cast<std::size_t>(utf8.length())), include_pcm](const auto &cancel) {
             return yzk::media::open_movie_file(path, include_pcm, cancel);
-        });
+        }, std::move(*global));
     return static_cast<int64_t>(request);
 } catch (...) {
     return -1;
@@ -753,17 +893,33 @@ Dictionary YzkCodec::poll_mei_open(int64_t generation) try {
             result["error"] = decoded["error"];
             return;
         }
+        const auto &frame = movie.first_frame.value;
+        auto frames = publish_charge(event.lease, playback_charge(0,
+            frame.rgba.size() + frame.reference_rgba.size() + frame.coefficients.size()));
+        auto pcm = publish_charge(event.lease, playback_charge(2 * movie.pcm.size(), 0));
+        auto source = event.lease.transfer(MediaBytes::scratch, charge(MediaBytes::source, movie.source->view().size));
+        auto index = event.lease.transfer(MediaBytes::scratch, charge(MediaBytes::scratch,
+            movie.index.metadata_estimate_bytes));
+        if (!source || !index)
+            throw std::runtime_error("MEI source/index publication exceeded the admitted peak.");
+        auto retained = std::make_shared<ReservedMeiSource>();
+        retained->lease = std::move(*source);
+        retained->source = std::move(movie.source);
+        decoded["media_reservation"] = frames;
+        decoded["pcm_reservation"] = pcm;
         // Move source/index only after audio, picture and script metadata are
         // fully packed. The bridge never copies the full encoded file.
         result["decoded"] = decoded;
         MeiMovieIndex opened;
         static_cast<codec::MeiIndexMetadata &>(opened) = std::move(movie.index);
-        opened.prepared_source = std::move(movie.source);
+        opened.prepared_source = std::shared_ptr<const codec::ImmutableMeiSource>(retained, retained->source.get());
+        opened.metadata_lease = std::move(*index);
         opened.allow_streaming_audio = !movie.pcm_included && opened.has_audio();
         opened.attempted = true;
         opened.valid = true;
         opened.build_count = 1;
         opened.validation_us = movie.validation_us;
+        MeiMovieIndex retiring = std::move(mei_index_);
         mei_index_ = std::move(opened);
         result["status"] = 1;
     });
@@ -808,7 +964,14 @@ Dictionary YzkCodec::create_prepared_pcm_reader() try {
         return codec_failure("This movie was not opened in opt-in streaming mode.");
     Ref<YzkMeiPcmReader> reader;
     reader.instantiate();
-    const auto request = reader->queue_open_shared(mei_index_.prepared_source);
+    const auto reservation = codec::MeiPcmStream::estimate_reservation(
+        mei_index_.prepared_source->view().size, mei_index_);
+    const auto request = reader->queue_open_shared(mei_index_.prepared_source, reservation);
+    if (request == kProcessBudgetBusy) {
+        auto pending = codec_failure(kProcessBudgetError);
+        pending["busy"] = true;
+        return pending;
+    }
     if (request <= 0)
         return codec_failure("Cannot initialize the shared PCM reader.");
     Dictionary result;
@@ -833,6 +996,9 @@ Dictionary YzkCodec::aggregate_prepared_pcm(int64_t extra_retained) try {
     if (extra_retained < 0 || peak > kMaxMeiWorkingSetBytes
         || static_cast<uint64_t>(extra_retained) > kMaxMeiWorkingSetBytes - peak)
         return codec_failure("Legacy PCM handoff cannot coexist with the current retained buffers.");
+    auto global = process_media_budget().acquire(charge(MediaBytes::scratch,
+        peak - view.size - mei_index_.metadata_estimate_bytes));
+    if (!global) return codec_failure(kProcessBudgetError);
     PackedByteArray pcm;
     const auto status = codec::detail::decode_mei_audio_preflighted(
         view, mei_index_, codec::AllocateOutput{allocate_sink, &pcm});
@@ -841,6 +1007,7 @@ Dictionary YzkCodec::aggregate_prepared_pcm(int64_t extra_retained) try {
     Dictionary result;
     result["ok"] = true;
     result["audio_data"] = pcm;
+    result["media_reservation"] = publish_charge(*global, playback_charge(2 * static_cast<uint64_t>(pcm.size()), 0));
     return result;
 } catch (...) {
     return codec_failure("Unexpected aggregate PCM fallback failure.");
@@ -861,6 +1028,11 @@ int64_t YzkCodec::queue_aggregate_prepared_pcm(int64_t extra_retained) try {
     if (extra_retained < 0 || peak > kMaxMeiWorkingSetBytes
         || static_cast<uint64_t>(extra_retained) > kMaxMeiWorkingSetBytes - peak)
         return -1;
+    // The retained index/source are already admitted; the streaming worker
+    // does allocate a second index alongside its scratch during open.
+    auto global = process_media_budget().acquire(charge(MediaBytes::scratch,
+        peak - view.size - mei_index_.metadata_estimate_bytes + pcm_bytes));
+    if (!global) return 0;
     if (!mei_aggregate_worker_)
         mei_aggregate_worker_ = std::make_unique<AggregatePcmWorker>(kMaxMeiWorkingSetBytes);
     return static_cast<int64_t>(mei_aggregate_worker_->submit(peak + extra_retained,
@@ -904,7 +1076,7 @@ int64_t YzkCodec::queue_aggregate_prepared_pcm(int64_t extra_retained) try {
             if (output.used != output.bytes.size())
                 return {{}, {codec::ErrorCode::invalid_input, "PCM aggregation ended outside the declared interval."}};
             return {std::move(output.bytes), {}};
-        }));
+        }, std::move(*global)));
 } catch (...) {
     return -1;
 }
@@ -924,6 +1096,7 @@ Dictionary YzkCodec::poll_aggregate_prepared_pcm(int64_t generation) try {
         }
         const auto &pcm = event.value->value;
         result["audio_data"] = copy_packed_output(pcm.data(), pcm.size());
+        result["media_reservation"] = publish_charge(event.lease, playback_charge(2 * pcm.size(), 0));
         result["status"] = 1;
     });
     if (consumed)
@@ -949,6 +1122,7 @@ static void yzk_codec_initialize(ModuleInitializationLevel level) {
     if (level == MODULE_INITIALIZATION_LEVEL_SCENE) {
         GDREGISTER_CLASS(YzkCodec);
         GDREGISTER_CLASS(YzkMeiPcmReader);
+        GDREGISTER_CLASS(YzkMediaReservation);
     }
 }
 
