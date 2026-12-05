@@ -46,6 +46,32 @@ func _run() -> void:
 	vm.ip = 0
 	vm.last_error = ""
 	_check(vm._read_string().is_empty() and not vm.last_error.is_empty(), "out-of-range conststr reference must fail explicitly", failures)
+	# The startup boundary scan need not materialize debug operands, but it
+	# must still use the same span checks and leave full decoding untouched.
+	var literal := PackedByteArray([2, 0, 6])
+	_append_s32(literal, 2)
+	literal.append_array("桜光".to_utf16_buffer())
+	var real_value := PackedByteArray([2, 0, 5])
+	real_value.resize(11)
+	real_value.encode_double(3, 1.25)
+	var mixed := literal.duplicate()
+	mixed.append_array(real_value)
+	var scan: Dictionary = bytecode.validate_image(mixed)
+	var detailed: Dictionary = bytecode.decode(mixed, 0)
+	_check(scan.get("ok", false) and scan.get("instruction_starts", PackedInt32Array()) == PackedInt32Array([0, literal.size()]), "index-only scan must preserve literal and real instruction boundaries", failures)
+	if detailed.get("ok", false) and detailed["instructions"].size() == 2:
+		var decoded: Array = detailed["instructions"]
+		_check(decoded[0]["operands"]["value"]["value"] == "桜光" and decoded[1]["operands"]["value"]["value"] == 1.25, "detailed decoding after an index scan must preserve UTF-16 and f64", failures)
+	else:
+		_check(false, "detailed decoding must remain available after an index scan", failures)
+	_check(not bytecode.validate_image(literal.slice(0, literal.size()-1)).get("ok", false), "index-only scan must detect a truncated UTF-16 span", failures)
+	_check(not bytecode.validate_image(real_value.slice(0, real_value.size()-1)).get("ok", false), "index-only scan must detect a truncated f64", failures)
+	var long_scan := PackedByteArray()
+	for i: int in range(BytecodeClass.MAX_INSTRUCTIONS_PER_BATCH + 1):
+		long_scan.append(5) # leave has no operand.
+	var batches: Dictionary = bytecode.validate_image(long_scan)
+	_check(batches.get("ok", false) and batches.get("instruction_starts", PackedInt32Array()).size() == long_scan.size(), "index-only scan must preserve the next batch's first instruction", failures)
+
 	var referenced_image := PackedByteArray([2, 0, 6]) # load immediate string
 	_append_s32(referenced_image, -2147483648)
 	_append_s32(referenced_image, 0)
