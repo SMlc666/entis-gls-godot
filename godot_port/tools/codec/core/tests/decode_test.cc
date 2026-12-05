@@ -10,6 +10,7 @@
 #include <array>
 #include <cstdlib>
 #include <iostream>
+#include <new>
 #include <string_view>
 
 namespace {
@@ -156,6 +157,67 @@ void check_eri_and_mio() {
         CHECK(audio.value.bits_per_sample == 16);
         CHECK(pcm == Bytes(8 * chunks, 0));
     }
+}
+
+// Exercise failure in the host-supplied output callback with wholly valid
+// media. The same bytes must still decode after a caller-side failure.
+void check_valid_media_sink_failures() {
+    const auto eri = make_dct_still(true);
+    const auto mio = make_mio(2);
+    const auto mei = make_mei(2);
+    struct SinkState {
+        unsigned calls = 0;
+        std::size_t last_size = 0;
+        bool throw_allocation = false;
+    };
+    const auto allocate = [](void *state, std::size_t needed) -> std::uint8_t * {
+        auto &s = *static_cast<SinkState *>(state);
+        ++s.calls;
+        s.last_size = needed;
+        if (s.throw_allocation)
+            throw std::bad_alloc{};
+        return nullptr;
+    };
+    const auto check_allocator = [&](auto decode, std::size_t expected_size) {
+        for (const bool should_throw : {false, true}) {
+            SinkState state{0, 0, should_throw};
+            const auto status = decode(AllocateOutput{allocate, &state});
+            CHECK(status.code == (should_throw ? ErrorCode::allocation_failure : ErrorCode::sink_rejected));
+            CHECK(state.calls == 1);
+            CHECK(state.last_size == expected_size);
+        }
+    };
+    check_allocator([&](AllocateOutput out) { return decode_eri(view(eri), out).status; }, 16 * 16 * 4);
+    check_allocator([&](AllocateOutput out) { return decode_mio_into(view(mio), out).status; }, 16);
+    check_allocator([&](AllocateOutput out) { return decode_mei_audio_into(view(mei), out); }, 16);
+
+    const auto consume = [](void *state, ByteView pcm) {
+        auto &s = *static_cast<SinkState *>(state);
+        ++s.calls;
+        s.last_size = pcm.size;
+        if (s.throw_allocation)
+            throw std::bad_alloc{};
+        return false;
+    };
+    for (const bool should_throw : {false, true}) {
+        SinkState state{0, 0, should_throw};
+        const auto status = decode_mio(view(mio), {consume, &state}).status;
+        CHECK(status.code == (should_throw ? ErrorCode::allocation_failure : ErrorCode::sink_rejected));
+        CHECK(state.calls == 1 && state.last_size == 16);
+        state = SinkState{0, 0, should_throw};
+        const auto mei_status = decode_mei_audio(view(mei), {consume, &state});
+        CHECK(mei_status.code == (should_throw ? ErrorCode::allocation_failure : ErrorCode::sink_rejected));
+        CHECK(state.calls == 1 && state.last_size == 16);
+    }
+
+    Bytes pixels, pcm;
+    REQUIRE_OK(decode_eri(view(eri), {allocate_bytes, &pixels}).status);
+    CHECK(pixels == solid_rgba(256, 0));
+    REQUIRE_OK(decode_mio_into(view(mio), {allocate_bytes, &pcm}).status);
+    CHECK(pcm == Bytes(16, 0));
+    pcm.clear();
+    REQUIRE_OK(decode_mei_audio_into(view(mei), {allocate_bytes, &pcm}));
+    CHECK(pcm == Bytes(16, 0));
 }
 
 void check_unsigned_pcm8() {
@@ -322,6 +384,7 @@ int main() {
     check_pcm_chunk_output();
     check_eri_and_mio();
     check_unsigned_pcm8();
+    check_valid_media_sink_failures();
     check_mei_frames();
     check_video_only_mei();
     std::cout << "PASS standalone ERISA-N context and NOA byte parity, ERI RGBA, MIO PCM, and MEI PCM and I/B/P pixels/references\n";
