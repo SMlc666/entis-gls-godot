@@ -80,3 +80,24 @@ The port uses signed descending depth and explicitly breaks ties by
 descending source attachment index for both the HostWindow projection and
 logical subtree readback; it leaves the source lists intact. This evidence
 does not independently verify every detach/reattach or depth-change path.
+
+## Numbered save capture
+
+The original CSX numbered-save sequence enters `NormalSave → Save`. In the
+traced script image it allocates an 800×600 destination at `0x2F285`,
+calls `DrawImage` at `0x2F313` with its **live Window** as source, an
+identity transform, no source rectangle, and no subtree flag, then passes
+that bitmap to `SaveThumbnailImage` at `0x2F7A2`. This is distinct from
+`AdvScreen::copyAdvScreen` used for outgoing transitions. At capture time
+the original CSX had already set the Save modal's alpha to zero, while
+the scene and dialogue roots remained available. The compositor should
+follow that state, not special-case the Save menu by name.
+
+The Windows executable's SaveThumbnailImage dispatch
+(`0x455730 → 0x453A70`, image base used by the audit) takes the input
+bitmap origin and full dimensions, scales to the requested thumbnail
+extent, and emits a 32-bit bitmap. There is no independent zoom crop at
+this stage. The port composes the Window's logical extents and authored
+sprite transforms, excluding detached and transparent roots. This fixes
+the missing Window source contract; it does not by itself prove font,
+GPU-only effect, or resampling parity.
