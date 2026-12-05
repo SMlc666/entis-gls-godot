@@ -78,7 +78,9 @@ static func decode_in_process(data: PackedByteArray, unpacked_size: int) -> Dict
 					return {"ok": true, "data": decoded}
 				return {"ok": false, "bad_output": true, "error": "原生 ERISAN 解码器返回了长度错误的数据。"}
 			if result is Dictionary:
-				return {"ok": false, "error": str(result.get("error", "原生 ERISAN 解码失败。"))}
+				# A codec that ran and rejected the stream is authoritative. An
+				# older sidecar must not turn rejected data into a successful decode.
+				return {"ok": false, "bad_output": true, "error": str(result.get("error", "原生 ERISAN 解码失败。"))}
 	return {"ok": false, "error": ""}
 
 
