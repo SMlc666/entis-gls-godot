@@ -2,6 +2,7 @@ extends RefCounted
 class_name CsxHost
 
 const NativeTextStyle = preload("res://scripts/native_text_style.gd")
+const NativeWindowTextReadback = preload("res://scripts/native_window_text_readback.gd")
 const NativeBitmapCompositor = preload("res://scripts/native_bitmap_compositor.gd")
 
 const AUDIO_PLAY_TYPE_DEVICE := -2147483648
@@ -2997,9 +2998,9 @@ class HostWindow extends RefCounted:
 	## Window DrawImage captures the logical display surface, not the raw
 	## background texture or an untransformed CG taken in isolation.
 	func readback_bitmap() -> NativeBitmapCompositor.Readback:
-		return NativeBitmapCompositor.compose(self, _describe_window_readback_layer)
+		return NativeBitmapCompositor.compose(self, _describe_window_readback_layer.bind(NativeWindowTextReadback.Budget.new()))
 
-	func _describe_window_readback_layer(source: Variant, parent: Variant) -> NativeBitmapCompositor.Layer:
+	func _describe_window_readback_layer(source: Variant, parent: Variant, budget: NativeWindowTextReadback.Budget) -> NativeBitmapCompositor.Layer:
 		if source == self:
 			var surface := NativeBitmapCompositor.Layer.new()
 			surface.extent = viewport_size
@@ -3008,11 +3009,33 @@ class HostWindow extends RefCounted:
 		var sprite := source as HostSprite
 		if sprite == null:
 			return null
+		var owner: Variant = parent
 		if parent == self:
 			if sprite.root_window != self or sprite.parent_sprite != null:
 				return null
-			return sprite._describe_bitmap_readback_layer(sprite, null)
-		return sprite._describe_bitmap_readback_layer(sprite, parent)
+			owner = null
+		var layer := sprite._describe_bitmap_readback_layer(sprite, owner)
+		if layer == null or not layer.visible or layer.transparency >= 256 or (layer.omitted_features & NativeBitmapCompositor.Omission.TEXT) == 0:
+			return layer
+		var text_image := NativeWindowTextReadback.make_surface(layer.extent, budget)
+		if text_image == null:
+			return layer
+		var complete := true
+		if sprite.is_message_sprite:
+			for run: Dictionary in sprite.message_retained_runs:
+				complete = NativeWindowTextReadback.paint(text_image, str(run.content), Vector2i(run.origin), run.style,
+					bool(run.border), -1, Vector3.ZERO, budget) and complete
+		var reveal := Vector3.ZERO
+		if sprite.is_message_sprite and sprite.message_pending:
+			reveal = Vector3(sprite.message_elapsed_ms, sprite.message_char_speed_ms, sprite.message_fade_ms)
+		complete = NativeWindowTextReadback.paint(text_image, sprite.display_text(),
+			sprite.message_origin if sprite.is_message_sprite else Vector2i.ZERO, sprite.message_style,
+			sprite.font_bordering, sprite.message_visible_count if sprite.is_message_sprite else -1,
+			reveal, budget) and complete
+		layer.text_bitmap = text_image
+		if complete:
+			layer.omitted_features &= ~NativeBitmapCompositor.Omission.TEXT
+		return layer
 
 	func add_sprite(z: int, spr: Variant) -> void:
 		if spr is HostSprite:

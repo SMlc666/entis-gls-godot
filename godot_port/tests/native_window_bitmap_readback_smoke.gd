@@ -4,6 +4,7 @@ const Bitmap = preload("res://scripts/native_bitmap_compositor.gd")
 var failed := false
 
 func _initialize() -> void:
+	_test_visible_dialogue()
 	var host := Host.new()
 	var window := Host.HostWindow.new(host)
 	window.viewport_size = Vector2i(6, 4)
@@ -59,3 +60,56 @@ func _expect(ok: bool, msg: String) -> void:
 	if not ok:
 		failed = true
 		printerr("FAIL ", msg)
+
+func _test_visible_dialogue() -> void:
+	var host := Host.new()
+	var win := Host.HostWindow.new(host)
+	win.viewport_size = Vector2i(150, 88)
+	var bg := _sprite(host, win.viewport_size, Color.BLACK)
+	win.add_sprite(20, bg)
+	var label := Host.HostSprite.new(0, host)
+	label.is_visible = true
+	label.is_message_sprite = true
+	label.size = Vector2i(144, 86)
+	label.position = Vector2i(3, 1)
+	label.message_origin = Vector2i(7, 32)
+	label.text_content = "A　Z"
+	label.message_visible_count = 1
+	var white := {"font": {"size": "24"}, "text": {"color": "00FFFFFFH"}}
+	var red := {"font": {"size": "24"}, "text": {"color": "00FF0000H"}}
+	label.message_style = white
+	label.message_retained_runs = [{"content": "Older", "origin": Vector2i(7, 0), "style": red, "border": false}]
+	win.add_sprite(0, label)
+	var state := win.readback_bitmap()
+	_expect(state.image != null and (state.omitted_features & Bitmap.Omission.TEXT) == 0,
+		"the regular CPU font atlas paints authored terms without a text omission")
+	if state.image != null:
+		var red_pixels := 0
+		var lead_pixels := 0
+		var hidden_pixels := 0
+		for y in range(28):
+			for x in range(10, 90):
+				if state.image.get_pixel(x, y).r > 0.45 and state.image.get_pixel(x, y).g < 0.1:
+					red_pixels += 1
+		for y in range(35, 66):
+			for x in range(10, 96):
+				if state.image.get_pixel(x, y).g > 0.35:
+					if x < 34: lead_pixels += 1
+					else: hidden_pixels += 1
+		_expect(red_pixels > 20 and lead_pixels > 10 and hidden_pixels == 0,
+			"retained style/origin and current revealed prefix paint at their own locations")
+		label.message_visible_count = -1
+		var complete := win.readback_bitmap()
+		var end_pixels := 0
+		if complete.image != null:
+			for y in range(35, 66):
+				for x in range(34, 96):
+					if complete.image.get_pixel(x, y).g > 0.35:
+						end_pixels += 1
+		_expect(end_pixels > 10,
+			"a second distinct glyph rendered into a cached atlas is visible when revealed")
+		_expect(label.readback_bitmap_subtree().omitted_features == Bitmap.Omission.TEXT,
+			"sprite-local DrawImage subtree contract is unaltered")
+	win.detach_sprite(label)
+	win.detach_sprite(bg)
+	host.shutdown_runtime()

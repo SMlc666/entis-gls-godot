@@ -20,6 +20,7 @@ class Layer extends RefCounted:
 	var background_enabled := false
 	var background := Color.BLACK
 	var bitmap: Image
+	var text_bitmap: Image
 	var mask: Image
 	var mask_range := 256
 	var mask_blend := 0
@@ -130,6 +131,10 @@ static func _paint_tree(source: Variant, layer: Layer, target: Image, placement:
 				layer.mask if layer.mask_range > 0 and layer.mask_range < 256 else null, layer.mask_range, layer.mask_blend)
 			if status != Status.OK:
 				return status
+	if layer.text_bitmap != null and not layer.text_bitmap.is_empty():
+		var status := _paint_layer(target, layer.text_bitmap, layer.extent, placement, opacity, budget, Color.TRANSPARENT)
+		if status != Status.OK:
+			return status
 	if layer.children.size() > budget.nodes:
 		return Status.NODE_LIMIT
 	for child_source: Variant in ordered_for_paint(layer.children):
