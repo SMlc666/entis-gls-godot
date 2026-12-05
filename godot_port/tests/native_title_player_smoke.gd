@@ -338,11 +338,26 @@ func _run() -> void:
 		var exit_sprite = _find_button_sprite(native_window.root_sprites, "ID_EXITGAME")
 		var exit_wrapper: Control = player.host_sprite_controls.get(exit_sprite.get_instance_id())
 		if not _require(exit_wrapper.is_visible_in_tree(), "Exit must be visible before clicking"): return
-		TestSupport.remove_test_saves(test_save_dir)
-		print("Clicking native Exit button")
-		exit_wrapper.get_node("NativeButton").emit_signal("pressed")
-		await create_timer(8.0).timeout
-		_fail("Native Exit button did not quit the game")
+		_click(exit_wrapper.get_node("NativeButton"))
+		var confirm_deadline := Time.get_ticks_msec() + 6000
+		var yes_button: TextureButton
+		while Time.get_ticks_msec() < confirm_deadline:
+			await process_frame
+			if not _native_stack_has(player.vm.call_stack, "AskGameExit"):
+				continue
+			var yes = _find_button_sprite(native_window.root_sprites, "ID_YES")
+			if yes == null or not player._can_deliver_native_sprite_input(yes):
+				continue
+			var confirm_wrapper: Control = player.host_sprite_controls.get(yes.get_instance_id())
+			yes_button = confirm_wrapper.get_node_or_null("NativeButton") if confirm_wrapper != null else null
+			if yes_button != null and yes_button.is_visible_in_tree() and not yes_button.disabled:
+				break
+			yes_button = null
+		if not _require(yes_button != null and not player.vm.is_halted, "Exit must wait for its original AskGameExit confirmation"): return
+		print("PASS Native Exit opened its authored confirmation; accepting must complete main")
+		_click(yes_button)
+		await create_timer(10.0).timeout
+		_fail("Accepted native Exit did not complete main")
 		return
 
 	if not _require(player.host_window_layer.find_child("NativeTitleGalleryEntry", true, false) == null,
@@ -431,7 +446,8 @@ func _run() -> void:
 	if not _require(appreciation_view != null, "Appreciation() must retain its native AppreciationView instance"): return
 	_click(native_rec_tab_button)
 	frames = 0
-	while frames < 300 and int(appreciation_view.get_field("selPage")) != 3:
+	var rec_deadline := Time.get_ticks_msec() + 8000
+	while Time.get_ticks_msec() < rec_deadline and int(appreciation_view.get_field("selPage")) != 3:
 		await process_frame
 		frames += 1
 	if not _require(not player.host.has_pending_commands() and not player.vm.is_halted and player.vm.last_error.is_empty(), "Native appreciation tab command must reach the running CSX loop"): return

@@ -1819,7 +1819,7 @@ func _sync_host_window_canvas() -> bool:
 		for wrapper in host_sprite_controls.values():
 			if is_instance_valid(wrapper) and wrapper.has_meta("native_simple_projection"):
 				wrapper.remove_meta("native_simple_projection")
-	var filter_title_depth := is_title_mode and not native_appreciation_mode
+	var filter_title_depth := false
 	var seen: Dictionary = {}
 	var modal_frames: Array = vm.native_modal_frames()
 	var modal_name: String = modal_frames.back().name if not modal_frames.is_empty() else ""
@@ -2386,7 +2386,7 @@ static func _projection_texture_id(texture: Texture2D) -> int:
 	return texture.get_instance_id() if texture != null else 0
 
 
-func _apply_host_sprite_projection(wrapper: Control, sprite: CsxHostClass.HostSprite, is_root: bool, filter_title_depth: bool, input_enabled: bool) -> void:
+func _apply_host_sprite_projection(wrapper: Control, sprite: CsxHostClass.HostSprite, _is_root: bool, _filter_title_depth: bool, input_enabled: bool) -> void:
 	_sync_host_sprite_surface(wrapper, sprite)
 	wrapper.position = Vector2(sprite.position - sprite.rev_center)
 	wrapper.pivot_offset = Vector2(sprite.rev_center)
@@ -2412,7 +2412,7 @@ func _apply_host_sprite_projection(wrapper: Control, sprite: CsxHostClass.HostSp
 	if native_back_color != null:
 		native_back_color.visible = sprite.has_visible_back_fill()
 		native_back_color.color = NativeBitmapCompositor.packed_rgb(sprite.back_color)
-	wrapper.visible = _host_sprite_projection_visible(sprite, is_root, filter_title_depth)
+	wrapper.visible = sprite.is_visible
 	wrapper.modulate.a = NativeBitmapCompositor.opacity_for_transparency(sprite.transparency)
 	var native_button: TextureButton = wrapper.get_node_or_null("NativeButton")
 	if native_button != null:
@@ -2743,22 +2743,6 @@ func _sync_host_sprite_surface(wrapper: Control, sprite: CsxHostClass.HostSprite
 	wrapper.add_child(surface)
 	wrapper.move_child(surface, 1)
 	wrapper.set_meta("native_projection_kind", kind)
-
-
-func _host_sprite_projection_visible(sprite: CsxHostClass.HostSprite, is_root: bool, filter_title_depth: bool) -> bool:
-	if not sprite.is_visible or not is_root:
-		return sprite.is_visible
-	if native_appreciation_mode and sprite.z_order >= 52000:
-		return false
-	if not filter_title_depth or sprite.z_order >= 52000:
-		return true
-	# Title exceptions are irrelevant to Story and to child sprites. Scope
-	# their subtree and stack scans here rather than once for every wrapper.
-	if str(sprite.fields.get("form_page_id", "")).begins_with("ID_PAGE_"):
-		return true
-	# Some original dialogs use an unmarked parent root. Retain that root
-	# by its registered form subtree, not dimensions or a button guess.
-	return NativeUiModal.subtree_has_surface(_native_modal_name(), sprite)
 
 
 func _format_host_message(sprite: CsxHostClass.HostSprite, label: RichTextLabel) -> String:
