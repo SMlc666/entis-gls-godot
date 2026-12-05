@@ -464,25 +464,31 @@ func _run() -> void:
 	root.push_input(escape_event, true)
 	if not _require(player.is_title_mode and not player.native_appreciation_mode and not player.vm.is_halted, "Closing native Appreciation() must return to Title()"): return
 
-	frames = 0
+	# After returning from Appreciation the sprite can exist before Title has
+	# polled the new command generation. Godot emitting pressed bypasses the
+	# disabled control; the native ingress correctly drops that premature click.
+	var menu_deadline := Time.get_ticks_msec() + 10000
 	start_sprite = null
-	while frames < 60:
+	var start_button: TextureButton
+	while Time.get_ticks_msec() < menu_deadline:
 		await process_frame
-		frames += 1
-		native_window = player.vm.data_vars[4].get("value", null)
-		if native_window is CsxHostClass.HostWindow:
-			start_sprite = _find_button_sprite(native_window.root_sprites, "ID_START")
-		if (start_sprite != null and player.host_sprite_controls.has(start_sprite.get_instance_id())
-		and _native_stack_has(player.vm.call_stack, "GetCommand")):
+		native_window = player.vm.native_ui_host_window()
+		if not native_window is CsxHostClass.HostWindow:
+			continue
+		start_sprite = _find_button_sprite(native_window.root_sprites, "ID_START")
+		if start_sprite == null or not player._can_deliver_native_sprite_input(start_sprite):
+			continue
+		var start_wrapper: Control = player.host_sprite_controls.get(start_sprite.get_instance_id(), null)
+		start_button = start_wrapper.get_node_or_null("NativeButton") if start_wrapper != null else null
+		if start_button != null and start_button.is_visible_in_tree() and not start_button.disabled:
 			break
-	if not _require(start_sprite != null, "Re-entered Title() must rebuild ID_START"): return
-	var start_wrapper: Control = player.host_sprite_controls.get(start_sprite.get_instance_id(), null)
-	if not _require(start_wrapper != null, "ID_START must have a rendered Control"): return
-	var start_button: TextureButton = start_wrapper.get_node_or_null("NativeButton")
-	if not _require(start_button != null, "ID_START must render as an interactive TextureButton"): return
+		start_button = null
+	if not _require(start_button != null, "Re-entered Title() must rebuild ID_START and accept real input"): return
 	if not _require(start_button.texture_normal == start_sprite.btn_normal_tex, "ID_START must use the original button texture"): return
 
 	start_button.emit_signal("pressed")
+	if not _require(player.host.has_pending_commands(), "Enabled native Start click must enter the scoped command queue"): return
+
 	var transition_seconds := 0.0
 	var saw_start_fade := false
 	while player.is_title_mode and transition_seconds < 5.0:
