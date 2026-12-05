@@ -29,6 +29,9 @@ func _exercise(game: String) -> String:
 	var slot := page.find_form_item(SLOT_ID) if page != null else null
 	if slot == null or slot.position != SLOT_ORIGIN or _projected_origin(slot) != Vector2(SLOT_ORIGIN):
 		return "Save card did not use its authored form object position"
+	var hover_error := await _verify_card_hover(slot)
+	if not hover_error.is_empty():
+		return "Save " + hover_error
 	if not _activate(slot.find_form_item("ID_SELECT")):
 		return "authored slot not interactive"
 	var save_path: String = player.host.get_save_path("Save001.dat")
@@ -47,6 +50,9 @@ func _exercise(game: String) -> String:
 	slot = page.find_form_item(SLOT_ID) if page != null else null
 	if slot == null or slot.position != SLOT_ORIGIN or _projected_origin(slot) != Vector2(SLOT_ORIGIN):
 		return "Load card did not use its authored form object position"
+	hover_error = await _verify_card_hover(slot)
+	if not hover_error.is_empty():
+		return "Load " + hover_error
 	var badge := slot.find_form_item("ID_NEW")
 	var number := slot.find_form_item("ID_NUMBER")
 	var date := slot.find_form_item("ID_DATE")
@@ -104,3 +110,30 @@ func _authored_thumbnail() -> Host.HostSprite:
 func _projected_origin(sprite: Host.HostSprite) -> Vector2:
 	var wrapper := player.host_sprite_controls.get(sprite.get_instance_id()) as Control
 	return wrapper.position if wrapper != null else Vector2(-1, -1)
+
+
+func _verify_card_hover(card: Host.HostSprite) -> String:
+	var face := card.find_form_item("ID_SELECT")
+	var button := _button(face)
+	if not _is_interactive(button):
+		return "slot button is not interactive"
+	var face_view: Control = player.host_sprite_controls.get(face.get_instance_id())
+	for id in ["ID_NUMBER", "ID_DATE", "ID_COMMENT", "ID_NEW"]:
+		var child := card.find_form_item(id)
+		var layer: Control = player.host_sprite_controls.get(child.get_instance_id()) if child != null else null
+		if layer == null or layer.get_parent() != face_view.get_parent() or layer.get_index() <= face_view.get_index():
+			return "card foreground (%s) is painted under the button" % id
+	var motion := InputEventMouseMotion.new()
+	motion.position = button.get_global_rect().position + Vector2(20, 45)
+	motion.global_position = motion.position
+	root.push_input(motion, true)
+	await process_frame
+	var chosen := button.texture_hover
+	if chosen == null or chosen != face.btn_normal_tex:
+		return "pointer hover replaces the translucent authored card art"
+	var source := chosen.get_image()
+	if source == null or source.get_pixel(20, 45).a > 0.80 or source.get_pixel(20, 45).a < 0.60:
+		return "pointer hover must preserve the original approximately 70% alpha"
+	if not _is_interactive(button):
+		return "pointer hover must retain slot clickability"
+	return ""

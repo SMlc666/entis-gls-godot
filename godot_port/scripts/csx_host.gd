@@ -1425,7 +1425,17 @@ class HostResourceManager extends RefCounted:
 
 			btn_spr.is_visible = true
 			btn_spr.transparency = 0
-			parent_sprite.add_sprite(button_index, btn_spr)
+			# A single full-face control with separate authored lettering is
+			# the form's click surface and its backplate, not a foreground button.
+			# Identify this role by composition, not by a game page or button name.
+			var backplate: bool = (buttons.size() == 1 and not page.get("static_texts", []).is_empty()
+				and page.get("scroll_bars", []).is_empty() and btn_spr.btn_normal_img != null
+				and btn_spr.position == Vector2i.ZERO and btn_spr.size == Vector2i(pw, ph))
+			if backplate:
+				btn_spr.fields["form_button_backplate"] = true
+			# Native depth runs front to back. Static text is at buttons.size()+1,
+			# and decorative images are at buttons.size().
+			parent_sprite.add_sprite(buttons.size() + 2 if backplate else button_index, btn_spr)
 		for bar_index in range(page.get("scroll_bars", []).size()):
 			var bar: Dictionary = page.scroll_bars[bar_index]
 			var bar_sprite := HostSprite.new(0, host)
