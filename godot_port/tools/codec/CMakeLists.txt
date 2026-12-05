@@ -1,6 +1,10 @@
 cmake_minimum_required(VERSION 3.18)
 project(yzk_codec LANGUAGES CXX)
 
+option(YZK_CODEC_EXPERIMENTAL_MEI_IDCT "Exact sparse and native SIMD MEI IDCT (developer parity gate)" OFF)
+option(YZK_CODEC_EXPERIMENTAL_MEI_FILTER "Rolling-row exact MEI loop filter (developer parity gate)" OFF)
+option(YZK_CODEC_EXPERIMENTAL_MEI_PREDICTION "Native MEI prediction and immutable borrowed references (developer parity gate)" OFF)
+
 option(YZK_BUILD_GDEXTENSION "Build the Godot C++ adapter" ON)
 option(YZK_CODEC_CORE_TESTS "Build standalone codec tests and benchmark" OFF)
 option(YZK_CODEC_SANITIZERS "Instrument the Linux codec with AddressSanitizer and UndefinedBehaviorSanitizer" OFF)
@@ -64,6 +68,12 @@ target_compile_features(yzk_codec_core_objects PUBLIC cxx_std_17)
 target_include_directories(yzk_codec_core_objects BEFORE PRIVATE "${YZK_ERISAN_INCLUDE_DIR}")
 target_include_directories(yzk_codec_core_objects PRIVATE "${AU_SOURCE_DIR}/src")
 target_compile_options(yzk_codec_core_objects PRIVATE -include cstdint)
+foreach(kernel IN ITEMS IDCT FILTER PREDICTION)
+  if(YZK_CODEC_EXPERIMENTAL_MEI_${kernel})
+    target_compile_definitions(yzk_codec_core_objects PRIVATE YZK_CODEC_EXPERIMENTAL_MEI_${kernel})
+  endif()
+endforeach()
+
 set_target_properties(yzk_codec_core_objects PROPERTIES
   CXX_VISIBILITY_PRESET hidden
   VISIBILITY_INLINES_HIDDEN ON
@@ -110,9 +120,23 @@ if(YZK_CODEC_CORE_TESTS)
     codec_media_worker_test codec_media_prefetch_test)
   add_executable(codec_core_benchmark core/tests/core_benchmark.cc)
   target_link_libraries(codec_core_benchmark PRIVATE yzk_codec_core)
+  foreach(kernel IN ITEMS idct filter prediction)
+    add_executable(codec_mei_${kernel}_test "../../tests/codec_mei_${kernel}_test.cc")
+    target_compile_features(codec_mei_${kernel}_test PRIVATE cxx_std_17)
+    add_test(NAME codec_mei_${kernel}_exact COMMAND codec_mei_${kernel}_test)
+    add_dependencies(codec_check_targets codec_mei_${kernel}_test)
+    if(YZK_CODEC_SANITIZERS)
+      target_compile_options(codec_mei_${kernel}_test PRIVATE
+        -g -O1 -fno-omit-frame-pointer -fno-pie
+        -fsanitize=address,undefined -fno-sanitize-recover=all)
+      target_link_options(codec_mei_${kernel}_test PRIVATE -no-pie -fsanitize=address,undefined)
+    endif()
+  endforeach()
+  add_executable(codec_mei_tile_probe core/tests/mei_tile_probe.cc)
+  target_link_libraries(codec_mei_tile_probe PRIVATE yzk_codec_core Threads::Threads)
   if(YZK_CODEC_SANITIZERS)
-    foreach(test IN ITEMS codec_shading_test codec_container_test codec_decode_test codec_valid_corpus_test
-        codec_media_worker_test codec_media_prefetch_test)
+    foreach(test IN ITEMS codec_mei_tile_probe codec_shading_test codec_container_test
+        codec_decode_test codec_valid_corpus_test codec_media_worker_test codec_media_prefetch_test)
       target_compile_options(${test} PRIVATE
         -g -O1 -fno-omit-frame-pointer -fno-pie
         -fsanitize=address,undefined -fno-sanitize-recover=all)
