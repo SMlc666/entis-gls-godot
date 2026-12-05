@@ -3,6 +3,11 @@ project(yzk_codec LANGUAGES CXX)
 
 option(YZK_BUILD_GDEXTENSION "Build the Godot C++ adapter" ON)
 option(YZK_CODEC_CORE_TESTS "Build standalone codec tests and benchmark" OFF)
+option(YZK_CODEC_LOT_REFERENCE "Build the evidence-only LOT codec witnesses" OFF)
+option(YZK_CODEC_LOT_CORE_API "Build the explicit guarded standalone LOT codec API" OFF)
+if((YZK_CODEC_LOT_REFERENCE OR YZK_CODEC_LOT_CORE_API) AND YZK_BUILD_GDEXTENSION)
+  message(FATAL_ERROR "The gated LOT support builds only for standalone codec consumers.")
+endif()
 option(YZK_CODEC_SANITIZERS "Instrument the Linux codec with AddressSanitizer and UndefinedBehaviorSanitizer" OFF)
 if(YZK_CODEC_SANITIZERS AND
     (NOT CMAKE_SYSTEM_NAME STREQUAL "Linux" OR NOT CMAKE_CXX_COMPILER_ID STREQUAL "GNU"))
@@ -97,6 +102,26 @@ if(YZK_CODEC_SANITIZERS)
     -g -O1 -fno-omit-frame-pointer
     -fsanitize=address,undefined -fno-sanitize-recover=all)
   target_link_options(yzk_codec_core INTERFACE -fsanitize=address,undefined)
+endif()
+
+if(YZK_CODEC_LOT_CORE_API)
+  target_sources(yzk_codec_core_objects PRIVATE core/lot_movie.cc)
+  target_compile_definitions(yzk_codec_core_objects PRIVATE YZK_CODEC_LOT_CORE_API)
+  target_compile_definitions(yzk_codec_core INTERFACE YZK_CODEC_LOT_CORE_API)
+endif()
+
+if(YZK_CODEC_LOT_REFERENCE)
+  target_compile_definitions(yzk_codec_core_objects PRIVATE YZK_CODEC_LOT_REFERENCE)
+  foreach(witness IN ITEMS lot_i_witness lot_playback_witness)
+    add_executable(codec_${witness} core/research/${witness}.cc)
+    target_link_libraries(codec_${witness} PRIVATE yzk_codec_core)
+    if(YZK_CODEC_SANITIZERS)
+      target_compile_options(codec_${witness} PRIVATE
+        -g -O1 -fno-omit-frame-pointer -fno-pie
+        -fsanitize=address,undefined -fno-sanitize-recover=all)
+      target_link_options(codec_${witness} PRIVATE -no-pie)
+    endif()
+  endforeach()
 endif()
 
 if(YZK_CODEC_CORE_TESTS)

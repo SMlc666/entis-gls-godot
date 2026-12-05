@@ -1,5 +1,12 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "container.h"
+#if defined(YZK_CODEC_LOT_REFERENCE) || defined(YZK_CODEC_LOT_CORE_API)
+#include "research/lot_playback.h"
+#endif
+#if defined(YZK_CODEC_LOT_CORE_API)
+#include "lot_movie.h"
+#endif
+
 #include "codec_limits.h"
 
 #include <algorithm>
@@ -295,6 +302,16 @@ bool validate_mio_size(const uint8_t *data, const ContainerSections &sections,
     return true;
 }
 
+enum class MeiIndexProfile {
+    dct,
+#if defined(YZK_CODEC_LOT_REFERENCE)
+    lot_mixed_research,
+#endif
+#if defined(YZK_CODEC_LOT_CORE_API)
+    lot_guarded_core,
+#endif
+};
+
 bool validate_mei_size(
     const uint8_t *data,
     size_t size,
@@ -311,7 +328,8 @@ bool validate_mei_size(
     uint32_t &sample_rate,
     uint32_t &bits_per_sample,
     MioDecodeEstimate &audio_estimate,
-    uint64_t &metadata_estimate_bytes) {
+    uint64_t &metadata_estimate_bytes,
+    [[maybe_unused]] MeiIndexProfile profile) {
     static constexpr uint8_t prefix[] = {'E','n','t','i','s',0x1a,0,0};
     static constexpr char title[] = "Moving Entis Image";
     if (!data || size < 64 || std::memcmp(data, prefix, sizeof(prefix)) != 0
@@ -361,7 +379,32 @@ bool validate_mei_size(
     const uint32_t bits_per_pixel = read_u32_le(image + 24);
     video_has_alpha = format == kRgbaImage;
     chroma = static_cast<MeiChromaSampling>(read_u32_le(image + 32));
-    if (read_u32_le(image + 4) != kDctEri || read_u32_le(image + 8) != kRunLengthGamma
+    uint32_t transformation = kDctEri;
+#if defined(YZK_CODEC_LOT_REFERENCE) || defined(YZK_CODEC_LOT_CORE_API)
+    const bool lot_research = profile != MeiIndexProfile::dct;
+    if (lot_research) {
+        constexpr uint32_t kLotEri = 5;
+        transformation = kLotEri;
+        if (format != kRgbImage || bits_per_pixel != 32) {
+            error = "LOT research qualifies RGB32.";
+            return false;
+        }
+        if (sound_info) {
+            const auto *audio = data + sound_info->offset;
+            constexpr uint32_t kLosslessEri = 0x03020000;
+            constexpr uint32_t kRunLengthHuffman = 0xfffffffc;
+            if ((read_u32_le(data + file_info->offset + 4) & kContainsWave) == 0
+                || read_u32_le(audio + 4) != kLosslessEri
+                || read_u32_le(audio + 8) != kRunLengthHuffman
+                || read_u32_le(audio + 12) != 1 || read_u32_le(audio + 28) > 65536
+                || read_u32_le(audio + 36) != 16) {
+                error = "LOT research qualifies only a bounded lossless Huffman PCM16 mono soundtrack.";
+                return false;
+            }
+        }
+    }
+#endif
+    if (read_u32_le(image + 4) != transformation || read_u32_le(image + 8) != kRunLengthGamma
         || (format != kRgbImage && format != kRgbaImage)
         || (video_has_alpha ? bits_per_pixel != 32 : (bits_per_pixel != 24 && bits_per_pixel != 32))
         || mei_blocks_per_macroblock(chroma, video_has_alpha) == 0 || read_u32_le(image + 52) != kDctBlockDegree) {
@@ -380,6 +423,21 @@ bool validate_mei_size(
         error = "MEI image dimensions exceed supported bounds.";
         return false;
     }
+#if defined(YZK_CODEC_LOT_REFERENCE) || defined(YZK_CODEC_LOT_CORE_API)
+    if (lot_research && (width_signed <= 0 || height_signed >= 0 || width > 1024 || height > 1024
+        || (width % 16) != 0 || (height % 16) != 0)) {
+        error = "LOT research requires a bounded, top-down, macroblock-aligned canvas.";
+        return false;
+    }
+#endif
+#if defined(YZK_CODEC_LOT_CORE_API)
+    if (profile == MeiIndexProfile::lot_guarded_core
+        && (height > width || width > lot::LotMovie::kMaxDimension
+            || (sound_info && read_u32_le(data + sound_info->offset + 16) != 32000))) {
+        error = "Guarded LOT requires aligned landscape/square, at most 256×256, and optional mono 32 kHz PCM16.";
+        return false;
+    }
+#endif
     duration_ms = read_u32_le(data + file_info->offset + 16);
     declared_frames = read_u32_le(data + file_info->offset + 12);
     if (sound_info) {
@@ -419,6 +477,15 @@ bool validate_mei_size(
         record.video_has_alpha = video_has_alpha;
         record.picture_type = section.name == "ImageFrm"
             ? 'I' : ((frame[1] & 0x02) != 0 ? 'B' : 'P');
+#if defined(YZK_CODEC_LOT_REFERENCE) || defined(YZK_CODEC_LOT_CORE_API)
+        if (lot_research && (record.payload_size > 2U * 1024U * 1024U
+            || (record.picture_type == 'I'
+                ? record.encode_type != 0 || record.operation_flags != 4
+                : record.encode_type != 1 || (record.operation_flags != 5 && record.operation_flags != 7)))) {
+            error = "LOT research requires LOT anchors and ordinary DCT delta packets.";
+            return false;
+        }
+#endif
         frame_records.push_back(std::move(record));
     }
     if (frame_records.empty() || frame_records.size() > kMaxSectionCount || declared_frames == 0
@@ -426,6 +493,13 @@ bool validate_mei_size(
         error = "MEI has no frames or an invalid declared frame count.";
         return false;
     }
+#if defined(YZK_CODEC_LOT_REFERENCE) || defined(YZK_CODEC_LOT_CORE_API)
+    if (lot_research && (frame_records.front().picture_type != 'I'
+        || frame_records.back().picture_type == 'B')) {
+        error = "LOT research requires an initial anchor and no unresolved trailing B pictures.";
+        return false;
+    }
+#endif
     // The three bounded parser tables are destroyed after indexing. The
     // persistent index keeps frame records and decoded audio chunk ranges.
     metadata_estimate_bytes = static_cast<uint64_t>(frame_records.capacity()) * sizeof(MeiFrameRecord)
@@ -466,7 +540,9 @@ Result<MioDecodeEstimate> inspect_mio(ByteView input) noexcept try {
     return {{}, {ErrorCode::internal_error, "Unknown native MIO section parsing error."}};
 }
 
-Result<MeiIndexMetadata> inspect_mei(ByteView input) noexcept try {
+namespace {
+
+Result<MeiIndexMetadata> inspect_mei_profile(ByteView input, MeiIndexProfile profile) noexcept try {
     if (!input.data || input.size < 64 || input.size > kMaxCodecInputBytes)
         return {{}, {ErrorCode::invalid_input, "MEI input size is outside the supported bounds."}};
     MeiIndexMetadata index;
@@ -474,7 +550,7 @@ Result<MeiIndexMetadata> inspect_mei(ByteView input) noexcept try {
     if (!validate_mei_size(input.data, input.size, error, index.width, index.height, index.frames, index.chroma, index.video_has_alpha,
             index.declared_frames, index.duration_ms, index.declared_samples, index.channels,
             index.sample_rate, index.bits_per_sample, index.audio_estimate,
-            index.metadata_estimate_bytes))
+            index.metadata_estimate_bytes, profile))
         return {{}, {ErrorCode::invalid_input, error}};
     return {std::move(index), {}};
 } catch (const std::bad_alloc &) {
@@ -482,5 +558,35 @@ Result<MeiIndexMetadata> inspect_mei(ByteView input) noexcept try {
 } catch (...) {
     return {{}, {ErrorCode::internal_error, "Unknown native MEI section parsing error."}};
 }
+
+} // namespace
+
+Result<MeiIndexMetadata> inspect_mei(ByteView input) noexcept {
+    return inspect_mei_profile(input, MeiIndexProfile::dct);
+}
+
+#if defined(YZK_CODEC_LOT_REFERENCE)
+namespace research {
+
+Result<MeiIndexMetadata> inspect_lot_mixed_movie(ByteView input) noexcept {
+    if (input.size > 2U * 1024U * 1024U)
+        return {{}, {ErrorCode::exhausted, "LOT movie exceeds the research input cap."}};
+    return inspect_mei_profile(input, MeiIndexProfile::lot_mixed_research);
+}
+
+} // namespace research
+#endif
+
+#if defined(YZK_CODEC_LOT_CORE_API)
+namespace lot::detail {
+
+Result<MeiIndexMetadata> inspect_guarded_lot(ByteView input) noexcept {
+    if (input.size > LotMovie::kMaxEncodedBytes)
+        return {{}, {ErrorCode::exhausted, "Guarded LOT movie exceeds the input cap."}};
+    return inspect_mei_profile(input, MeiIndexProfile::lot_guarded_core);
+}
+
+} // namespace lot::detail
+#endif
 
 } // namespace yzk::codec
