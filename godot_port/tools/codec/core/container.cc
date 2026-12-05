@@ -207,7 +207,8 @@ bool validate_eri_shape(const uint8_t *data, size_t size, const char *&error,
         // coefficient bytes, one 4-byte output, and room for small tables.
         constexpr uint64_t kBytesPerPaddedPixel = 6 * 4 + 4 * 3 + 4 + 8;
         const uint64_t padded_pixels = ((width + 15) / 16) * ((height + 15) / 16) * 256;
-        if (size + kBytesPerPaddedPixel * padded_pixels > kMaxMeiWorkingSetBytes) {
+        const uint64_t dct_working_set_bytes = size + kBytesPerPaddedPixel * padded_pixels;
+        if (dct_working_set_bytes > kMaxMeiWorkingSetBytes) {
             error_code = ErrorCode::exhausted;
             error = "ERI DCT still would exceed the native working-set budget.";
             return false;
@@ -216,6 +217,7 @@ bool validate_eri_shape(const uint8_t *data, size_t size, const char *&error,
         plan.dct_frame_offset = first_frame->offset;
         plan.dct_frame_size = first_frame->size;
         plan.chroma = chroma;
+        plan.dct_working_set_bytes = dct_working_set_bytes;
         return true;
     }
     if ((format_type != 1 && format_type != 2) || format_flags > 0x1f || degree == 0 || degree > 14) {
@@ -240,6 +242,8 @@ bool validate_eri_shape(const uint8_t *data, size_t size, const char *&error,
 
     plan.shape.width = static_cast<size_t>(width);
     plan.shape.height = static_cast<size_t>(height * frame_count);
+    plan.lossless_padded_bytes = padded_width * padded_height * channels;
+    plan.lossless_scratch_bytes = scratch;
     return true;
 }
 
@@ -319,6 +323,11 @@ bool validate_mio_size(const uint8_t *data, const ContainerSections &sections,
         estimate.pcm_ranges.push_back({
             static_cast<size_t>(chunk_samples * channels * pcm_bytes_per_sample),
             static_cast<size_t>(chunk_pcm_bytes),
+            section.offset + 8,
+            section.size - 8,
+            static_cast<std::uint32_t>(chunk_samples),
+            data[section.offset],
+            data[section.offset + 1] != 0,
         });
     }
     if (total_samples == 0 || header_samples == 0) {
@@ -329,6 +338,7 @@ bool validate_mio_size(const uint8_t *data, const ContainerSections &sections,
         error = "MIO SoundStm sample totals disagree with SoundInf.";
         return false;
     }
+    estimate.sound_info_offset = sound_info.offset;
     estimate.decoded_audio_bytes = total_samples * channels * pcm_bytes_per_sample;
     estimate.declared_audio_bytes = declared_samples * channels * pcm_bytes_per_sample;
     estimate.compressed_chunk_bytes = compressed_chunk_bytes;

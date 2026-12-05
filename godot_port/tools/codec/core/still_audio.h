@@ -21,4 +21,11 @@ Result<EriDecodeShape> decode_eri(ByteView input, AllocateOutput output) noexcep
 Result<AudioFormat> decode_mio_into(ByteView input, AllocateOutput output) noexcept;
 Result<AudioFormat> decode_mio(ByteView input, ConsumeOutput output) noexcept;
 
+namespace detail {
+// Consumes only a plan validated for this exact immutable byte view. The
+// bridge holds the plan's reservation before invoking the decoder.
+Result<EriDecodeShape> decode_eri_preflighted(ByteView input, const EriReadPlan &plan,
+    AllocateOutput output) noexcept;
+} // namespace detail
+
 } // namespace yzk::codec

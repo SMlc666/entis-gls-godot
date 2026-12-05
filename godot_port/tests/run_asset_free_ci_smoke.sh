@@ -30,6 +30,7 @@ case "$mode" in
       host_unsupported_api
       host_window_projection
       mei_catchup_budget
+      mei_presented_sample_clock
       native_alpha_mask_contract
       native_input_cancel
       native_save_context

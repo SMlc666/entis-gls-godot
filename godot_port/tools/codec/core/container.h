@@ -17,9 +17,15 @@ struct EriDecodeShape {
 struct MioChunkPcmRange {
     std::size_t declared_bytes;
     std::size_t padded_bytes;
+    std::size_t compressed_offset;
+    std::size_t compressed_bytes;
+    std::uint32_t samples;
+    std::uint8_t version;
+    bool initial;
 };
 
 struct MioDecodeEstimate {
+    std::size_t sound_info_offset = 0;
     std::uint32_t pcm_bytes_per_sample = 0;
     std::uint64_t decoded_audio_bytes = 0;
     std::uint64_t declared_audio_bytes = 0;
@@ -87,17 +93,20 @@ Result<MioDecodeEstimate> inspect_mio(ByteView input) noexcept;
 Result<MeiIndexMetadata> inspect_mei(ByteView input) noexcept;
 
 namespace detail {
-
 struct EriReadPlan {
     EriDecodeShape shape;
     // Nonzero size selects the qualified, independent DCT still payload.
     std::size_t dct_frame_offset = 0;
     std::size_t dct_frame_size = 0;
     MeiChromaSampling chroma = MeiChromaSampling::yuv411;
+    // For DCT, the validated container, decoder working buffers and one
+    // caller output. For lossless, the native vendor padded/scratch estimate.
+    std::uint64_t dct_working_set_bytes = 0;
+    std::uint64_t lossless_padded_bytes = 0;
+    std::uint64_t lossless_scratch_bytes = 0;
 };
 
 Result<EriReadPlan> inspect_eri_read_plan(ByteView input) noexcept;
-
 } // namespace detail
 
 } // namespace yzk::codec

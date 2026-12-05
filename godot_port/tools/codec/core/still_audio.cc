@@ -16,13 +16,21 @@
 
 namespace yzk::codec {
 
-Result<EriDecodeShape> decode_eri(ByteView input, AllocateOutput output) noexcept try {
+Result<EriDecodeShape> decode_eri(ByteView input, AllocateOutput output) noexcept {
     if (!output.call)
         return {{}, {ErrorCode::invalid_input, "ERI output destination is missing."}};
     const auto preflight = detail::inspect_eri_read_plan(input);
     if (!preflight) return {{}, preflight.status};
-    const auto &plan = preflight.value;
+    return detail::decode_eri_preflighted(input, preflight.value, output);
+}
+
+Result<EriDecodeShape> detail::decode_eri_preflighted(ByteView input, const EriReadPlan &plan,
+    AllocateOutput output) noexcept try {
+    if (!output.call || !input.data || input.size == 0)
+        return {{}, {ErrorCode::invalid_input, "Validated ERI input or output destination is missing."}};
     if (plan.dct_frame_size != 0) {
+        if (plan.dct_frame_offset > input.size || plan.dct_frame_size > input.size - plan.dct_frame_offset)
+            return {{}, {ErrorCode::invalid_input, "ERI DCT plan is outside its input."}};
         // The plan is tied to this immutable input. A still is an independent
         // intra image; it does not acquire a movie source or playback state.
         MeiFrameRecord frame;

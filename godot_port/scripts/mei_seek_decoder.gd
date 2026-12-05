@@ -7,6 +7,7 @@ const GroupDecoder = preload("res://scripts/mei_group_decoder.gd")
 var target_index: int
 var anchor_index := -1
 var anchor_rgba := PackedByteArray()
+var anchor_reservation: RefCounted
 var queue: Array[Dictionary] = []
 var selected: Dictionary = {}
 var error := ""
@@ -48,14 +49,15 @@ func step(codec: Object, bytes: PackedByteArray, frame_index: Array, decode_flag
 			return _fail("I-frame %d failed: %s" % [_i_scan, result.get("error", "invalid result") if result is Dictionary else "invalid result"])
 		anchor_index = _i_scan
 		anchor_rgba = result.get("reference_rgba", result["rgba"])
+		anchor_reservation = result.get("media_reservation")
 		if target_index == anchor_index:
-			selected = {"rgba": result["rgba"], "width": _width, "height": _height, "index": target_index}
+			selected = {"rgba": result["rgba"], "width": _width, "height": _height, "index": target_index, "media_reservation": anchor_reservation}
 			_status = GroupDecoder.READY
 			return _status
 
 	while anchor_index < target_index:
 		if _group == null:
-			_group = GroupDecoder.new(anchor_index, anchor_rgba, _max_queue_bytes)
+			_group = GroupDecoder.new(anchor_index, anchor_rgba, _max_queue_bytes, anchor_reservation)
 		var group_status := _group.step(codec, bytes, frame_index, decode_flags, budget)
 		if group_status == GroupDecoder.PENDING:
 			return _status
@@ -63,6 +65,7 @@ func step(codec: Object, bytes: PackedByteArray, frame_index: Array, decode_flag
 			return _fail("frame %d could not be decoded: %s" % [target_index, _group.error if group_status == GroupDecoder.ERROR else "unexpected end of stream"])
 		anchor_index = _group.next_anchor_index
 		anchor_rgba = _group.next_reference_rgba
+		anchor_reservation = _group.next_reference_reservation
 		if anchor_index >= target_index:
 			# Groups contain every display index from the previous reference
 			# to the new reference, without gaps or a duplicate previous frame.
