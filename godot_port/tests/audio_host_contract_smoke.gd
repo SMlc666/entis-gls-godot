@@ -172,6 +172,13 @@ func _run() -> void:
 		_record_expectation(one_shot_finished, "A bounded one-shot must reach its end and emit finished within three seconds")
 	else:
 		_disconnect_audio_finished(host.se_player, finished_callback)
+	_record_expectation(vm._dispatch_resource_method(se, "IsPlaying", []) == 0, "Finished audio must not leave the original CSX IsPlaying poll latched")
+	var competing: Variant = _resource(host, se.name, "se")
+	_record_expectation(se.play_from(0, -1, true) == 1 and competing.play_from(0, -1, true) == 1, "Two resources for one name can reuse the same lane")
+	_record_expectation(vm._dispatch_resource_method(se, "IsPlaying", []) == 0 and vm._dispatch_resource_method(competing, "IsPlaying", []) == -1, "Only the latest resource owns a reused same-name lane")
+	_record_expectation(se.stop() == 0 and host.se_player.playing, "A stale resource must not stop the replacement's audio")
+	competing.stop()
+	competing.release()
 	se.stop()
 
 	var loop_started: bool = se.play_from(0, 2205, true, 1102) == 1

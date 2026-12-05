@@ -11,17 +11,12 @@ static func decode(data: PackedByteArray, unpacked_size: int) -> Dictionary:
 	if unpacked_size <= 0 or unpacked_size > MAX_OUTPUT_SIZE:
 		return {"ok": false, "error": "ERISAN 解压大小超出支持范围。"}
 	last_native_error = ""
-	if ClassDB.class_exists("YzkCodec"):
-		var native_codec: Object = ClassDB.instantiate("YzkCodec")
-		if native_codec != null and native_codec.has_method("decode_erisan"):
-			var native_result: Variant = native_codec.call("decode_erisan", data, unpacked_size)
-			if native_result is Dictionary and native_result.get("ok", false):
-				var native_data: Variant = native_result.get("data", PackedByteArray())
-				if native_data is PackedByteArray and native_data.size() == unpacked_size:
-					return {"ok": true, "data": native_data}
-				return {"ok": false, "error": "原生 ERISAN 解码器返回了长度错误的数据。"}
-			if native_result is Dictionary:
-				last_native_error = str(native_result.get("error", "原生 ERISAN 解码失败。"))
+	var native := decode_in_process(data, unpacked_size)
+	if native.get("ok", false):
+		return native
+	if native.get("bad_output", false):
+		return {"ok": false, "error": native["error"]}
+	last_native_error = str(native.get("error", ""))
 	if OS.get_name() != "Linux":
 		var error_message := str(last_native_error)
 		if error_message.is_empty():
@@ -67,6 +62,24 @@ static func decode(data: PackedByteArray, unpacked_size: int) -> Dictionary:
 	if decoded.size() != unpacked_size:
 		return {"ok": false, "error": "ERISAN 输出读取不完整。"}
 	return {"ok": true, "data": decoded}
+
+
+# Independent codec instance, no sidecar or shared diagnostic state.
+static func decode_in_process(data: PackedByteArray, unpacked_size: int) -> Dictionary:
+	if data.size() < 4 or data.size() > MAX_INPUT_SIZE or unpacked_size <= 0 or unpacked_size > MAX_OUTPUT_SIZE:
+		return {"ok": false, "error": "ERISAN 数据长度超出支持范围。"}
+	if ClassDB.class_exists("YzkCodec"):
+		var codec: Object = ClassDB.instantiate("YzkCodec")
+		if codec != null and codec.has_method("decode_erisan"):
+			var result: Variant = codec.call("decode_erisan", data, unpacked_size)
+			if result is Dictionary and result.get("ok", false):
+				var decoded: Variant = result.get("data", PackedByteArray())
+				if decoded is PackedByteArray and decoded.size() == unpacked_size:
+					return {"ok": true, "data": decoded}
+				return {"ok": false, "bad_output": true, "error": "原生 ERISAN 解码器返回了长度错误的数据。"}
+			if result is Dictionary:
+				return {"ok": false, "error": str(result.get("error", "原生 ERISAN 解码失败。"))}
+	return {"ok": false, "error": ""}
 
 
 static func _cleanup(work_dir: String, input_path: String, output_path: String) -> void:

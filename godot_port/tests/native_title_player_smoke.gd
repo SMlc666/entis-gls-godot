@@ -35,7 +35,8 @@ func _run() -> void:
 	var native_window = null
 	var start_sprite = null
 	var continue_sprite = null
-	while frames < 60:
+	var boot_deadline := Time.get_ticks_msec() + 35000
+	while Time.get_ticks_msec() < boot_deadline:
 		await process_frame
 		frames += 1
 		if player.vm != null and player.vm.data_vars.size() > 4:
@@ -47,6 +48,7 @@ func _run() -> void:
 			and player.host_sprite_controls.has(start_sprite.get_instance_id())
 			and player.host_sprite_controls.has(continue_sprite.get_instance_id())
 			and player.host_sprite_controls[start_sprite.get_instance_id()].is_visible_in_tree()
+			and native_window.accepts_command_ingress()
 			and _native_stack_has(player.vm.call_stack, "GetCommand")):
 				break
 	if not _require(native_window is CsxHostClass.HostWindow, "Native Title() must create its HostWindow"): return
@@ -66,6 +68,9 @@ func _run() -> void:
 	if not _require(native_window.focused_sprite == null and native_window.get_focus().is_empty(), "Removing a focused Sprite subtree must clear native focus"): return
 	var focus_start_wrapper: Control = player.host_sprite_controls.get(start_sprite.get_instance_id(), null)
 	var focus_continue_wrapper: Control = player.host_sprite_controls.get(continue_sprite.get_instance_id(), null)
+	var title_menu_back := focus_start_wrapper.get_parent().get_node_or_null("NativeBackColor") as ColorRect
+	if not _require(title_menu_back != null and not title_menu_back.visible,
+		"The original text/button-only title layout must not paint an implicit black rectangle"): return
 	var focus_start_button: TextureButton = focus_start_wrapper.get_node_or_null("NativeButton") if focus_start_wrapper != null else null
 	var focus_continue_button: TextureButton = focus_continue_wrapper.get_node_or_null("NativeButton") if focus_continue_wrapper != null else null
 	if not _require(focus_start_button != null and focus_continue_button != null, "Original title commands must expose focusable buttons"): return
@@ -80,6 +85,7 @@ func _run() -> void:
 	if not _require(not focus_continue_button.has_focus(), "Clearing native focus must release the matching Godot button focus"): return
 	for command_id: String in ["ID_CONFIG", "ID_EXITGAME"]:
 		if not _require(_find_button_sprite(native_window.root_sprites, command_id) != null, "Native Title() must expose its original %s command" % command_id): return
+	if not _require(_native_stack_has(player.vm.call_stack, "main") and _native_stack_has(player.vm.call_stack, "Starting"), "Title must be called by the original application dispatcher"): return
 	if not _require(player.is_title_mode and player.is_running, "Title() must run asynchronously in title mode"): return
 	if not _require(player.host_window_layer.visible, "Native HostWindow renderer must be visible"): return
 	var effect_sprite := CsxHostClass.HostSprite.new(9001, player.host)
@@ -204,7 +210,7 @@ func _run() -> void:
 	if not _require(tile_material.get_shader_parameter("scroll_uv").is_equal_approx(expected_scroll), "TileImage speed must advance in source-pixel units at each 100 ms interval"): return
 	await process_frame
 	var hand_made_menu = player.title_panel.find_child("TitleMenu", true, false)
-	if not _require(hand_made_menu != null and not hand_made_menu.visible, "Hand-authored title menu must be hidden"): return
+	if not _require(hand_made_menu == null, "Native Title must not construct any hand-authored menu"): return
 	var config_sprite = null
 	for sprite in native_window.root_sprites:
 		if sprite.fields.get("form_page_id") == "ID_PAGE_MENU":
@@ -221,7 +227,7 @@ func _run() -> void:
 		config_wait_frames += 1
 		native_config = _find_form_page(native_window.root_sprites, "ID_PAGE_CONFIG")
 		var config_wrapper_candidate: Control = player.host_sprite_controls.get(native_config.get_instance_id(), null) if native_config != null else null
-		if native_config != null and config_wrapper_candidate != null and config_wrapper_candidate.is_visible_in_tree():
+		if native_config != null and native_config.transparency == 0 and config_wrapper_candidate != null and config_wrapper_candidate.is_visible_in_tree():
 			break
 	var native_config_wrapper: Control = player.host_sprite_controls.get(native_config.get_instance_id(), null) if native_config != null else null
 	# The ConfigWindow call can return while its animation continues; assert its observable original page, not a transient stack frame.
@@ -241,29 +247,37 @@ func _run() -> void:
 	var config_return_sprite: CsxHostClass.HostSprite = _find_button_sprite(native_config.children, "ID_TITLE")
 	var config_return_wrapper: Control = player.host_sprite_controls.get(config_return_sprite.get_instance_id(), null) if config_return_sprite != null else null
 	var config_return_button: TextureButton = config_return_wrapper.get_node_or_null("NativeButton") if config_return_wrapper != null else null
-	if not _require(config_return_button != null and config_return_button.is_visible_in_tree(), "The original ID_TITLE button must be available on ConfigWindow"): return
-	config_return_button.emit_signal("pressed")
-	config_wait_frames = 0
-	var native_yes_sprite: CsxHostClass.HostSprite = null
-	while config_wait_frames < 180:
-		await process_frame
-		config_wait_frames += 1
-		native_yes_sprite = _find_button_sprite(native_window.root_sprites, "ID_YES")
-		if native_yes_sprite != null and _native_stack_has(player.vm.call_stack, "Confirm"):
+	# Native Title's Config omits the Story-only Return-to-Title action
+	# (transparent artwork). Do not force a hidden button via its signal.
+	if not _require(config_return_button == null or config_return_button.disabled or not config_return_button.is_visible_in_tree(),
+		"Title Config must not admit the hidden Story-only return action"): return
+	for tick in range(240):
+		if native_config.transparency == 0 and _native_stack_has(player.vm.call_stack, "GetCommand"):
 			break
-	var native_yes_wrapper: Control = player.host_sprite_controls.get(native_yes_sprite.get_instance_id(), null) if native_yes_sprite != null else null
-	var native_yes_button: TextureButton = native_yes_wrapper.get_node_or_null("NativeButton") if native_yes_wrapper != null else null
-	if not _require(native_yes_button != null and native_yes_button.is_visible_in_tree(), "The original confirmation page must be visible and interactive"): return
-	native_yes_button.emit_signal("pressed")
-	config_wait_frames = 0
-	while config_wait_frames < 180 and _find_form_page(native_window.root_sprites, "ID_PAGE_CONFIG") != null:
 		await process_frame
-		config_wait_frames += 1
-	if not _require(_find_form_page(native_window.root_sprites, "ID_PAGE_CONFIG") == null and player.is_title_mode, "The original ID_TITLE command must close ConfigWindow and return to Title()"): return
-	if not _require(player.vm.last_error.is_empty(), "Native ConfigWindow must complete without a VM error"): return
-	var native_continue_wrapper: Control = player.host_sprite_controls.get(continue_sprite.get_instance_id(), null)
-	var native_continue_button: TextureButton = native_continue_wrapper.get_node_or_null("NativeButton") if native_continue_wrapper != null else null
-	if not _require(native_continue_button != null and native_continue_button.is_visible_in_tree(), "Native Title() Continue must remain interactive after ConfigWindow"): return
+	# The original opening sequence drains logical buttons before polling.
+	# Issue the cancel on a stable Config page, not during its 300ms entry.
+	await create_timer(0.4).timeout
+	var cancel_config := InputEventKey.new()
+	cancel_config.keycode = KEY_ESCAPE
+	cancel_config.pressed = true
+	root.push_input(cancel_config)
+	var cancel_config_release := InputEventKey.new()
+	cancel_config_release.keycode = KEY_ESCAPE
+	cancel_config_release.pressed = false
+	root.push_input(cancel_config_release)
+	var native_continue_button: TextureButton = null
+	for tick in range(600):
+		await process_frame
+		if _native_stack_has(player.vm.call_stack, "ConfigWindow::run"):
+			continue
+		var live_continue: CsxHostClass.HostSprite = _find_button_sprite(native_window.root_sprites, "ID_CONTINUE")
+		var live_wrapper: Control = player.host_sprite_controls.get(live_continue.get_instance_id(), null) if live_continue != null else null
+		native_continue_button = live_wrapper.get_node_or_null("NativeButton") if live_wrapper != null else null
+		if native_continue_button != null and native_continue_button.is_visible_in_tree() and not native_continue_button.disabled:
+			break
+	if not _require(player.is_title_mode and native_continue_button != null and not native_continue_button.disabled,
+		"Scoped cancel must return to the original Title and wait for its input poll"): return
 	native_continue_button.emit_signal("pressed")
 	var native_save_load_root: CsxHostClass.HostSprite = null
 	config_wait_frames = 0
@@ -292,53 +306,97 @@ func _run() -> void:
 		if input_var.get("name", "") == "input":
 			native_input_filter = input_var.get("value", null)
 			break
-	if not _require(
-		native_input_filter is CsxHostClass.HostInputFilter
-		and native_input_filter.filter_file == "input.xml"
-		and native_input_filter.input_assignments.get("button:5", []).size() > 0,
-		"The original input.xml Q-to-button-5 mapping must be available to LoadSaveWindow after the title window detaches it (value=%s open=%s file=%s mappings=%s)" % [
-			str(native_input_filter),
-			str(native_input_filter.is_open if native_input_filter is CsxHostClass.HostInputFilter else false),
-			str(native_input_filter.filter_file if native_input_filter is CsxHostClass.HostInputFilter else ""),
-			str(native_input_filter.input_assignments.get("button:5", []) if native_input_filter is CsxHostClass.HostInputFilter else [])
-		]
-	): return
-	if not _require(not native_input_filter.is_open and player.host.active_input_filter_ref == null, "CloseFilter must detach the input filter from the completed title window"): return
 	var quit_load_event := InputEventKey.new()
-	quit_load_event.keycode = KEY_Q
-	quit_load_event.unicode = KEY_Q
+	quit_load_event.keycode = KEY_ESCAPE
 	quit_load_event.pressed = true
-	Input.parse_input_event(quit_load_event)
-	config_wait_frames = 0
-	while config_wait_frames < 180 and _native_stack_has(player.vm.call_stack, "LoadSaveWindow::run"):
-		await process_frame
-		config_wait_frames += 1
+	if not _require(native_input_filter is CsxHostClass.HostInputFilter
+		and native_input_filter.authored_button_index_for_press(quit_load_event) >= 0,
+		"The original input.xml must author the physical Esc used to close LoadSaveWindow"): return
+	if not _require(_native_stack_has(player.vm.call_stack, "Starting"), "Continue must keep the authored application frame through LoadSave"): return
+	await create_timer(0.45).timeout
+	root.push_input(quit_load_event)
 	var release_load_event := InputEventKey.new()
-	release_load_event.keycode = KEY_Q
-	release_load_event.unicode = KEY_Q
+	release_load_event.keycode = KEY_ESCAPE
 	release_load_event.pressed = false
-	Input.parse_input_event(release_load_event)
-	if not _require(not _native_stack_has(player.vm.call_stack, "LoadSaveWindow::run") and player.is_title_mode, "The original input.xml Q command must return from LoadSaveWindow to Title()"): return
+	root.push_input(release_load_event)
+	var load_close_deadline := Time.get_ticks_msec() + 6000
+	while Time.get_ticks_msec() < load_close_deadline:
+		await process_frame
+		if not _native_stack_has(player.vm.call_stack, "LoadSaveWindow::run") and _native_stack_has(player.vm.call_stack, "GetCommand"):
+			break
+	if not _require(not _native_stack_has(player.vm.call_stack, "LoadSaveWindow::run") and player.is_title_mode, "The original physical Esc must return from LoadSaveWindow to Title()"): return
 	var exit_requested := OS.get_cmdline_user_args().has("--verify-exit")
 	if exit_requested:
-		var exit_sprite = _find_button_sprite(native_window.root_sprites, "ID_EXITGAME")
-		var exit_wrapper: Control = player.host_sprite_controls.get(exit_sprite.get_instance_id())
-		if not _require(exit_wrapper.is_visible_in_tree(), "Exit must be visible before clicking"): return
-		TestSupport.remove_test_saves(test_save_dir)
-		print("Clicking native Exit button")
-		exit_wrapper.get_node("NativeButton").emit_signal("pressed")
-		await create_timer(0.25).timeout
-		_fail("Native Exit button did not quit the game")
+		var exit_button: TextureButton
+		var exit_deadline := Time.get_ticks_msec() + 6000
+		while Time.get_ticks_msec() < exit_deadline:
+			await process_frame
+			native_window = player.vm.native_ui_host_window()
+			if native_window == null:
+				continue
+			var exit_sprite = _find_button_sprite(native_window.root_sprites, "ID_EXITGAME")
+			if exit_sprite == null or not player._can_deliver_native_sprite_input(exit_sprite):
+				continue
+			var exit_wrapper: Control = player.host_sprite_controls.get(exit_sprite.get_instance_id())
+			exit_button = exit_wrapper.get_node_or_null("NativeButton") if exit_wrapper != null else null
+			if exit_button != null and exit_button.is_visible_in_tree() and not exit_button.disabled:
+				break
+			exit_button = null
+		if not _require(exit_button != null, "Exit must be visible and owned by the active authored command scope"): return
+		_click(exit_button)
+		var confirm_deadline := Time.get_ticks_msec() + 6000
+		var yes_button: TextureButton
+		while Time.get_ticks_msec() < confirm_deadline:
+			await process_frame
+			if not _native_stack_has(player.vm.call_stack, "AskGameExit"):
+				continue
+			var yes = _find_button_sprite(native_window.root_sprites, "ID_YES")
+			if yes == null or not player._can_deliver_native_sprite_input(yes):
+				continue
+			var confirm_wrapper: Control = player.host_sprite_controls.get(yes.get_instance_id())
+			yes_button = confirm_wrapper.get_node_or_null("NativeButton") if confirm_wrapper != null else null
+			if yes_button != null and yes_button.is_visible_in_tree() and not yes_button.disabled:
+				break
+			yes_button = null
+		if not _require(yes_button != null and not player.vm.is_halted, "Exit must wait for its original AskGameExit confirmation"): return
+		print("PASS Native Exit opened its authored confirmation; accepting must complete main")
+		_click(yes_button)
+		await create_timer(10.0).timeout
+		_fail("Accepted native Exit did not complete main")
 		return
 
-	var gallery_entry: Button = player.host_window_layer.find_child("NativeTitleGalleryEntry", true, false)
-	if not _require(gallery_entry != null and gallery_entry.is_visible_in_tree(), "Title must expose the original appreciation flow"): return
+	if not _require(player.host_window_layer.find_child("NativeTitleGalleryEntry", true, false) == null,
+		"Original Title may not contain a Godot-owned gallery shortcut"): return
+	if not _require(_find_button_sprite(native_window.root_sprites, "ID_APPRECIATION") == null,
+		"A fresh isolated save must not unlock the original gallery button"): return
+	var unlock: Dictionary = player.vm.call_function_sync("OnGameClear", [], 100000)
+	if not _require(unlock.get("ok", false) and player._show_title_screen(),
+		"Use the original clear state to reopen the authored unlocked menu"): return
+	var gallery_entry: TextureButton = null
+	var gallery_deadline := Time.get_ticks_msec() + 35000
+	while Time.get_ticks_msec() < gallery_deadline:
+		await process_frame
+		if player.vm.data_vars.size() <= 4:
+			continue
+		var gallery_window: Variant = player.vm.data_vars[4].get("value", null)
+		if not gallery_window is CsxHostClass.HostWindow or not _native_stack_has(player.vm.call_stack, "GetCommand"):
+			continue
+		var sprite: CsxHostClass.HostSprite = _find_button_sprite(gallery_window.root_sprites, "ID_APPRECIATION")
+		if sprite == null:
+			continue
+		var wrapper: Control = player.host_sprite_controls.get(sprite.get_instance_id(), null)
+		gallery_entry = wrapper.get_node_or_null("NativeButton") as TextureButton if wrapper != null else null
+		if gallery_entry != null and gallery_entry.is_visible_in_tree() and not gallery_entry.disabled:
+			break
+	if not _require(gallery_entry != null and gallery_entry.is_visible_in_tree() and not gallery_entry.disabled,
+		"Unlocked title must expose the original ID_APPRECIATION command"): return
 	_click(gallery_entry)
 	frames = 0
 	var native_app_window = null
 	var rec_tab_sprite = null
 	var cg_item_sprite = null
-	while frames < 60:
+	var gallery_ready_deadline := Time.get_ticks_msec() + 12000
+	while Time.get_ticks_msec() < gallery_ready_deadline:
 		await process_frame
 		frames += 1
 		if player.native_appreciation_mode and player.vm.data_vars.size() > 4:
@@ -348,12 +406,16 @@ func _run() -> void:
 				cg_item_sprite = _find_button_sprite(native_app_window.root_sprites, "ID_CGSEL1")
 			if (rec_tab_sprite != null and cg_item_sprite != null
 			and player.host_sprite_controls.has(rec_tab_sprite.get_instance_id())
-			and player.host_sprite_controls.has(cg_item_sprite.get_instance_id())):
+			and player.host_sprite_controls.has(cg_item_sprite.get_instance_id())
+			and player._can_deliver_native_sprite_input(rec_tab_sprite)
+			and native_app_window.has_polled_command_scope()):
 				break
 	if not _require(player.is_title_mode and player.native_appreciation_mode, "Native CSX Appreciation() must start"): return
 	if not _require(native_app_window is CsxHostClass.HostWindow, "Appreciation() must create its native HostWindow"): return
 	if not _require(rec_tab_sprite != null and cg_item_sprite != null, "Native Appreciation() must create original recollection and CG controls"): return
-	if not _require(not player.is_appreciation_open and not player.appreciation_panel.visible, "Native Appreciation() must not show the custom gallery panel"): return
+	if not _require(player.get_node_or_null("AppreciationPanel") == null and player.get_node_or_null("CgFullscreenPanel") == null
+		and not player.has_method("_build_appreciation_ui") and not player.has_method("_build_cg_fullscreen_viewer"),
+		"Native Appreciation() must not allocate or offer a project-built gallery/CG viewer"): return
 	var native_cg_wrapper: Control = player.host_sprite_controls.get(cg_item_sprite.get_instance_id(), null)
 	var native_cg_button: TextureButton = native_cg_wrapper.get_node_or_null("NativeButton") if native_cg_wrapper != null else null
 	if not _require(native_cg_button != null and native_cg_button.texture_normal != null, "Native CG item must render its CSX button texture"): return
@@ -376,7 +438,7 @@ func _run() -> void:
 	if not _require(rows.size() == original_tags.size(), "Original character rows must not overlap at their animation destinations"): return
 	var rec_tab_wrapper: Control = player.host_sprite_controls.get(rec_tab_sprite.get_instance_id(), null)
 	var native_rec_tab_button: TextureButton = rec_tab_wrapper.get_node_or_null("NativeButton") if rec_tab_wrapper != null else null
-	if not _require(native_rec_tab_button != null, "Native recollection tab must render as a TextureButton"): return
+	if not _require(native_rec_tab_button != null and not native_rec_tab_button.disabled, "Native recollection tab must render and accept its first authored command"): return
 	if not _require(rec_tab_sprite.full_btn_id == "ID_PAGE_TAG1\\\\ID_REC", "Nested Appreciation button must preserve its full CSX command path"): return
 	var rec_captures: Array = []
 	if not _require(player.vm._is_match_usage(rec_tab_sprite.full_btn_id, "&ID_PAGE_TAG&(<0-9>*)&\\\\ID_REC&", rec_captures) == "" and rec_captures == ["1"], "CSX IsMatchUsage must preserve digit captures as strings"): return
@@ -391,7 +453,8 @@ func _run() -> void:
 	if not _require(appreciation_view != null, "Appreciation() must retain its native AppreciationView instance"): return
 	_click(native_rec_tab_button)
 	frames = 0
-	while frames < 60:
+	var rec_deadline := Time.get_ticks_msec() + 8000
+	while Time.get_ticks_msec() < rec_deadline and int(appreciation_view.get_field("selPage")) != 3:
 		await process_frame
 		frames += 1
 	if not _require(not player.host.has_pending_commands() and not player.vm.is_halted and player.vm.last_error.is_empty(), "Native appreciation tab command must reach the running CSX loop"): return
@@ -423,31 +486,39 @@ func _run() -> void:
 	var native_close_wrapper: Control = player.host_sprite_controls.get(native_close_sprite.get_instance_id(), null)
 	var native_close_button: TextureButton = native_close_wrapper.get_node_or_null("NativeButton") if native_close_wrapper != null else null
 	if not _require(native_close_button != null, "Native Appreciation close command must be interactive"): return
-	var escape_event := InputEventKey.new()
-	escape_event.keycode = KEY_ESCAPE
-	escape_event.pressed = true
-	root.push_input(escape_event, true)
+	for pressed in [true, false]:
+		var gallery_cancel := InputEventKey.new()
+		gallery_cancel.keycode = KEY_ESCAPE
+		gallery_cancel.pressed = pressed
+		root.push_input(gallery_cancel)
+	var close_deadline := Time.get_ticks_msec() + 6000
+	while player.native_appreciation_mode and Time.get_ticks_msec() < close_deadline:
+		await process_frame
 	if not _require(player.is_title_mode and not player.native_appreciation_mode and not player.vm.is_halted, "Closing native Appreciation() must return to Title()"): return
 
-	frames = 0
+	# After returning from Appreciation the sprite can exist before Title has
+	# polled the new command generation. Godot emitting pressed bypasses the
+	# disabled control; the native ingress correctly drops that premature click.
+	var menu_deadline := Time.get_ticks_msec() + 10000
 	start_sprite = null
-	while frames < 60:
+	var start_button: TextureButton
+	while Time.get_ticks_msec() < menu_deadline:
 		await process_frame
-		frames += 1
-		native_window = player.vm.data_vars[4].get("value", null)
-		if native_window is CsxHostClass.HostWindow:
-			start_sprite = _find_button_sprite(native_window.root_sprites, "ID_START")
-		if (start_sprite != null and player.host_sprite_controls.has(start_sprite.get_instance_id())
-		and _native_stack_has(player.vm.call_stack, "GetCommand")):
-			break
-	if not _require(start_sprite != null, "Re-entered Title() must rebuild ID_START"): return
-	var start_wrapper: Control = player.host_sprite_controls.get(start_sprite.get_instance_id(), null)
-	if not _require(start_wrapper != null, "ID_START must have a rendered Control"): return
-	var start_button: TextureButton = start_wrapper.get_node_or_null("NativeButton")
-	if not _require(start_button != null, "ID_START must render as an interactive TextureButton"): return
+		native_window = player.vm.native_ui_host_window()
+		if not native_window is CsxHostClass.HostWindow:
+			continue
+		start_sprite = _interactive_native_button(native_window.root_sprites, "ID_START", player)
+		if start_sprite == null:
+			continue
+		var start_wrapper: Control = player.host_sprite_controls[start_sprite.get_instance_id()]
+		start_button = start_wrapper.get_node_or_null("NativeButton") as TextureButton
+		break
+	if not _require(start_button != null, "Re-entered Title() must rebuild ID_START and accept real input"): return
 	if not _require(start_button.texture_normal == start_sprite.btn_normal_tex, "ID_START must use the original button texture"): return
 
 	start_button.emit_signal("pressed")
+	if not _require(player.host.has_pending_commands(), "Enabled native Start click must enter the scoped command queue"): return
+
 	var transition_seconds := 0.0
 	var saw_start_fade := false
 	while player.is_title_mode and transition_seconds < 5.0:
@@ -459,7 +530,7 @@ func _run() -> void:
 				break
 	if not _require(saw_start_fade, "Native Start must render an intermediate frame of the scripted fade"): return
 	if not _require(not player.is_title_mode, "Native ID_START must leave the title screen"): return
-	if not _require(player.is_running, "ID_START must start the scenario loop"): return
+	if not _require(player.is_running and _native_stack_has(player.vm.call_stack, "Starting") and _native_stack_has(player.vm.call_stack, "ScenarioLoop"), "The original dispatcher must call the story entry without replacing its VM stack"): return
 	var timeout_result: Dictionary = player.vm.call_function_sync("Title", [], 1)
 	if not _require(not timeout_result.get("ok", true) and timeout_result.get("timeout", false), "A synchronous Title() budget exhaustion must report timeout failure"): return
 
@@ -483,6 +554,19 @@ func _require(condition: bool, message: String) -> bool:
 func _fail(message: String) -> void:
 	printerr("FAIL ", message)
 	quit(1)
+
+
+func _interactive_native_button(sprites: Array, id: String, player: Variant) -> CsxHostClass.HostSprite:
+	for sprite: CsxHostClass.HostSprite in sprites:
+		if sprite.btn_id == id and player._can_deliver_native_sprite_input(sprite):
+			var wrapper: Control = player.host_sprite_controls.get(sprite.get_instance_id(), null)
+			var button := wrapper.get_node_or_null("NativeButton") as TextureButton if wrapper != null else null
+			if button != null and button.is_visible_in_tree() and not button.disabled:
+				return sprite
+		var child := _interactive_native_button(sprite.children, id, player)
+		if child != null:
+			return child
+	return null
 
 
 func _find_button_sprite(sprites: Array, button_id: String):

@@ -35,7 +35,9 @@ class AnimationFixtureHost extends "res://scripts/csx_host.gd":
 		stream.format = AudioStreamWAV.FORMAT_16_BITS
 		stream.mix_rate = 8000
 		stream.stereo = true
-		stream.data.resize(8000 * 2 * 2)
+		var samples := PackedByteArray()
+		samples.resize(8000 * 2 * 2)
+		stream.data = samples
 		return {"ok": true, "stream": stream, "archive": "fixture.noa"}
 
 	func resolve_audio_channel(filename: String, _archive_hint: String = "") -> String:
@@ -83,6 +85,50 @@ func _run() -> void:
 	var test_save_dir := TestSupport.new_save_dir("save_storage_contract")
 	var host = AnimationFixtureHost.new("")
 	host.save_dir = test_save_dir
+	DirAccess.make_dir_recursive_absolute(ProjectSettings.globalize_path(test_save_dir))
+	var original_marker := PackedByteArray([0x45, 0x6e, 0x74, 0x69, 0x73, 0x1a, 0, 0, 255, 255, 255, 255, 0, 0, 0, 0])
+	original_marker.append_array("cotomi context file".to_ascii_buffer())
+	# A 32-bit 1×1 BMP followed by the same native context header. The
+	# declared Bitmap file size is the Cotomi context's offset.
+	var bmp_slot := PackedByteArray()
+	bmp_slot.resize(58)
+	bmp_slot[0] = 0x42
+	bmp_slot[1] = 0x4d
+	bmp_slot.encode_u32(2, 58)
+	bmp_slot.encode_u32(10, 54)
+	bmp_slot.encode_u32(14, 40)
+	bmp_slot.encode_u32(18, 1)
+	bmp_slot.encode_u32(22, 1)
+	bmp_slot.encode_u16(26, 1)
+	bmp_slot.encode_u16(28, 32)
+	bmp_slot.encode_u32(34, 4)
+	bmp_slot.append_array(original_marker)
+	var index := 0
+	for native_bytes: PackedByteArray in [original_marker, bmp_slot]:
+		for suffix: String in ["", ".bak", ".tmp", ".bak.tmp"]:
+			var slot: String = host.get_save_path("protected_native_%d.dat" % index)
+			index += 1
+			var opened := FileAccess.open(slot + suffix, FileAccess.WRITE)
+			expect(opened != null, "Protected native fixture must be writable for setup")
+			if opened == null:
+				return
+			opened.store_buffer(native_bytes)
+			opened.close()
+			expect(not host.write_save_atomically(slot, '{"fixture":1}'), "Must not replace native save component: %s" % suffix)
+			expect(FileAccess.get_file_as_bytes(slot + suffix) == native_bytes, "Native bytes must remain identical")
+			if not suffix.is_empty():
+				expect(not FileAccess.file_exists(slot), "Rejected write may not leave a new primary")
+	var unrelated_bmp := bmp_slot.duplicate()
+	unrelated_bmp.encode_u32(2, unrelated_bmp.size() + 64)
+	var decoy_path: String = host.get_save_path("unrelated_bitmap.dat")
+	var decoy := FileAccess.open(decoy_path, FileAccess.WRITE)
+	expect(decoy != null, "Malformed BMP bounds fixture must be writable")
+	if decoy == null:
+		return
+	decoy.store_buffer(unrelated_bmp)
+	decoy.close()
+	expect(not host._is_native_context_file(decoy_path),
+		"An out-of-file BMP offset must not authorize a scan for a context marker")
 	var vm = CsxVMClass.new(host)
 	var thumbnail_source := Image.create(4, 4, false, Image.FORMAT_RGBA8)
 	thumbnail_source.fill(Color.RED)
@@ -117,6 +163,7 @@ func _run() -> void:
 	host.current_bg_texture = ImageTexture.create_from_image(thumbnail_source)
 	var failing_host := FailingThumbnailHost.new("")
 	failing_host.save_dir = test_save_dir
+	DirAccess.make_dir_recursive_absolute(ProjectSettings.globalize_path(test_save_dir))
 	failing_host.current_bg_texture = host.current_bg_texture
 	expect(failing_host.save_object_file("thumbnail_failure.json", thumbnail_fixture), "The initial save for thumbnail failure injection must succeed")
 	var failure_save_path: String = failing_host.get_save_path("thumbnail_failure.json")
@@ -127,6 +174,28 @@ func _run() -> void:
 	expect(not failing_host.save_object_file("thumbnail_failure.json", thumbnail_fixture), "A thumbnail write failure must fail before the save manifest is committed")
 	expect(FileAccess.get_file_as_bytes(failure_save_path) == previous_failure_save, "Thumbnail commit failure must roll the main save back to its previous version")
 	expect(failing_host.is_thumbnail_current("thumbnail_failure.json"), "A failed thumbnail generation must leave the previously committed save image current")
+	# Original mode-5 Save writes a Window capture first, then SaveObject on
+	# the same handle. Neither the live background nor the previous thumbnail
+	# is allowed to replace it, and abandoning the handle must not commit it.
+	var authored_file := CsxHostClass.HostFile.new(failing_host)
+	var capture := CsxHostClass.HostSprite.new(0, failing_host)
+	capture.image = Image.create(4, 4, false, Image.FORMAT_RGBA8)
+	capture.image.fill(Color.MAGENTA)
+	expect(authored_file.open("thumbnail_failure.json", 5) == 0 and authored_file.save_thumbnail_image(capture, 4, 4) == 0, "An authored capture should stage in its file handle")
+	expect(FileAccess.get_file_as_bytes(failure_save_path) == previous_failure_save, "Staging cannot alter the committed save")
+	expect(authored_file.save_object(thumbnail_fixture) != 0 and FileAccess.get_file_as_bytes(failure_save_path) == previous_failure_save, "An authored thumbnail write failure preserves the previous generation")
+	failing_host.fail_thumbnail_writes = false
+	expect(authored_file.save_object(thumbnail_fixture) == 0, "Retry commits the staged authored screenshot, without substituting the background")
+	var selected: Dictionary = failing_host.load_thumbnail_image("thumbnail_failure.json")
+	var explicit_image := selected.get("image") as Image
+	expect(explicit_image != null and explicit_image.get_size() == Vector2i(4, 4) and explicit_image.get_pixel(0, 0) == Color.MAGENTA, "Committed save manifest must reference the authored magenta capture")
+	var committed_bytes := FileAccess.get_file_as_bytes(failure_save_path)
+	expect(authored_file.save_thumbnail_image(capture, 4, 4) == 0 and authored_file.close() == 0 and FileAccess.get_file_as_bytes(failure_save_path) == committed_bytes, "Close abandons an uncommitted capture")
+	expect(authored_file.open("thumbnail_reopened.json", 5) == 0 and authored_file.save_object(thumbnail_fixture) == 0, "New file can write without an explicit image")
+	selected = failing_host.load_thumbnail_image("thumbnail_reopened.json")
+	explicit_image = selected.get("image") as Image
+	expect(explicit_image != null and explicit_image.get_pixel(0, 0) == Color.BLUE, "Reopened file cannot reuse a stale staged capture")
+	authored_file.close()
 	# Keep the established fixture's visual source independent from thumbnail tests.
 	host.current_bg_texture = null
 	var file_name := "round_trip.json"
@@ -186,6 +255,7 @@ func _run() -> void:
 	source_sprite.is_visible = true
 	source_sprite.transparency = 12
 	source_sprite.fields = {"checked": true, "page": 3, "metadata": {"label": "fixture"}}
+	source_sprite.fields["extra_button_image_sources"] = {"pushed_focus": source_sprite.button_image_sources["focus"].duplicate(true)}
 	var source_sprite_child = CsxHostClass.HostSprite.new(8, host)
 	source_sprite_child.filename = "child.fixture"
 	source_sprite_child.position = Vector2i(5, 9)
@@ -253,6 +323,8 @@ func _run() -> void:
 		expect(restored_sprite.tone_filter is CsxHostClass.HostToneFilter and restored_sprite.tone_filter.filter_type == "CUSTOM" and restored_sprite.tone_filter.tone.is_equal_approx(Color(0.25, 0.5, 0.75, 1.0)), "HostSprite tone filter parameters must round-trip")
 		expect(restored_sprite.tone_filter.red_table == source_tone_filter.red_table and restored_sprite.tone_filter.green_table == source_tone_filter.green_table and restored_sprite.tone_filter.blue_table == source_tone_filter.blue_table and restored_sprite.tone_filter.alpha_table == source_tone_filter.alpha_table, "Tone filter LUTs must round-trip exactly")
 		expect(restored_sprite.btn_normal_tex != null and restored_sprite.btn_focus_tex != null and restored_sprite.btn_pushed_tex != null and restored_sprite.btn_disabled_tex != null and restored_sprite.texture == restored_sprite.btn_focus_tex, "Button states must rebuild textures from resource descriptors and restore selected state")
+		expect(restored_sprite.button_image_sources.size() == 4 and restored_sprite.button_extra_textures.get("pushed_focus") is Texture2D,
+			"Extra authored art must round-trip using optional sprite fields without expanding the legacy four-state descriptor table")
 		expect(restored_sprite.is_visible and restored_sprite.transparency == 12, "HostSprite visibility state must round-trip")
 		expect(restored_sprite.children.size() == 1 and restored_sprite.children[0].parent_sprite == restored_sprite and restored_sprite.children[0].position == Vector2i(5, 9), "HostSprite child hierarchy must round-trip with repaired weak parent links")
 		expect(is_same(restored_sprite.children, restored_sprite.fields.get("children_alias")), "HostSprite child array identity must survive restoration when another field aliases it")
@@ -278,6 +350,7 @@ func _run() -> void:
 	var audio_source = CsxVMClass.CsxInstance.new("AudioSaveFixture")
 	var audio_resource = CsxHostClass.HostResource.new("SE_TEST_SAVE.mio", "fixture.noa", 0, 0, 0, host)
 	expect(audio_resource.load_sound(audio_resource.name) == 1, "Generated audio fixture must load through HostResource")
+	expect(audio_resource.set_rewinding_portion(1, 8, true) == 1, "SetRewindingPortion fixture must succeed")
 	audio_resource.play_type = CsxHostClass.AUDIO_PLAY_TYPE_MUSIC
 	audio_resource.volume_left = 0.8
 	audio_resource.volume_right = 0.7
@@ -295,6 +368,12 @@ func _run() -> void:
 	if restored_audio_resource is CsxHostClass.HostResource:
 		expect(restored_audio_resource.play_type == CsxHostClass.AUDIO_PLAY_TYPE_MUSIC, "HostResource play type must survive save/load")
 		expect(restored_audio_resource.audio_channel == "se", "Restored audio channel must resolve from its resource descriptor")
+		expect(restored_audio_resource.rewinding_portion_configured and restored_audio_resource.configured_rewind_frame == 1 and restored_audio_resource.configured_end_frame == 8 and restored_audio_resource.configured_repeat, "Configured portion for the next Play must survive nested restore")
+	var direct_audio_target := CsxHostClass.HostResource.new("", "", -1, 0, 0, host)
+	expect(host.save_object_file("audio_direct.json", audio_resource) and host.load_object_file("audio_direct.json", direct_audio_target, vm), "Direct resource round trip must succeed")
+	expect(direct_audio_target.rewinding_portion_configured and direct_audio_target.configured_rewind_frame == 1 and direct_audio_target.configured_end_frame == 8 and direct_audio_target.configured_repeat, "Configured next-Play portion must survive direct restore")
+	direct_audio_target.release()
+	if restored_audio_resource is CsxHostClass.HostResource:
 		expect(restored_audio_resource.volume_envelope.size() == 4 and is_equal_approx(restored_audio_resource.volume_envelope_elapsed_ms, 250.0), "The pending volume envelope and elapsed progress must round-trip")
 		expect(host.active_volume_envelopes.has(restored_audio_resource.get_instance_id()), "A restored pending envelope must register only after object graph commit")
 		host.resource_audio_volume_updates.clear()
@@ -312,6 +391,7 @@ func _run() -> void:
 	# Schema 6 snapshots predate these fields; missing values keep their legacy defaults.
 	var legacy_audio_payload: Dictionary = CsxHostClass.serialize_value(audio_resource)
 	legacy_audio_payload.erase("play_type")
+	legacy_audio_payload.erase("rewinding_portion")
 	legacy_audio_payload.erase("volume_envelope")
 	legacy_audio_payload.erase("volume_envelope_duration_ms")
 	legacy_audio_payload.erase("volume_envelope_elapsed_ms")
@@ -320,6 +400,10 @@ func _run() -> void:
 	legacy_audio_file.close()
 	var legacy_audio_target := CsxHostClass.HostResource.new("", "", -1, 0, 0, host)
 	legacy_audio_target.play_type = CsxHostClass.AUDIO_PLAY_TYPE_VOICE
+	legacy_audio_target.rewinding_portion_configured = true
+	legacy_audio_target.configured_rewind_frame = 10
+	legacy_audio_target.configured_end_frame = 20
+	legacy_audio_target.configured_repeat = true
 	legacy_audio_target.volume_envelope.assign([Vector2.ZERO, Vector2.ONE, Vector2.ONE, Vector2.ZERO])
 	legacy_audio_target.volume_envelope_duration_ms = 2000.0
 	legacy_audio_target.volume_envelope_elapsed_ms = 200.0
@@ -327,6 +411,7 @@ func _run() -> void:
 	expect(host.load_object_file("legacy_audio_v6.json", legacy_audio_target, vm), "A schema 6 audio resource without envelope fields must remain loadable")
 	expect(legacy_audio_target.play_type == CsxHostClass.AUDIO_PLAY_TYPE_NONE and legacy_audio_target.volume_envelope.is_empty() and legacy_audio_target.volume_envelope_duration_ms == 0.0 and legacy_audio_target.volume_envelope_elapsed_ms == 0.0, "Legacy audio restoration must reset newer state to legacy defaults")
 	expect(not host.active_volume_envelopes.has(legacy_audio_target.get_instance_id()), "Legacy audio restoration must unregister a stale target envelope")
+	expect(not legacy_audio_target.rewinding_portion_configured and legacy_audio_target.configured_rewind_frame == -1 and legacy_audio_target.configured_end_frame == -1 and not legacy_audio_target.configured_repeat, "Older snapshots clear a target's stale next-Play portion")
 
 	var restored_cycle: Variant = restored.get_field("cyclic_fields")
 	expect(restored_cycle is Dictionary and is_same(restored_cycle, restored_cycle.get("self")), "Cyclic dictionaries must round-trip without recursion")
@@ -523,6 +608,155 @@ func _run() -> void:
 	expect(final_loaded.get_field("counter") == 42, "Invalid primary must not replace the valid backup")
 	expect(host.save_object_file(slot_name, source), "Saving after recovery must succeed")
 	expect(not host.read_save_snapshot(backup_path, false).is_empty(), "Saving after recovery must retain the valid backup")
+
+	# Story resume saves require a usable continuation. Reject an invalid user
+	# save before committing its staged scObj, while preserving backup fallback
+	# and general object persistence.
+	var story_vm := CsxVMClass.new(host)
+	story_vm.functions["ScenarioLoop"] = 0
+	var active_story_state := CsxVMClass.CsxInstance.new("scObj")
+	active_story_state.set_field("scenarioCall", "active-session-cursor")
+	active_story_state.set_field("marker", "active-session")
+	story_vm.globals_by_name["scObj"] = active_story_state
+	var missing_cursor_story := CsxVMClass.CsxInstance.new("scObj")
+	missing_cursor_story.set_field("marker", "malformed-user-save")
+	expect(host.save_object_file("Save005.dat", missing_cursor_story), "A structurally valid Story save without a cursor must be writable as a fixture")
+	var missing_cursor_load_ok: bool = host.load_object_file("Save005.dat", active_story_state, story_vm)
+	expect(not missing_cursor_load_ok, "A Story resume load without scenarioCall must be rejected before object commit")
+	expect(
+		active_story_state.get_field("scenarioCall") == "active-session-cursor"
+		and active_story_state.get_field("marker") == "active-session",
+		"Rejecting a cursorless Story save must preserve the current scObj state"
+	)
+	expect(host.last_error.contains("Save005.dat: Story resume cursor is missing or empty"), "A cursorless Story primary must report its rejected path")
+
+	var cursorless_quick_save := CsxVMClass.CsxInstance.new("scObj")
+	cursorless_quick_save.set_field("marker", "cursorless-quick-save")
+	expect(host.save_object_file("QSave.dat", cursorless_quick_save), "A cursorless QSave fixture must be writable")
+	active_story_state.set_field("scenarioCall", "active-before-qsave-reject")
+	active_story_state.set_field("marker", "active-before-qsave-reject")
+	var cursorless_quick_load_ok: bool = host.load_object_file("QSave.dat", active_story_state, story_vm)
+	expect(not cursorless_quick_load_ok, "A QSave without scenarioCall must be rejected")
+	expect(
+		active_story_state.get_field("scenarioCall") == "active-before-qsave-reject"
+		and active_story_state.get_field("marker") == "active-before-qsave-reject",
+		"Rejecting a cursorless QSave must preserve the current scObj state"
+	)
+	expect(host.last_error.contains("QSave.dat: Story resume cursor is missing or empty"), "QSave cursor rejection must report the logical primary path")
+	var story_file: Variant = story_vm.create_object("File")
+	expect(story_file.open("QSave.dat", CsxHostClass.HostFile.MODE_READ) == 0, "Story LoadObject wrapper must open the cursorless QSave")
+	expect(story_file.load_object(active_story_state) != 0, "Story LoadObject must reject a cursorless save when its target is global scObj")
+	expect(
+		active_story_state.get_field("scenarioCall") == "active-before-qsave-reject"
+		and active_story_state.get_field("marker") == "active-before-qsave-reject",
+		"Rejected Story LoadObject must preserve the global scObj passed through HostFile"
+	)
+	expect(host.last_error.contains("QSave.dat: Story resume cursor is missing or empty"), "Story HostFile load must carry the VM and target into cursor validation")
+
+	var cursorless_backup_fixture := CsxVMClass.CsxInstance.new("scObj")
+	cursorless_backup_fixture.set_field("marker", "cursorless-backup")
+	expect(host.save_object_file("Save008.dat", cursorless_backup_fixture), "A cursorless backup fixture must save")
+	var cursorless_primary_fixture := CsxVMClass.CsxInstance.new("scObj")
+	cursorless_primary_fixture.set_field("marker", "cursorless-primary")
+	expect(host.save_object_file("Save008.dat", cursorless_primary_fixture), "A second cursorless fixture must create a bad primary and bad backup")
+	var bad_pair_path := host.get_save_path("Save008.dat")
+	var bad_pair_backup_path := bad_pair_path + ".bak"
+	var bad_pair_primary_hash := FileAccess.get_sha256(bad_pair_path)
+	var bad_pair_backup_hash := FileAccess.get_sha256(bad_pair_backup_path)
+	active_story_state.set_field("scenarioCall", "active-before-bad-pair")
+	active_story_state.set_field("marker", "active-before-bad-pair")
+	var bad_pair_load_ok: bool = host.load_object_file("Save008.dat", active_story_state, story_vm)
+	expect(not bad_pair_load_ok, "A cursorless primary and cursorless backup must both be rejected")
+	expect(
+		active_story_state.get_field("scenarioCall") == "active-before-bad-pair"
+		and active_story_state.get_field("marker") == "active-before-bad-pair",
+		"Rejecting cursorless primary and backup must preserve the active scObj"
+	)
+	expect(host.last_error.contains("Save008.dat.bak: Story resume cursor is missing or empty"), "The bad backup candidate must be checked using its .bak path")
+	expect(
+		FileAccess.get_sha256(bad_pair_path) == bad_pair_primary_hash
+		and FileAccess.get_sha256(bad_pair_backup_path) == bad_pair_backup_hash,
+		"Rejecting both cursorless candidates must leave both files unchanged"
+	)
+
+	var cursorless_only_backup_a := CsxVMClass.CsxInstance.new("scObj")
+	cursorless_only_backup_a.set_field("marker", "cursorless-only-backup-a")
+	expect(host.save_object_file("Save009.dat", cursorless_only_backup_a), "A cursorless backup-only fixture must save")
+	var cursorless_only_backup_b := CsxVMClass.CsxInstance.new("scObj")
+	cursorless_only_backup_b.set_field("marker", "cursorless-only-backup-b")
+	expect(host.save_object_file("Save009.dat", cursorless_only_backup_b), "A second cursorless fixture must create the backup candidate")
+	var backup_only_path := host.get_save_path("Save009.dat")
+	var invalid_backup_only_path := backup_only_path + ".bak"
+	expect(DirAccess.remove_absolute(ProjectSettings.globalize_path(backup_only_path)) == OK, "The invalid-primary fixture must leave only its bad backup")
+	expect(not FileAccess.file_exists(backup_only_path) and FileAccess.file_exists(invalid_backup_only_path), "The backup-only fixture must have no primary")
+	var backup_only_hash := FileAccess.get_sha256(invalid_backup_only_path)
+	active_story_state.set_field("scenarioCall", "active-before-backup-only")
+	active_story_state.set_field("marker", "active-before-backup-only")
+	var backup_only_load_ok: bool = host.load_object_file("Save009.dat", active_story_state, story_vm)
+	expect(not backup_only_load_ok, "A missing primary with a cursorless backup must be rejected")
+	expect(
+		active_story_state.get_field("scenarioCall") == "active-before-backup-only"
+		and active_story_state.get_field("marker") == "active-before-backup-only",
+		"Rejecting a cursorless backup-only candidate must preserve the active scObj"
+	)
+	expect(host.last_error.contains("Save009.dat.bak: Story resume cursor is missing or empty"), "A backup-only rejection must name the .bak candidate")
+	expect(FileAccess.get_sha256(invalid_backup_only_path) == backup_only_hash, "Rejecting a backup-only save must leave the bad backup unchanged")
+
+	var valid_backup_story := CsxVMClass.CsxInstance.new("scObj")
+	valid_backup_story.set_field("scenarioCall", "valid-backup-cursor")
+	valid_backup_story.set_field("marker", "valid-backup")
+	expect(host.save_object_file("Save006.dat", valid_backup_story), "A valid Story save must be accepted before testing its backup")
+	var cursorless_primary_story := CsxVMClass.CsxInstance.new("scObj")
+	cursorless_primary_story.set_field("marker", "cursorless-primary")
+	expect(host.save_object_file("Save006.dat", cursorless_primary_story), "A cursorless primary fixture must preserve the previous save as backup")
+	var cursorless_primary_path := host.get_save_path("Save006.dat")
+	var valid_story_backup_path := cursorless_primary_path + ".bak"
+	var primary_hash_before_story_load := FileAccess.get_sha256(cursorless_primary_path)
+	var backup_hash_before_story_load := FileAccess.get_sha256(valid_story_backup_path)
+	active_story_state.set_field("scenarioCall", "active-before-backup-load")
+	active_story_state.set_field("marker", "active-before-backup-load")
+	expect(host.load_object_file("Save006.dat", active_story_state, story_vm), "A valid Story backup must be tried after the cursorless primary is rejected")
+	expect(
+		active_story_state.get_field("scenarioCall") == "valid-backup-cursor"
+		and active_story_state.get_field("marker") == "valid-backup",
+		"Valid backup restoration must retain the earlier Story continuation"
+	)
+	expect(
+		FileAccess.get_sha256(cursorless_primary_path) == primary_hash_before_story_load
+		and FileAccess.get_sha256(valid_story_backup_path) == backup_hash_before_story_load,
+		"Story preflight must leave both the rejected primary and existing backup unchanged"
+	)
+
+	var valid_legacy_story := CsxVMClass.CsxInstance.new("scObj")
+	valid_legacy_story.set_field("scenarioCall", "legacy-valid-cursor")
+	valid_legacy_story.set_field("marker", "legacy-valid")
+	var legacy_story_path := host.get_save_path("Save007.dat")
+	var legacy_story_file := FileAccess.open(legacy_story_path, FileAccess.WRITE)
+	expect(legacy_story_file != null, "A legacy Story save fixture file must open")
+	if legacy_story_file != null:
+		legacy_story_file.store_string(JSON.stringify(CsxHostClass.serialize_value(valid_legacy_story)))
+		legacy_story_file.close()
+	expect(host.load_object_file("Save007.dat", active_story_state, story_vm), "An existing valid Story save must remain loadable")
+	expect(active_story_state.get_field("scenarioCall") == "legacy-valid-cursor", "A valid Story cursor must still restore")
+	var valid_quick_save := CsxVMClass.CsxInstance.new("scObj")
+	valid_quick_save.set_field("scenarioCall", "quick-valid-cursor")
+	valid_quick_save.set_field("marker", "quick-valid")
+	expect(host.save_object_file("QSave.dat", valid_quick_save), "A valid QSave must be writable after a rejected cursorless QSave")
+	expect(host.load_object_file("QSave.dat", active_story_state, story_vm), "A valid QSave must remain loadable")
+	expect(active_story_state.get_field("scenarioCall") == "quick-valid-cursor", "A valid QSave cursor must restore")
+	var non_story_vm := CsxVMClass.new(host)
+	var non_story_target := CsxVMClass.CsxInstance.new("scObj")
+	non_story_target.set_field("marker", "non-story-session")
+	non_story_vm.globals_by_name["scObj"] = non_story_target
+	expect(host.load_object_file("Save005.dat", non_story_target, non_story_vm), "Cursorless object loading must remain available when ScenarioLoop is absent")
+	expect(non_story_target.get_field("marker") == "malformed-user-save", "The cursor requirement must be scoped to Story resume VMs")
+
+	var general_source := CsxVMClass.CsxInstance.new("GeneralPersistenceFixture")
+	general_source.set_field("marker", "general-persistence")
+	var general_target := CsxVMClass.CsxInstance.new("GeneralPersistenceFixture")
+	expect(host.save_object_file("general_persistence.json", general_source), "General persistence fixture must save")
+	expect(host.load_object_file("general_persistence.json", general_target, story_vm), "Cursor validation must not affect general persistence")
+	expect(general_target.get_field("marker") == "general-persistence", "General persistence must still restore its fields")
 	expect(host.save_object_file("typed_commit_failure.json", ["backup snapshot"]), "Typed-array commit failure backup must save")
 	expect(host.save_object_file("typed_commit_failure.json", ["primary snapshot"]), "Typed-array commit failure primary must save")
 	var typed_target: Array[int] = [77]

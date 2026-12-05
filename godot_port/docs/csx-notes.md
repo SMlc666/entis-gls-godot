@@ -51,7 +51,7 @@
    - `MovieSprite` 已实现打开并查询帧数/时长、播放、随机 seek、停止后保留解码资源、关闭释放资源；停止或 seek 后再次播放会从当前帧恢复，并按同一帧时间恢复音频。播放模式支持 SDK 的 loop、no-skip-frame 与 no-loop-filter 标志。正常模式按游戏帧时钟跳过过期显示帧，no-skip-frame 模式每次只显示一帧并保留积压。
    - 对照 Entis SDK 的 `eriImageFilterLoop421` 移植了 operation-table `0x08` 的局部滤波、`0x04` 的全帧滤波，以及 `UseLoopFilter` 强制全帧滤波和 `NoLoopFilter` 优先关闭的播放标志。滤波后显示像素存于独立结果，P/B 预测继续使用未滤波参考帧。原版 `opening.mei` 的 operation table 为 0、1、3，游戏调用带 `NoLoopFilter`，因此原片保持未滤波结果。
    - `mei_fullstream_smoke.gd` 已对原片逐条解码全部 2520 帧并核对显示顺序，历史 headless 用时 52.86 秒；`mei_playback_smoke.gd` 覆盖首两组 I/P/B、寻帧、停止后续播、播放模式和资源生命周期，本次回归中开场音视频解码约 0.91 秒。现有像素断言验证结构、滤镜差异和参考帧保持，尚未与官方 SDK 导出的帧做逐像素差分，因此不能据此宣称跨所有 MEI 变体完全一致。
-   - 若找不到原生 `.mei`，仍尝试 `VideoStreamPlayer` 播放 `.ogv`；没有可用视频时安全跳过。`mei_codec_smoke.gd`、`mei_playback_smoke.gd`、`mei_fullstream_smoke.gd` 和 `bustup_smoke.gd` 使用真实游戏资源验证解码、帧序、模式和生命周期；集成测试会核对 CSX/NOA 原始文件未改变。
+   - 视频播放使用原生 MEI 解码。无法打开或启动 MEI 时，宿主向 CSX 返回失败并输出诊断。`mei_codec_smoke.gd`、`mei_playback_smoke.gd`、`mei_fullstream_smoke.gd` 和 `bustup_smoke.gd` 使用真实游戏资源验证解码、帧序、模式和生命周期；集成测试会核对 CSX/NOA 原始文件未改变。
 
 8. **CG 鉴赏与全屏差分查看器（Appreciation / Gallery）**：
    - 逆向分析与梳理 `data1.noa` 与 `data2.noa` 中的全量事件 CG：共 273 个 ERI 图像，归纳为六大角色场景系列：`EA`（春日野 穹，16 场景 / 53 差分）、`EB`（依媛 奈绪，15 场景 / 41 差分）、`EC`（天女目 瑛，14 场景 / 48 差分）、`ED`（渚 一叶，15 场景 / 43 差分）、`EE`（初佳 / 梢，15 场景 / 46 差分）、`EZ`（剧情共通，4 场景 / 42 差分），共 79 个独立 CG 场景。
@@ -70,7 +70,7 @@
     - **UI 定义体系**：原版游戏界面并非硬编码，而是通过各资源包根目录下的 `system.inf`（XML 格式）定义。其中 `title.noa` 定义标题菜单页面，`frame.noa` 定义 ADV 对话框、快捷操作条及选择支，`option.noa` 定义存读档与配置窗口。
     - **XML 皮肤解析器**：`HostResourceManager` 挂载归档后自动扫描并解析 `<resource>`（图像资源映射）、`<declare_style>`（按钮不同状态坐标及字体样式）与 `<page>` / `<window>`（控件排布）。
     - **表单页面构建（CreateFormPage）**：解析 `image="ID_RES:RECT(x,y,w,h)"` 坐标表达式，从图集中提取裁切区域生成独立子纹理，并自动生成具备 `normal`（常规）、`focus`（悬停）与 `pushed`（按下）原版质感状态的 `HostSprite` 控件树。
-    - **事件循环闭环（GetCommand & FlushCommandQueue）**：CSX 主循环（如 `Title()` @ 0x025EEB、`Starting()` @ 0x0250CA）通过 `GetCommand` 轮询 UI 事件；宿主将交互事件推入队列，触发对应按钮 ID（如 `ID_START` 赋值 1 返回并驱动 `ScenarioLoop("00_Z000")`）。当前实现将已消费命令的 pending-dispatch 标记绑定到 `HostWindow`，按窗口 ID 精确隔离（Godot instance ID 可能为负，只有 `-1` 是全局哨兵）；CSX 的 `GetJoyButtonPushed` mode-2 成员调用中，`argc=2` 包含 `HostInputFilter` receiver（`args[0]`）和一个显式方法参数（`args[1]`）；宿主从 `OpenFilter.window_ref` 解析窗口归属。同窗 pending dispatch 在脚本完成分派前不会重启 scheduler input wait，下一次空 `GetCommand` 才清理；HostWindow/HostInputFilter 的同窗与跨窗、scope/窗口清理由 `host_flush_integration_smoke.gd` 覆盖（仅证明项目自研运行时行为，不代表官方 Cotopha parity）。`FlushCommandQueue` 目前仍是项目 no-op 策略，测试不证明原版 flush 或物理输入时序语义。
+    - **事件循环闭环（GetCommand & FlushCommandQueue）**：CSX 主循环（如 `Title()` @ 0x025EEB、`Starting()` @ 0x0250CA）通过 `GetCommand` 轮询 UI 事件；宿主将交互事件推入队列，触发对应按钮 ID（如 `ID_START` 赋值 1 返回并驱动 `ScenarioLoop("00_Z000")`）。当前实现将已消费命令的 pending-dispatch 标记绑定到 `HostWindow`，按窗口 ID 精确隔离（Godot instance ID 可能为负，只有 `-1` 是全局哨兵）；CSX 的 `GetJoyButtonPushed` mode-2 成员调用中，`argc=2` 包含 `HostInputFilter` receiver（`args[0]`）和一个显式方法参数（`args[1]`）；宿主从 `OpenFilter.window_ref` 解析窗口归属。同窗 pending dispatch 在脚本完成分派前不会重启 scheduler input wait，下一次空 `GetCommand` 才清理；HostWindow/HostInputFilter 的同窗与跨窗、scope/窗口清理由 `host_flush_integration_smoke.gd` 覆盖（仅证明项目自研运行时行为，不代表官方 Cotopha parity）。`FlushCommandQueue` 对当前原生窗口的已接收命令生效，并保留窗口隔离；`GetCommand` 的消费参数现已处理，窗口恢复输入以其原版首次轮询为准。Win32 原版的同步毫秒等待没有模拟为阻塞 Godot 主线程，物理输入时序仍不等同。
     - **对话框与底部快捷菜单（MessageFrame::create）**：逆向 CSX 字节码（0x2A7A8 与 0x2E510），对齐原版 750x152 对话框底图（`FRM_0101.eri`）、说话人（27, 8）、正文（39, 38）、右侧语音重听（689, 6，`FRM_0105.eri`）、关闭/隐藏（727, 7，`FRM_0119.eri`）及底部（9, 124）8 个 84x25 原生按钮（`ID_PAGE_ADV_MENU`：快存、快读、存档、读档、设置、自动、快进、历史）。
     - **原生设置面板（ConfigWindow::create）**：解析 `ID_PAGE_CONFIG`（`FRM_0201.eri`，532x552），对齐窗口模式/全屏按钮、BGM/SE/系统/语音原生音量滑块（`FRM_0221.eri` 轨道、`FRM_0222.eri` 滑块）、静音勾选框（`FRM_0217.eri`）、返回标题（`ID_TITLE`）及语音细节设置入口（`ID_VOICE_DETAILS`，`FRM_0204.eri`）。
     - **原生角色独立语音音量控制（ConfigWindow::voiceDetails）**：逆向 CSX 0x38AE6，解析 `ID_PAGE_VOICE_DETAILS`（`FRM_0231.eri`，335x179），精准对齐穹（`ID_SORA`）、瑛（`ID_AKIRA`）、奈绪（`ID_NAO`）、一叶（`ID_KAZUHA`）、初佳（`ID_MOTOKA`）、梢（`ID_KOZUE`）、八寻（`ID_YAHIRO`）、亮平（`ID_RYOUHEI`）及其他（`ID_OTHER`）9 个勾选按钮；宿主智能识别 `voice.noa` 中 18,032 个音频文件前缀（`SR`、`AK`、`NO`、`KA`、`MT`、`KO`、`YH`、`RH`），实现实时角色语音静音过滤联动。
@@ -107,3 +107,20 @@
     - **场景流转与无缝返回**：点击回想卡片后，触发宿主 `EnterRecollectMode`，清理当前 ADV 画布与文本，将执行权移交给 `ScenarioLoop(scenario_name)`。当场景执行完成或用户在菜单中选择“返回标题”时，触发 `LeaveRecollectMode`，自动无缝返回鉴赏窗口并恢复至所选主角标签页。
 
 另外检查过 [CUFFS](https://github.com/Senko-heart/CUFFS)：它是 Godot 小说引擎，但使用 `.gss` 剧本，无法直接执行此处的 CSX；截至检查时仓库未声明源码许可证，因此没有复制其代码。
+
+### 原版 Window 光标
+
+本作原版 PE 中，Window 方法表将 `ShowCursor` / `IsShowCursor` 绑定到
+`0x448AB0` / `0x448B50`（登记点 `0x447650` / `0x44765A`）。
+构造函数清零 `+0x5B4`；ShowCursor 缺省入参为 −1，显式 0 隐藏，其他整数显示；
+调用返回 0，查询返回脚本布尔值 0/−1。Windows 的光标回调（`0x446330`）读取
+该位，隐藏时走 `SetCursor(NULL)`。它不是输入开关，不捕获、不屏蔽鼠标，也不改写位置。
+真实 CSX 的 `PlayMovie` 在开播前 `0x5E38` 调用 ShowCursor(0)，结束后
+在 `0x60ED` 调用 ShowCursor(−1)。
+
+移植版由每个 HostWindow 保存该位，渲染适配器只投影 VM 当前显示窗口的状态；
+退出或无窗口时还原原 Godot 鼠标模式。剧情、标题和视频统一走这条投影路径，
+不是通过文件名或视频分支硬编码光标。运行 `native_window_cursor_smoke.gd`
+可测脚本返回约定；传给它只读真实游戏目录还会从 Title 启动原版 `PlayMovie`
+及真实 MEI，验证显示→隐藏→恢复。无图形时验证的是 Host 和投影请求，
+有图形时另检查 Godot 的平台模式及退出后还原。

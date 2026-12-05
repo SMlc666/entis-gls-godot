@@ -80,6 +80,16 @@ func peek(expected_scope: int = -1) -> Dictionary:
 	return _entries[0].duplicate(true)
 
 
+func has_for_window(window_id: int) -> bool:
+	if closed:
+		return false
+	for entry: Dictionary in _entries:
+		var owner_window := int(entry.get("window_id", -1))
+		if owner_window == window_id or owner_window == -1:
+			return true
+	return false
+
+
 func peek_for_window(window_id: int, expected_scope: int = -1) -> Dictionary:
 	if closed or not _scope_matches(expected_scope):
 		return {}

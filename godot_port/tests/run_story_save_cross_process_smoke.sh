@@ -1,10 +1,26 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-if [[ $# -lt 1 ]]; then
-  echo "Usage: $0 <original-game-directory>" >&2
+MODE=smoke
+if [[ ${1:-} == --release-route ]]; then
+  MODE=route
+  shift
+fi
+if [[ $# -ne 1 ]]; then
+  echo "Usage: $0 [--release-route] <original-game-directory>" >&2
+  echo "Y2K_STORY_CHILD_TIMEOUT_SECONDS bounds each child (smoke: 1-900 s, default 900; release-route: 1-3600 s, default 2700)." >&2
   exit 2
 fi
+
+# Validate the budget before reserving disk or copying original assets.
+CHILD_TIMEOUT_DEFAULT=900
+CHILD_TIMEOUT_MAX=900
+if [[ "$MODE" == route ]]; then
+  CHILD_TIMEOUT_DEFAULT=2700
+  CHILD_TIMEOUT_MAX=3600
+fi
+CHILD_TIMEOUT_SECONDS="${Y2K_STORY_CHILD_TIMEOUT_SECONDS-$CHILD_TIMEOUT_DEFAULT}"
+
 
 GAME_ARG="$1"
 GAME_INPUT_SYMLINK=""
@@ -225,12 +241,21 @@ if ! printf '%s\n' "$METADATA_BEFORE" > "$RUN_ROOT/asset-metadata-before.tsv"; t
   exit 2
 fi
 
+if [[ ! "$CHILD_TIMEOUT_SECONDS" =~ ^[1-9][0-9]{0,3}$ ]] || ((CHILD_TIMEOUT_SECONDS > CHILD_TIMEOUT_MAX)); then
+  echo "FAIL Y2K_STORY_CHILD_TIMEOUT_SECONDS must be an integer from 1 through $CHILD_TIMEOUT_MAX in $MODE mode" >&2
+  exit 2
+fi
+
 if ! command -v "$GODOT_BIN" >/dev/null 2>&1; then
   echo "FAIL Godot executable not found: $GODOT_BIN" >&2
   exit 2
 fi
 GODOT_BIN="$(realpath -e -- "$(command -v "$GODOT_BIN")")"
 
+if ! TIMEOUT_BIN="$(command -v timeout)"; then
+  echo "FAIL GNU timeout is required" >&2
+  exit 2
+fi
 TEST_USER=""
 TEST_UID="$(id -u)"
 TEST_GID="$(id -g)"
@@ -267,6 +292,9 @@ fi
 GAME_COPY="$RUN_ROOT/game"
 PROJECT_COPY="$RUN_ROOT/project"
 SCRIPT_COPY="$PROJECT_COPY/tests/native_story_save_cross_process_smoke.gd"
+if [[ "$MODE" == route ]]; then
+  SCRIPT_COPY="$PROJECT_COPY/tests/native_story_release_route.gd"
+fi
 
 # Ordinary/reflink copies prevent any test-side operation (including chmod)
 # from changing source files or their inode metadata.
@@ -338,29 +366,23 @@ run_child() {
     echo "FAIL Could not create child log: $log_path" >&2
     return 1
   fi
+  local -a command_line=(
+    env HOME="$RUN_ROOT/home"
+    XDG_CONFIG_HOME="$RUN_ROOT/xdg-config"
+    XDG_DATA_HOME="$RUN_ROOT/xdg-data"
+    XDG_CACHE_HOME="$RUN_ROOT/xdg-cache"
+    GODOT_SILENCE_ROOT_WARNING=1
+    "$TIMEOUT_BIN" --signal=TERM --kill-after=10s "${CHILD_TIMEOUT_SECONDS}s"
+    "$GODOT_BIN" --headless --audio-driver Dummy --path "$PROJECT_COPY"
+    --script "$SCRIPT_COPY" -- "$stage" "$GAME_COPY" "$SAVE_DIR"
+  )
   if [[ "$RUN_AS_UNPRIVILEGED" -eq 1 ]]; then
-    (
-      cd "$PROJECT_COPY"
-      exec runuser -u "$TEST_USER" -- env \
-        HOME="$RUN_ROOT/home" \
-        XDG_CONFIG_HOME="$RUN_ROOT/xdg-config" \
-        XDG_DATA_HOME="$RUN_ROOT/xdg-data" \
-        XDG_CACHE_HOME="$RUN_ROOT/xdg-cache" \
-        GODOT_SILENCE_ROOT_WARNING=1 \
-        "$GODOT_BIN" --headless --audio-driver Dummy --path "$PROJECT_COPY" --script "$SCRIPT_COPY" -- "$stage" "$GAME_COPY" "$SAVE_DIR"
-    )
-  else
-    (
-      cd "$PROJECT_COPY"
-      exec env \
-        HOME="$RUN_ROOT/home" \
-        XDG_CONFIG_HOME="$RUN_ROOT/xdg-config" \
-        XDG_DATA_HOME="$RUN_ROOT/xdg-data" \
-        XDG_CACHE_HOME="$RUN_ROOT/xdg-cache" \
-        GODOT_SILENCE_ROOT_WARNING=1 \
-        "$GODOT_BIN" --headless --audio-driver Dummy --path "$PROJECT_COPY" --script "$SCRIPT_COPY" -- "$stage" "$GAME_COPY" "$SAVE_DIR"
-    )
-  fi > "$log_path" 2>&1 &
+    command_line=(runuser -u "$TEST_USER" -- "${command_line[@]}")
+  fi
+  (
+    cd -- "$PROJECT_COPY" || exit 125
+    exec "${command_line[@]}"
+  ) > "$log_path" 2>&1 &
   LAST_CHILD_PID=$!
 }
 
@@ -369,7 +391,11 @@ fail_with_log() {
   local log_path="$2"
   echo "FAIL $label; log: $log_path" >&2
   if [[ -f "$log_path" ]]; then
-    cat "$log_path" >&2
+    if [[ "$MODE" == route ]]; then
+      grep -E '^(FAIL route:|PASS STORY_|ROUTE_|SCRIPT ERROR:)' "$log_path" >&2 || true
+    else
+      cat "$log_path" >&2
+    fi
   fi
   exit 1
 }
@@ -381,6 +407,9 @@ set +e
 wait "$CHILD1_RUNNER_PID"
 CHILD1_STATUS=$?
 set -e
+if [[ "$CHILD1_STATUS" -eq 124 ]]; then
+  fail_with_log "Story save child exceeded its ${CHILD_TIMEOUT_SECONDS}s watchdog" "$CHILD1_LOG"
+fi
 if [[ "$CHILD1_STATUS" -ne 0 ]] || ! grep -q '^PASS STORY_SAVE_CHILD ' "$CHILD1_LOG"; then
   fail_with_log "Story save child exited with status $CHILD1_STATUS" "$CHILD1_LOG"
 fi
@@ -417,6 +446,9 @@ set +e
 wait "$CHILD2_RUNNER_PID"
 CHILD2_STATUS=$?
 set -e
+if [[ "$CHILD2_STATUS" -eq 124 ]]; then
+  fail_with_log "Story restore child exceeded its ${CHILD_TIMEOUT_SECONDS}s watchdog" "$CHILD2_LOG"
+fi
 if [[ "$CHILD2_STATUS" -ne 0 ]] || ! grep -q '^PASS STORY_RESTORE_CHILD ' "$CHILD2_LOG"; then
   fail_with_log "Story restore child exited with status $CHILD2_STATUS" "$CHILD2_LOG"
 fi
@@ -428,6 +460,12 @@ if [[ "$CHILD1_REPORTED_PID" == "$CHILD2_REPORTED_PID" ]]; then
   fail_with_log "Story restore did not use a distinct Godot process" "$CHILD2_LOG"
 fi
 
+if [[ "$MODE" == route ]]; then
+  if ! grep -q '^PASS ROUTE_TERMINAL ' "$CHILD2_LOG"; then
+    fail_with_log "Release route did not return normally to Title" "$CHILD2_LOG"
+  fi
+  grep -E '^(ROUTE_SCENE|ROUTE_CHOICE|PASS STORY_SAVE_CHILD route_checkpoint|PASS ROUTE_TERMINAL) ' "$CHILD1_LOG" "$CHILD2_LOG" | sed 's|^[^:]*:||'
+fi
 printf 'PASS Story save/restore crossed distinct Godot processes (%s -> %s); child 1 exited before child 2 launched.\n' \
   "$CHILD1_REPORTED_PID" "$CHILD2_REPORTED_PID"
 printf 'PASS Save003.dat, manifest-referenced thumbnail, system.dat and restored ScenarioLoop state verified.\n'

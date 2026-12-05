@@ -78,7 +78,7 @@ func _run() -> void:
 		await _cleanup(player, save_dir)
 		quit(1)
 		return
-	if player.dialogue_box.visible or player.bg_rect.visible:
+	if player.find_child("DialogueBox", true, false) != null or player.bg_rect.visible:
 		printerr("FAIL The legacy dialogue or background surface is still drawn under the original tree")
 		await _cleanup(player, save_dir)
 		quit(1)
@@ -218,6 +218,34 @@ func _run() -> void:
 		await _cleanup(player, save_dir)
 		quit(1)
 		return
+
+	var owner_parent: CsxHostClass.HostSprite = bustup.parent_sprite
+	var owner_window: CsxHostClass.HostWindow = bustup.get_root_window() as CsxHostClass.HostWindow
+	var old_depth: int = bustup.z_order
+	if owner_parent == null and owner_window == null:
+		printerr("FAIL Original bustup handoff fixture has no HostWindow owner")
+		await _cleanup(player, save_dir)
+		quit(1)
+		return
+	if owner_parent != null:
+		owner_parent.detach_sprite(bustup)
+	else:
+		owner_window.detach_sprite(bustup)
+	player._sync_host_window_canvas()
+	var fallback: TextureRect = player.bustup_rects[0]
+	var detached_owner: bool = fallback.is_visible_in_tree() and fallback.texture == bustup.texture and not player.host_sprite_controls.has(bustup.get_instance_id())
+	if owner_parent != null:
+		owner_parent.add_sprite(old_depth, bustup)
+	else:
+		owner_window.add_sprite(old_depth, bustup)
+	player._sync_host_window_canvas()
+	bustup_wrapper = player.host_sprite_controls.get(bustup.get_instance_id(), null)
+	if not detached_owner or bustup_wrapper == null or not bustup_wrapper.is_visible_in_tree() or fallback.visible or fallback.texture != null:
+		printerr("FAIL Original resource bustup attach/detach must hand off between HostWindow and fallback without another frame")
+		await _cleanup(player, save_dir)
+		quit(1)
+		return
+	print("BUSTUP_OWNERSHIP detach=fallback reattach=HostWindow same_projection=true outgoing_texture_cleared=true")
 
 	var hashes_unchanged := csx_hash == FileAccess.get_sha256(csx_path) and data_hash == FileAccess.get_sha256(data_path)
 	if not hashes_unchanged:

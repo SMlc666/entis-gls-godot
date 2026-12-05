@@ -71,11 +71,20 @@ jobs:
       - name: Test save runner failure guards
         run: ./godot_port/tests/asset_readonly_guard_failure_smoke.sh
 
+      - name: Test bounded Story lifecycle profiling with synthetic child processes
+        run: python3 -B ./godot_port/tests/profile_story_lifecycle_test.py
+
+      - name: Test first-divergence reporting and incomplete capture rejection
+        run: python3 -B ./godot_port/tests/runtime_observations_smoke.py
+
       - name: Test rendered-pixel asset-isolation guard
         run: ./godot_port/tests/tone_pixel_asset_guard_smoke.sh
 
       - name: Test runtime CI scope selection with synthetic Git histories
         run: ./godot_port/tests/runtime_ci_scope_smoke.sh
+
+      - name: Test Linux launcher argument and Godot selection contracts
+        run: ./godot_port/tests/play_launcher_smoke.sh
 
   full-regression:
     name: Full runtime regression (Godot 4.7, no game resources)

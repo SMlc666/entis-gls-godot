@@ -36,6 +36,79 @@ func _run() -> void:
 		_fail("Valid legacy PNG must decode after header and file-size checks")
 		return
 
+	var idat_offset := _find_chunk(valid_png, "IDAT")
+	if idat_offset < 0:
+		_fail("Valid Godot PNG did not contain IDAT")
+		return
+	var bad_crc := valid_png.duplicate()
+	var idat_crc := idat_offset + 8 + _read_u32_be(valid_png, idat_offset)
+	bad_crc[idat_crc] ^= 1
+	var bad_length := valid_png.duplicate()
+	for index in range(idat_offset, idat_offset + 4):
+		bad_length[index] = 255
+	var no_idat := valid_png.slice(0, idat_offset)
+	no_idat.append_array(valid_png.slice(valid_png.size() - 12))
+	var trailing_bytes := valid_png.duplicate()
+	trailing_bytes.append(0)
+	var cases := {
+		"truncated signature": valid_png.slice(0, 7),
+		"incomplete IHDR": valid_png.slice(0, 24),
+		"truncated IEND": valid_png.slice(0, valid_png.size() - 1),
+		"missing IEND": valid_png.slice(0, valid_png.size() - 12),
+		"data after IEND": trailing_bytes,
+		"missing IDAT": no_idat,
+		"out-of-file chunk length": bad_length,
+		"corrupt IDAT CRC": bad_crc,
+	}
+	var invalid_path := _save_dir.path_join("invalid_preview.png")
+	for label in cases:
+		manifest["thumbnail_file"] = "invalid_preview.png"
+		manifest.erase("thumbnail_sha256")
+		if not _write_bytes(invalid_path, cases[label]) or not _write_text(manifest_path, JSON.stringify(manifest)):
+			_fail("Could not write malformed PNG fixture: %s" % label)
+			return
+		if host.is_thumbnail_current("QSave.dat") or host.load_thumbnail_image("QSave.dat").get("ok", false):
+			_fail("Malformed legacy thumbnail was accepted: %s" % label)
+			return
+		manifest["thumbnail_sha256"] = FileAccess.get_sha256(invalid_path)
+		if not _write_text(manifest_path, JSON.stringify(manifest)):
+			_fail("Could not write matching digest for malformed PNG")
+			return
+		if host.is_thumbnail_current("QSave.dat") or host.load_thumbnail_image("QSave.dat").get("ok", false):
+			_fail("Matching digest was mistaken for PNG validity: %s" % label)
+			return
+
+	manifest["thumbnail_file"] = "legacy_preview.png"
+	manifest["thumbnail_sha256"] = FileAccess.get_sha256(_save_dir.path_join("legacy_preview.png"))
+	if not _write_text(manifest_path, JSON.stringify(manifest)) or not host.is_thumbnail_current("QSave.dat"):
+		_fail("Valid PNG with a matching manifest hash must be accepted")
+		return
+	loaded = host.load_thumbnail_image("QSave.dat")
+	if not loaded.get("ok", false) or not (loaded["image"] as Image).get_pixel(0, 0).is_equal_approx(png.get_pixel(0, 0)):
+		_fail("Valid PNG must preserve its decoded pixel")
+		return
+	manifest["thumbnail_sha256"] = "not-the-hash"
+	if not _write_text(manifest_path, JSON.stringify(manifest)) or host.is_thumbnail_current("QSave.dat") or host.load_thumbnail_image("QSave.dat").get("ok", false):
+		_fail("A structurally valid PNG with a mismatched digest must be rejected")
+		return
+	manifest.erase("thumbnail_sha256")
+
+	# Exercise the inclusive pixel cap with a legitimate compact PNG.
+	var boundary_size := Vector2i(Host.MAX_THUMBNAIL_DIMENSION, 1024)
+	var boundary_png := Image.create(boundary_size.x, boundary_size.y, false, Image.FORMAT_RGBA8)
+	boundary_png.fill(Color(0.125, 0.25, 0.5, 1.0))
+	var boundary_bytes := boundary_png.save_png_to_buffer()
+	boundary_png = null
+	manifest["thumbnail_file"] = "pixel_boundary.png"
+	if not _write_bytes(_save_dir.path_join("pixel_boundary.png"), boundary_bytes) or not _write_text(manifest_path, JSON.stringify(manifest)):
+		_fail("Could not write the valid maximum-pixel fixture")
+		return
+	loaded = host.load_thumbnail_image("QSave.dat")
+	if not loaded.get("ok", false) or (loaded["image"] as Image).get_size() != boundary_size:
+		_fail("Valid PNG at the inclusive pixel cap must load")
+		return
+	loaded.clear()
+
 	manifest["thumbnail_file"] = "bomb.png"
 	if not _write_bytes(_save_dir.path_join("bomb.png"), _png_header(100000, 100000)):
 		_fail("Could not write PNG bomb header fixture")
@@ -60,8 +133,21 @@ func _run() -> void:
 
 	TestSupport.remove_test_saves(_save_dir)
 	host.shutdown_runtime()
-	print("PASS thumbnail byte, PNG header, pixel budget and legacy manifest checks")
+	print("PASS thumbnail framing, decode integrity, pixel budget and manifest checks")
 	quit(0)
+
+
+func _read_u32_be(bytes: PackedByteArray, offset: int) -> int:
+	return (int(bytes[offset]) << 24) | (int(bytes[offset + 1]) << 16) | (int(bytes[offset + 2]) << 8) | int(bytes[offset + 3])
+
+
+func _find_chunk(bytes: PackedByteArray, chunk_type: String) -> int:
+	var offset := 8
+	while offset <= bytes.size() - 12:
+		if bytes.slice(offset + 4, offset + 8).get_string_from_ascii() == chunk_type:
+			return offset
+		offset += 12 + _read_u32_be(bytes, offset)
+	return -1
 
 
 func _png_header(width: int, height: int) -> PackedByteArray:

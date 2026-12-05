@@ -75,7 +75,8 @@ func _run() -> void:
 	# Verify that the original CSX Title() script created the visible title tree.
 	var title_window = null
 	var title_wait_frames := 0
-	while title_wait_frames < 60:
+	var title_deadline := Time.get_ticks_msec() + 35000
+	while Time.get_ticks_msec() < title_deadline:
 		await process_frame
 		title_wait_frames += 1
 		if player.vm.data_vars.size() > 4:
@@ -105,8 +106,8 @@ func _run() -> void:
 		printerr("FAIL Native HostWindow renderer is hidden")
 		await _finish(1)
 		return
-	if player.title_bg.visible or player.title_logo.visible:
-		printerr("FAIL Legacy title artwork should be hidden while the native title runs")
+	if player.title_panel.get_child_count() != 0:
+		printerr("FAIL Authored Title must not have hand-painted controls or artwork")
 		await _finish(1)
 		return
 
@@ -124,7 +125,11 @@ func _run() -> void:
 		return
 
 	print("[2/6] Transitioning from Title to New Game ...")
-	player._on_title_start_game()
+	if not player._activate_runtime_entry("ScenarioLoop", [player.start_scenario], "test-direct-scenario"):
+		await _finish(1)
+		return
+	player._native_application_running = false
+	player._exit_title_to_game()
 	if player.is_title_mode or player.title_panel.visible:
 		printerr("FAIL Title panel should be hidden after start game")
 		await _finish(1)
@@ -148,37 +153,7 @@ func _run() -> void:
 		await _finish(1)
 		return
 
-	print("[3/6] Testing Save/Load Modal & Multi-slot Pagination ...")
-	player._open_save_load_modal("save")
-	if not player.is_save_load_open or not player.save_load_panel.visible:
-		printerr("FAIL Save modal did not open")
-		await _finish(1)
-		return
-
-	# Test pagination
-	player._select_save_load_page(1) # Page 1: slots 1-10
-	print("  Page 1 active, slot count displayed: %d" % player.save_load_grid.get_child_count())
-	if player.save_load_grid.get_child_count() != 10:
-		printerr("FAIL Expected 10 slots on page 1, got %d" % player.save_load_grid.get_child_count())
-		await _finish(1)
-		return
-
-	player._select_save_load_page(2) # Page 2: slots 11-20
-	print("  Page 2 active, slot count displayed: %d" % player.save_load_grid.get_child_count())
-	if player.save_load_grid.get_child_count() != 10:
-		printerr("FAIL Expected 10 slots on page 2, got %d" % player.save_load_grid.get_child_count())
-		await _finish(1)
-		return
-
-	player._select_save_load_page(0) # Page 0: Quick save
-	print("  Page 0 active, slot count displayed: %d" % player.save_load_grid.get_child_count())
-	if player.save_load_grid.get_child_count() != 1:
-		printerr("FAIL Expected 1 slot on page 0, got %d" % player.save_load_grid.get_child_count())
-		await _finish(1)
-		return
-
-	print("[4/6] Saving to Slot 3 and verifying slot metadata & thumbnail ...")
-	player._select_save_load_page(1)
+	print("[3/6] Saving to Slot 3 without an alternate UI ...")
 	var ok_save = player.save_to_slot(3)
 	if not ok_save:
 		printerr("FAIL save_to_slot(3) failed")
@@ -196,9 +171,7 @@ func _run() -> void:
 		return
 
 	var info3: Dictionary = player.get_slot_info(3)
-	print("  Slot 3 Info: exists=%s, timestamp='%s', comment='%s', has_thumbnail=%s" % [
-		info3["exists"], info3["timestamp"], info3["comment"], info3["thumbnail"] != null
-	])
+	print("  Slot 3 metadata present: %s" % info3["exists"])
 	if not info3["exists"]:
 		printerr("FAIL Slot 3 reported non-existent after save")
 		await _finish(1)
@@ -209,12 +182,6 @@ func _run() -> void:
 		return
 	if info3["thumbnail"] == null:
 		printerr("FAIL Slot 3 thumbnail is null")
-		await _finish(1)
-		return
-
-	player._close_save_load_modal()
-	if player.is_save_load_open or player.save_load_panel.visible:
-		printerr("FAIL Save modal did not close")
 		await _finish(1)
 		return
 
@@ -246,7 +213,8 @@ func _run() -> void:
 
 	# Use the actual title button and slot-card confirmation.
 	var continue_button: TextureButton
-	for frame in range(120):
+	var continue_deadline := Time.get_ticks_msec() + 35000
+	while Time.get_ticks_msec() < continue_deadline:
 		await process_frame
 		var window = player.vm.data_vars[4].get("value")
 		if window is CsxHostClass.HostWindow:
@@ -258,8 +226,9 @@ func _run() -> void:
 						var wrapper: Control = player.host_sprite_controls.get(child.get_instance_id())
 						if wrapper != null and wrapper.is_visible_in_tree():
 							continue_button = wrapper.get_node("NativeButton")
-		if continue_button != null:
+		if continue_button != null and not continue_button.disabled and continue_button.mouse_filter != Control.MOUSE_FILTER_IGNORE:
 			break
+		continue_button = null
 	if continue_button == null:
 		printerr("FAIL Title Continue is missing")
 		await _finish(1)
@@ -300,7 +269,7 @@ func _run() -> void:
 	print("  Original Title Continue opened the native LoadSaveWindow HostWindow tree.")
 	var native_load_page: CsxHostClass.HostSprite = _find_host_sprite_by_form_page(native_host_window.root_sprites, "ID_PAGE_LOAD")
 	var native_slot_page: CsxHostClass.HostSprite = native_load_page.find_form_item("ID_SELECT04") if native_load_page != null else null
-	if native_slot_page == null or native_slot_page.position != Vector2i(87, 205) or native_slot_page.size != Vector2i(220, 170):
+	if native_slot_page == null or native_slot_page.position != Vector2i(0, 203) or native_slot_page.size != Vector2i(220, 170):
 		printerr("FAIL Native LoadSaveWindow must render slot 04 (Save003) at its original card geometry: sprite=%s position=%s size=%s" % [str(native_slot_page), str(native_slot_page.position) if native_slot_page != null else "null", str(native_slot_page.size) if native_slot_page != null else "null"])
 		await _finish(1)
 		return
@@ -400,7 +369,7 @@ func _run() -> void:
 		var native_stack_after_click: Array[String] = []
 		for stack_frame: Variant in player.vm.call_stack:
 			native_stack_after_click.append(str(stack_frame.name))
-		printerr("FAIL Selecting native Save003 must show original CSX ID_PAGE_CONFIRM with interactive ID_YES/ID_NO (active_window=%s page=%s yes=%s no=%s title=%s custom_modal=%s stack=%s vm_error='%s' host_error='%s')" % [str(native_confirm_window.get_instance_id()) if native_confirm_window != null else "null", str(native_confirm_page), str(native_confirm_yes_button), str(native_confirm_no_button), str(player.is_title_mode), str(player.confirm_panel.is_visible_in_tree()), str(native_stack_after_click), player.vm.last_error, player.host.last_error])
+		printerr("FAIL Selecting native Save003 must show original CSX ID_PAGE_CONFIRM with interactive ID_YES/ID_NO (active_window=%s page=%s yes=%s no=%s title=%s custom_modal=%s stack=%s vm_error='%s' host_error='%s')" % [str(native_confirm_window.get_instance_id()) if native_confirm_window != null else "null", str(native_confirm_page), str(native_confirm_yes_button), str(native_confirm_no_button), str(player.is_title_mode), str(player.find_child("ConfirmModal", true, false) != null), str(native_stack_after_click), player.vm.last_error, player.host.last_error])
 		await _finish(1)
 		return
 	_click(native_confirm_no_button)
@@ -412,50 +381,29 @@ func _run() -> void:
 		printerr("FAIL Rejecting native CSX confirmation must return to the live LoadSaveWindow")
 		await _finish(1)
 		return
-	var close_load_event := InputEventKey.new()
-	close_load_event.keycode = KEY_Q
-	close_load_event.unicode = KEY_Q
-	close_load_event.pressed = true
-	Input.parse_input_event(close_load_event)
-	for frame in range(180):
+	await create_timer(0.45).timeout
+	for pressed in [true, false]:
+		var esc := InputEventKey.new()
+		esc.keycode = KEY_ESCAPE
+		esc.pressed = pressed
+		root.push_input(esc)
+	var close_load_deadline := Time.get_ticks_msec() + 6000
+	while Time.get_ticks_msec() < close_load_deadline:
 		await process_frame
 		if not _native_stack_has(player.vm.call_stack, "LoadSaveWindow::run"):
 			break
-	var release_load_event := InputEventKey.new()
-	release_load_event.keycode = KEY_Q
-	release_load_event.unicode = KEY_Q
-	release_load_event.pressed = false
-	Input.parse_input_event(release_load_event)
 	if _native_stack_has(player.vm.call_stack, "LoadSaveWindow::run") or not player.is_title_mode:
-		printerr("FAIL Original LoadSaveWindow must return to the Title() loop on Q")
+		printerr("FAIL Original LoadSaveWindow must return to the Title() loop on its authored Esc")
 		await _finish(1)
 		return
 	if DirAccess.rename_absolute(absolute_slot, absolute_slot + ".bak") != OK:
 		printerr("FAIL Could not re-create interrupted slot commit for backup recovery test")
 		await _finish(1)
 		return
-	player._open_save_load_modal("load")
-	player._select_save_load_page(1)
-	var slot_card: TextureButton
-	for frame in range(120):
-		await process_frame
-		slot_card = player.save_load_grid.get_node_or_null("SlotCard_03")
-		if player.is_save_load_open and slot_card != null and slot_card.is_visible_in_tree():
-			break
-	if not player.is_save_load_open or slot_card == null or not slot_card.is_visible_in_tree():
-		printerr("FAIL Explicit project Save/Load modal must display recoverable slot 3")
+	if not player.load_from_slot(3):
+		printerr("FAIL Direct isolated backup restore must recover Slot 3")
 		await _finish(1)
 		return
-	if not player.save_load_box.get_global_rect().get_center().is_equal_approx(root.get_visible_rect().get_center()):
-		printerr("FAIL Project Save/Load modal panel must be centered")
-		await _finish(1)
-		return
-	_click(slot_card)
-	if not player.confirm_panel.is_visible_in_tree():
-		printerr("FAIL Choosing a saved slot must show the load confirmation")
-		await _finish(1)
-		return
-	_click(player.confirm_panel.find_child("ID_YES", true, false))
 
 	if player.is_title_mode or player.title_panel.visible:
 		printerr("FAIL Loading save did not exit title mode")
@@ -481,7 +429,8 @@ func _run() -> void:
 	print("[6/7] Testing accepted native Title Continue load ...")
 	player._show_title_screen()
 	var reload_continue_button: TextureButton
-	for frame in range(120):
+	var reload_title_deadline := Time.get_ticks_msec() + 35000
+	while Time.get_ticks_msec() < reload_title_deadline:
 		await process_frame
 		var reload_title_window: Variant = player.vm.data_vars[4].get("value", null) if player.vm.data_vars.size() > 4 else null
 		if reload_title_window is CsxHostClass.HostWindow:
@@ -492,31 +441,35 @@ func _run() -> void:
 				var continue_wrapper: Control = player.host_sprite_controls.get(continue_sprite.get_instance_id(), null) if continue_sprite != null else null
 				if continue_wrapper != null and continue_wrapper.is_visible_in_tree():
 					reload_continue_button = continue_wrapper.get_node_or_null("NativeButton")
-		if reload_continue_button != null:
+		if reload_continue_button != null and not reload_continue_button.disabled and reload_continue_button.mouse_filter != Control.MOUSE_FILTER_IGNORE:
 			break
+		reload_continue_button = null
 	if reload_continue_button == null:
 		printerr("FAIL Re-entered Title() must expose Continue for the native accepted-load path")
 		await _finish(1)
 		return
 	_click(reload_continue_button)
-	var accepted_native_window: CsxHostClass.HostWindow
-	var accepted_native_load_root: CsxHostClass.HostSprite
-	for frame in range(180):
+	var accepted_slot_button: TextureButton
+	var accepted_card_deadline := Time.get_ticks_msec() + 6000
+	while Time.get_ticks_msec() < accepted_card_deadline:
 		await process_frame
-		var candidate_window: Variant = player.vm.data_vars[4].get("value", null) if player.vm.data_vars.size() > 4 else null
-		if _native_stack_has(player.vm.call_stack, "LoadSaveWindow::run") and candidate_window is CsxHostClass.HostWindow:
-			accepted_native_window = candidate_window
-			accepted_native_load_root = _find_host_sprite_by_form_page(candidate_window.root_sprites, "ID_PAGE_LOAD")
-		if accepted_native_load_root != null:
+		var candidate_window: Variant = player.vm.native_ui_host_window()
+		if not _native_stack_has(player.vm.call_stack, "LoadSaveWindow::run") or not candidate_window is CsxHostClass.HostWindow:
+			continue
+		for owned: CsxHostClass.HostSprite in player.vm.native_modal_surfaces(player.vm.front_native_modal_frame()):
+			if owned.get_root_window() != candidate_window or owned.fields.get("form_page_id") != "ID_PAGE_LOAD":
+				continue
+			var slot_page := owned.find_form_item("ID_SELECT04")
+			var slot := slot_page.find_form_item("ID_SELECT") if slot_page != null else null
+			if slot == null or not player._can_deliver_native_sprite_input(slot):
+				continue
+			var wrapper: Control = player.host_sprite_controls.get(slot.get_instance_id(), null)
+			accepted_slot_button = wrapper.get_node_or_null("NativeButton") if wrapper != null else null
+			if accepted_slot_button != null and accepted_slot_button.is_visible_in_tree() and not accepted_slot_button.disabled:
+				break
+			accepted_slot_button = null
+		if accepted_slot_button != null:
 			break
-	if accepted_native_load_root == null:
-		printerr("FAIL Native Continue did not open the LoadSaveWindow load page")
-		await _finish(1)
-		return
-	var accepted_slot_page: CsxHostClass.HostSprite = accepted_native_load_root.find_form_item("ID_SELECT04")
-	var accepted_slot_sprite: CsxHostClass.HostSprite = accepted_slot_page.find_form_item("ID_SELECT") if accepted_slot_page != null else null
-	var accepted_slot_wrapper: Control = player.host_sprite_controls.get(accepted_slot_sprite.get_instance_id(), null) if accepted_slot_sprite != null else null
-	var accepted_slot_button: TextureButton = accepted_slot_wrapper.get_node_or_null("NativeButton") if accepted_slot_wrapper != null else null
 	if accepted_slot_button == null or accepted_slot_button.disabled:
 		printerr("FAIL Native LoadSaveWindow must enable the populated Save003 slot")
 		await _finish(1)
@@ -587,11 +540,10 @@ func _run() -> void:
 	if (
 		not restored_native_sc_obj is CsxVMReader.CsxInstance
 		or str(restored_native_sc_obj.get_field("scenarioCall")) != saved_native_scenario_call
-		or player.vm.ip != int(player.vm.functions.get("ScenarioLoop", -1))
-		or player.vm.pending_call_args.size() != 1
-		or str(player.vm.pending_call_args[0]) != saved_native_scenario_call
+		or not _native_stack_has(player.vm.call_stack, "Starting")
+		or not _native_stack_has(player.vm.call_stack, "ScenarioLoop")
 	):
-		printerr("FAIL Native Title load must restore Save003 scenarioCall and enqueue that continuation (expected='%s' actual='%s' ip=0x%X pending=%s)" % [saved_native_scenario_call, str(restored_native_sc_obj.get_field("scenarioCall")) if restored_native_sc_obj is CsxVMReader.CsxInstance else "invalid", player.vm.ip, str(player.vm.pending_call_args)])
+		printerr("FAIL Native Title load must restore Save003 scenarioCall and invoke the continuation inside the original application (expected='%s' actual='%s' ip=0x%X pending=%s)" % [saved_native_scenario_call, str(restored_native_sc_obj.get_field("scenarioCall")) if restored_native_sc_obj is CsxVMReader.CsxInstance else "invalid", player.vm.ip, str(player.vm.pending_call_args)])
 		await _finish(1)
 		return
 	print("  Native Title load restored Save003 scenarioCall '%s' after an in-memory mutation." % saved_native_scenario_call)

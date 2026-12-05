@@ -1,6 +1,10 @@
 extends RefCounted
 class_name CsxHost
 
+const NativeTextStyle = preload("res://scripts/native_text_style.gd")
+const NativeWindowTextReadback = preload("res://scripts/native_window_text_readback.gd")
+const NativeBitmapCompositor = preload("res://scripts/native_bitmap_compositor.gd")
+
 const AUDIO_PLAY_TYPE_DEVICE := -2147483648
 const AUDIO_PLAY_TYPE_NONE := -1
 const AUDIO_PLAY_TYPE_MUSIC := 0
@@ -23,10 +27,14 @@ signal tone_filter_updated(filter_type: String)
 signal confirmation_requested(prompt: String)
 
 const NoaArchiveReader = preload("res://scripts/noa_archive.gd")
+const ArchiveVfs = preload("res://scripts/archive_vfs.gd")
+const FormImageDecodeBatch = preload("res://scripts/form_image_decode_batch.gd")
 const EriDecoder = preload("res://scripts/eri_decoder.gd")
 const MioDecoder = preload("res://scripts/mio_decoder.gd")
 const Cp932Decoder = preload("res://scripts/cp932_decoder.gd")
 const BoundedFileReader = preload("res://scripts/bounded_file_reader.gd")
+const NativeSaveContext = preload("res://scripts/native_save_context.gd")
+const SaveThumbnailPng = preload("res://scripts/save_thumbnail_png.gd")
 const HostCommandQueueClass = preload("res://scripts/host_command_queue.gd")
 const MAX_INPUT_CONFIG_BYTES := 4 * 1024 * 1024
 const MAX_TONE_FILTER_BYTES := 32 * 1024 * 1024
@@ -36,10 +44,20 @@ const MAX_THUMBNAIL_PIXELS := 4 * 1024 * 1024
 const DEFAULT_CACHED_MEDIA_BUDGET_BYTES := 192 * 1024 * 1024
 
 var game_dir: String = ""
-var archives: Dictionary = {} # canonical archive path -> NoaArchiveReader
-var vfs_index: Dictionary = {} # normalized entry path -> ordered candidate Array[Dictionary]
-var vfs_conflicts: Array[Dictionary] = []
-var vfs_warned_conflicts: Dictionary = {}
+var _archive_vfs := ArchiveVfs.new()
+# Read access for diagnostics and lifecycle tests; the index owns mutation.
+var archives: Dictionary:
+	get:
+		return _archive_vfs.archives
+var vfs_index: Dictionary:
+	get:
+		return _archive_vfs.vfs_index
+var vfs_conflicts: Array[Dictionary]:
+	get:
+		return _archive_vfs.conflict_report()
+var vfs_warned_conflicts: Dictionary:
+	get:
+		return _archive_vfs.vfs_warned_conflicts
 var image_cache: Dictionary = {} # archive + entry identity -> { "image": Image, "texture": ImageTexture }
 var sound_cache: Dictionary = {} # archive + entry identity -> AudioStreamWAV
 var image_cache_lru: Array[String] = []
@@ -53,6 +71,7 @@ var cached_media_budget_bytes := DEFAULT_CACHED_MEDIA_BUDGET_BYTES
 var audio_players: Dictionary = {}
 var audio_right_players: Dictionary = {}
 var audio_total_volumes: Dictionary = {0: 1.0, 1: 1.0, 2: 1.0, 3: 1.0}
+var project_audio_mutes: Dictionary = {}
 var bgm_player: AudioStreamPlayer = null
 var env_se_player: AudioStreamPlayer = null
 var se_player: AudioStreamPlayer = null
@@ -86,10 +105,24 @@ var auto_advance: bool = false
 var advance_requested: bool = false
 var advance_ticks: int = 0
 var skip_input_pending: bool = false
+var _scoped_input_press_owner: int = -1
+var _scoped_input_press_frame: WeakRef
+var _scoped_input_press_filter: WeakRef
+var _scoped_input_press_index := -1
 var advance_query_count: int = 0
-var is_waiting_input: bool = false
+# -1 is a legacy wait with no known HostWindow owner.
+var _input_wait_window_id: int = -1
+var is_waiting_input: bool = false:
+	set(waiting):
+		is_waiting_input = waiting
+		if not waiting:
+			_input_wait_window_id = -1
 var native_command_dispatch_windows: Dictionary[int, bool] = {}
 var yield_for_sprite_activation: bool = false
+# Only set by NativeRuntimeKernel during a slice; direct tooling and
+# initialization outside the frame retain the normal monotonic clock.
+var runtime_slice_now_usec := -1
+var message_reveal_revision: int = 0
 var is_movie_playing: bool = false
 var movie_current_frame: int = -1
 var movie_total_frames: int = 0
@@ -115,6 +148,10 @@ var pending_confirmation_active: bool = false
 var pending_confirmation_prompt: String = ""
 var command_cursor_override_expires_usec: int = 0
 var active_input_filter_ref: WeakRef = null
+# The viewport owns physical event delivery. Host-only clients without a
+# viewport still use the polling source in HostInputFilter.
+var platform_input_events := false
+var _polled_input_filter_ref: WeakRef
 var active_sprites: Dictionary[int, WeakRef] = {}
 var active_messages: Dictionary[int, WeakRef] = {}
 var active_effect_sprites: Dictionary[int, WeakRef] = {}
@@ -126,7 +163,10 @@ var runtime_sprites: Dictionary[int, WeakRef] = {}
 var runtime_resources: Dictionary[int, WeakRef] = {}
 var runtime_windows: Dictionary[int, WeakRef] = {}
 var runtime_services: Dictionary[int, WeakRef] = {}
+const RUNTIME_REGISTRY_MIN_SWEEP := 64
+var _runtime_registry_sweep_at: Dictionary = {}
 var runtime_shutdown: bool = false
+var runtime_redraw_revision: int = 0
 var save_dir: String = "user://saves"
 const SAVE_SCHEMA_VERSION := 7
 const MAX_SAVE_DOCUMENT_BYTES := 16 * 1024 * 1024
@@ -141,6 +181,7 @@ class HostResource extends RefCounted:
 	var payload_offset: int = 0
 	var host: CsxHost = null
 	var is_playing: bool = false
+	var _playback_bound := false
 	var is_repeating: bool = false
 	var use_channel_default_loop: bool = false
 	var current_position: int = 0 # PCM frames
@@ -173,7 +214,7 @@ class HostResource extends RefCounted:
 		payload_offset = p_offset
 		host = p_host
 		if host != null and not host.runtime_shutdown:
-			host.runtime_resources[get_instance_id()] = weakref(self)
+			host._register_runtime_member(&"resources", host.runtime_resources, self)
 
 	func load_sound(filename: String, _threshold: int = -1) -> int:
 		name = filename
@@ -221,7 +262,11 @@ class HostResource extends RefCounted:
 				image_frames.clear()
 				for frame in res.get("frames", [image]):
 					image_frames.append((frame as Image).duplicate())
-				image_frame_sequence = res.get("frame_sequence", [])
+				# The decode cache shares its frame sequence across callers.
+				# Releasing this resource must not clear that shared Array.
+				var owned_sequence: Array[int] = []
+				owned_sequence.assign(res.get("frame_sequence", []))
+				image_frame_sequence = owned_sequence
 				image_total_time_ms = int(res.get("total_time_ms", 0))
 				return 1
 		return 0
@@ -313,9 +358,10 @@ class HostResource extends RefCounted:
 			return 0
 		if audio_stream == null and load_sound(name) != 1:
 			return 0
-		play_type = next_play_type
-		if not host.play_audio_stream(audio_stream, name, audio_channel, start_frame, repeat, channel_default_loop, end_frame, rewind_frame, play_type, volume_left, volume_right):
+		if not host.play_audio_stream(audio_stream, name, audio_channel, start_frame, repeat, channel_default_loop, end_frame, rewind_frame, next_play_type, volume_left, volume_right, get_instance_id()):
 			return 0
+		play_type = next_play_type
+		_playback_bound = true
 		is_playing = true
 		current_position = start_frame
 		is_repeating = repeat
@@ -325,9 +371,18 @@ class HostResource extends RefCounted:
 		playback_rewind_frame = start_frame if rewind_frame == -1 else rewind_frame
 		return 1
 
+	func is_playback_active() -> bool:
+		return _playback_bound and host != null and host.is_owned_audio_playing(name, audio_channel, get_instance_id())
+
+	func playback_state_for_snapshot() -> bool:
+		# Hydrated playback intent does not acquire a device lane until the
+		# script actually plays it. Bound resources snapshot the device state.
+		return is_playback_active() if _playback_bound else is_playing
+
 	func stop() -> int:
-		var stopped := host.stop_audio(name, audio_channel) if host != null else false
+		var stopped := host.stop_audio(name, audio_channel, get_instance_id()) if host != null and _playback_bound else false
 		cancel_volume_envelope()
+		_playback_bound = false
 		is_playing = false
 		current_position = 0
 		play_type = AUDIO_PLAY_TYPE_NONE
@@ -336,8 +391,8 @@ class HostResource extends RefCounted:
 	func pause() -> int:
 		if host == null:
 			return 0
-		var position := host.get_audio_position_frames(name, audio_channel)
-		var paused := host.pause_audio(name, audio_channel)
+		var position := host.get_audio_position_frames(name, audio_channel, get_instance_id())
+		var paused := _playback_bound and host.pause_audio(name, audio_channel, get_instance_id())
 		if paused:
 			current_position = position
 			is_playing = false
@@ -346,7 +401,7 @@ class HostResource extends RefCounted:
 	func restart() -> int:
 		if host == null:
 			return 0
-		var resumed := host.resume_audio(name, audio_channel)
+		var resumed := _playback_bound and host.resume_audio(name, audio_channel, get_instance_id())
 		if not resumed:
 			return _play_at(current_position, is_repeating, use_channel_default_loop, playback_end_frame, playback_rewind_frame, play_type)
 		is_playing = true
@@ -354,6 +409,7 @@ class HostResource extends RefCounted:
 
 	func release() -> int:
 		cancel_volume_envelope()
+		_playback_bound = false
 		is_playing = false
 		is_repeating = false
 		use_channel_default_loop = false
@@ -486,12 +542,21 @@ class HostInputFilter extends RefCounted:
 	var input_queue: Array = []
 	var joy_buttons: Dictionary = {}
 	var input_assignments: Dictionary = {}
+	var _delivered_sources: Dictionary[String, bool] = {}
+	var _button_edges: Dictionary[int, int] = {}
+	var _sampled_edges: Dictionary[int, int] = {}
+	# A control not queried by the active script must not wake it forever.
+	var _edge_deadline_usec: int = 0
+	const EDGE_TIMEOUT_USEC := 250_000
+	const DIRECTION_INDICES := {"up": 0, "down": 1, "left": 2, "right": 3}
+	const FIRST_BUTTON_INDEX := 4
+	const MAX_BUTTON_INDEX := 31
 	var fields: Dictionary = {}
 
 	func _init(p_host: CsxHost) -> void:
 		host = p_host
 		if host != null and not host.runtime_shutdown:
-			host.runtime_services[get_instance_id()] = weakref(self)
+			host._register_runtime_member(&"services", host.runtime_services, self)
 
 	func load_input_filter(filename: String) -> int:
 		filter_file = filename
@@ -533,15 +598,28 @@ class HostInputFilter extends RefCounted:
 				"output":
 					var output_device := parser.get_named_attribute_value("device")
 					var output_key := parser.get_named_attribute_value("key")
-					if output_device == "joystick" and output_key.begins_with("button:"):
-						var button_id := output_key.trim_prefix("button:").to_int()
+					if output_device == "joystick":
+						var query_index := _output_query_index(output_key)
 						var assignment := _decode_input_assignment(str(current.get("input_device", "")), str(current.get("input_key", "")))
-						if not assignment.is_empty():
-							var key_name := "button:%d" % button_id
+						if query_index >= 0 and not assignment.is_empty():
+							var key_name := "button:%d" % query_index
 							var mappings: Array = input_assignments.get(key_name, [])
 							mappings.append(assignment)
 							input_assignments[key_name] = mappings
 		return 0
+
+	# InputFilter uses one joystick namespace: four directions first, then
+	# the numbered XML button assignments. XML button:0 is query 4, not Up.
+	static func _output_query_index(output_key: String) -> int:
+		if DIRECTION_INDICES.has(output_key):
+			return DIRECTION_INDICES[output_key]
+		if not output_key.begins_with("button:"):
+			return -1
+		var suffix := output_key.trim_prefix("button:")
+		if not suffix.is_valid_int():
+			return -1
+		var index := suffix.to_int()
+		return index + FIRST_BUTTON_INDEX if index >= 0 and index <= MAX_BUTTON_INDEX else -1
 
 	func _decode_input_assignment(device: String, key_name: String) -> Dictionary:
 		if device == "keyboard":
@@ -570,11 +648,41 @@ class HostInputFilter extends RefCounted:
 									key_code = KEY_F1 + (virtual_key - 0x70)
 			if key_code > 0:
 				return {"device": "keyboard", "key": key_code}
-		elif device == "mouse" and key_name.begins_with("code:"):
-			var button_code := key_name.trim_prefix("code:").to_int()
-			if button_code > 0:
-				return {"device": "mouse", "key": button_code}
+		elif device == "mouse":
+			if key_name == "up" or key_name == "down":
+				# The original XML names the wheel-axis direction (negative
+				# delta is "down"). Its own outputs decide the action.
+				return {"device": "mouse", "key": MOUSE_BUTTON_WHEEL_DOWN if key_name == "up" else MOUSE_BUTTON_WHEEL_UP}
+			if key_name.begins_with("code:"):
+				var button_code := key_name.trim_prefix("code:").to_int()
+				if button_code > 0:
+					return {"device": "mouse", "key": button_code}
 		return {}
+
+	## Convert a platform edge into the unique authored filter query.
+	## Repeated/ambiguous bindings cannot be made into a scoped cancel.
+	func authored_button_index_for_press(event: InputEvent) -> int:
+		if not event.is_pressed() or event.is_echo():
+			return -1
+		var device: String
+		var key: int
+		if event is InputEventKey:
+			device = "keyboard"
+			key = event.keycode if event.keycode != KEY_NONE else event.physical_keycode
+		elif event is InputEventMouseButton:
+			device = "mouse"
+			key = event.button_index
+		else:
+			return -1
+		var index := -1
+		for binding: String in input_assignments:
+			for assignment: Dictionary in input_assignments[binding]:
+				if assignment.get("device") == device and assignment.get("key") == key:
+					var candidate := binding.trim_prefix("button:").to_int()
+					if index != -1 and candidate != index:
+						return -1
+					index = candidate
+		return index
 
 	func _is_assignment_pressed(assignment: Dictionary) -> bool:
 		match str(assignment.get("device", "")):
@@ -587,9 +695,60 @@ class HostInputFilter extends RefCounted:
 	func _is_button_pressed(key: int) -> bool:
 		var mappings: Array = input_assignments.get("button:%d" % key, [])
 		for assignment: Dictionary in mappings:
-			if _is_assignment_pressed(assignment):
+			if host != null and host.platform_input_events:
+				if _delivered_sources.has(_source_key(assignment.get("device", ""), int(assignment.get("key", 0)))):
+					return true
+			elif _is_assignment_pressed(assignment):
 				return true
 		return false
+
+	static func _source_key(device: String, key: int) -> String:
+		return "%s:%d" % [device, key]
+
+	static func _event_source(event: InputEvent) -> String:
+		if event is InputEventKey:
+			return _source_key("keyboard", int(event.keycode if event.keycode != KEY_NONE else event.physical_keycode))
+		if event is InputEventMouseButton:
+			return _source_key("mouse", int(event.button_index))
+		return ""
+
+	func forward_platform_input(event: InputEvent) -> bool:
+		var source := _event_source(event)
+		if source.is_empty():
+			return false
+		if not event.is_pressed():
+			return _delivered_sources.erase(source)
+		if event.is_echo() or _delivered_sources.has(source):
+			return false
+		var impulse: bool = event is InputEventMouseButton and event.button_index in [MOUSE_BUTTON_WHEEL_UP, MOUSE_BUTTON_WHEEL_DOWN]
+		_expire_platform_edges()
+		var matched := false
+		for mapping: String in input_assignments:
+			for assignment: Dictionary in input_assignments[mapping]:
+				if _source_key(assignment.get("device", ""), int(assignment.get("key", 0))) != source:
+					continue
+				var index := mapping.trim_prefix("button:").to_int()
+				if not _is_button_pressed(index):
+					_button_edges[index] = mini(int(_button_edges.get(index, 0)) + 1, 255)
+					_edge_deadline_usec = Time.get_ticks_usec() + EDGE_TIMEOUT_USEC
+				matched = true
+				break
+		if matched and not impulse:
+			_delivered_sources[source] = true
+		return matched
+
+	func _expire_platform_edges() -> void:
+		if not _button_edges.is_empty() and Time.get_ticks_usec() >= _edge_deadline_usec:
+			_button_edges.clear()
+
+	func has_pending_platform_edges() -> bool:
+		_expire_platform_edges()
+		return not _button_edges.is_empty()
+
+	func clear_platform_input() -> void:
+		_button_edges.clear()
+		_sampled_edges.clear()
+		_delivered_sources.clear()
 
 	func delete_input_filter() -> int:
 		filter_file = ""
@@ -605,6 +764,7 @@ class HostInputFilter extends RefCounted:
 
 	func close_filter() -> int:
 		is_open = false
+		clear_platform_input()
 		if (host != null and host.active_input_filter_ref != null
 			and host.active_input_filter_ref.get_ref() == self):
 			host.active_input_filter_ref = null
@@ -634,13 +794,22 @@ class HostInputFilter extends RefCounted:
 			return target_window.get_instance_id()
 		return -1
 
-	func get_joy_button_pushed(key: int, _dev: int = 0, during_activation: bool = false, window_id: int = -1) -> int:
+	func get_joy_button_pushed(key: int, _dev: int = 0, during_activation: bool = false, window_id: int = -1, story_wait: bool = true) -> int:
 		if host != null:
 			var dispatch_window_id := window_id if window_id != -1 else _native_dispatch_window_id()
-			var host_result := host.poll_advance_button(key, during_activation, dispatch_window_id)
+			var host_result := host.poll_advance_button(key, during_activation, dispatch_window_id, story_wait)
 			if host_result != 0:
 				joy_buttons[key] = _is_button_pressed(key)
 				return host_result
+		if host != null and host.platform_input_events:
+			_expire_platform_edges()
+			var edge := int(_button_edges.get(key, 0))
+			if _button_edges.erase(key):
+				host.is_waiting_input = false
+				_sampled_edges[key] = mini(int(_sampled_edges.get(key, 0)) + edge, 255)
+			# The authored shortcut helper can inspect the same button
+			# later read by Hitret. Flush/Reset, not Get, ends that sample.
+			return int(_sampled_edges.get(key, 0))
 		var pressed := _is_button_pressed(key)
 		var was_pressed := bool(joy_buttons.get(key, false))
 		joy_buttons[key] = pressed
@@ -649,6 +818,12 @@ class HostInputFilter extends RefCounted:
 		return 1 if pressed and not was_pressed else 0
 
 	func flush_joy_button_pushed(_dev: int = 0, _key: int = -1) -> int:
+		if _key >= 0:
+			_button_edges.erase(_key)
+			_sampled_edges.erase(_key)
+		else:
+			_button_edges.clear()
+			_sampled_edges.clear()
 		if host != null:
 			host.skip_input_pending = false
 		for key in input_assignments.keys():
@@ -659,8 +834,12 @@ class HostInputFilter extends RefCounted:
 	func reset_joy_button_pushing(_dev: int = 0, _key: int = -1) -> int:
 		if _key >= 0:
 			joy_buttons.erase(_key)
+			_button_edges.erase(_key)
+			_sampled_edges.erase(_key)
 		else:
 			joy_buttons.clear()
+			_button_edges.clear()
+			_sampled_edges.clear()
 		return 0
 
 	func get_cursor_pos() -> Vector2i:
@@ -697,7 +876,7 @@ class HostToneFilter extends RefCounted:
 	func _init(p_host: CsxHost) -> void:
 		host = p_host
 		if host != null and not host.runtime_shutdown:
-			host.runtime_services[get_instance_id()] = weakref(self)
+			host._register_runtime_member(&"services", host.runtime_services, self)
 		red_table = _tone_table(0, 0)
 		green_table = _tone_table(0, 0)
 		blue_table = _tone_table(0, 0)
@@ -882,7 +1061,7 @@ class HostResourceManager extends RefCounted:
 	func _init(p_host: CsxHost) -> void:
 		host = p_host
 		if host != null and not host.runtime_shutdown:
-			host.runtime_services[get_instance_id()] = weakref(self)
+			host._register_runtime_member(&"services", host.runtime_services, self)
 
 	func load_resource(archive_filename: String) -> int:
 		loaded_archive_name = archive_filename
@@ -968,7 +1147,7 @@ class HostResourceManager extends RefCounted:
 						current_style["arrange"] = attrs
 				elif nname in ["font", "text", "shadow"] and not current_style.is_empty():
 					current_style[nname] = attrs
-				elif nname in ["normal", "pushed", "focus", "disabled", "mask", "tracking"]:
+				elif nname in ["normal", "pushed", "focus", "disabled", "pushed_focus", "push_disabled", "active_pushed", "mask", "tracking"]:
 					if not current_style.is_empty():
 						if attrs.has("image"):
 							current_style[nname] = attrs["image"]
@@ -985,13 +1164,28 @@ class HostResourceManager extends RefCounted:
 						"buttons": [],
 						"scroll_bars": [],
 						"images": [],
-						"static_texts": []
+						"static_texts": [],
+						"objects": [],
 					}
 					skin_pages[current_page["id"]] = current_page
+				elif nname == "object" and current_page.get("id", "") in ["ID_PAGE_LOAD", "ID_PAGE_SAVE"]:
+					# These two authored forms embed nine copies of one known slot page.
+					# Do not interpret other kinds of object as recursive form references.
+					if attrs.get("style", "") == "ID_PAGE_SAVE_INDEX":
+						if current_page["objects"].size() >= 9:
+							host.last_error = "存读档表单包含过多的存档卡片。"
+							return false
+						current_page["objects"].append({
+							"id": attrs.get("id", ""),
+							"style": attrs["style"],
+							"x": attrs.get("x", ""),
+							"y": attrs.get("y", ""),
+						})
 				elif nname == "button" and not current_page.is_empty():
 					current_page["buttons"].append({
 						"id": attrs.get("id", ""),
 						"style": attrs.get("style", ""),
+						"starts_group": str(attrs.get("group", "true")).to_lower() != "false",
 						"x": int(attrs.get("x", "0")),
 						"y": int(attrs.get("y", "0")),
 						"width": int(attrs.get("width", "0")),
@@ -1068,7 +1262,43 @@ class HostResourceManager extends RefCounted:
 		declaration.compile("(?i)(encoding\\s*=\\s*['\\\"])[^'\\\"]+(['\\\"])")
 		return {"ok": true, "text": declaration.sub(text, "$1UTF-8$2", true)}
 
-	func _resolve_skin_image(spec: String) -> Dictionary:
+	func _skin_source_filename(resource_id: String) -> String:
+		var src_file: String = skin_resources.get(resource_id, "")
+		if src_file.is_empty():
+			src_file = resource_id.trim_prefix("ID_")
+			if not src_file.ends_with(".eri"):
+				src_file += ".eri"
+		return src_file
+
+	func _prepare_config_form_images(page: Dictionary) -> Dictionary:
+		# Only the authored settings pages opt in. Do not speculate on
+		# save thumbnails, resource fallback candidates or unrelated pages.
+		if host == null or loaded_archive_name.is_empty() or not ClassDB.class_exists("YzkCodec"):
+			return {}
+		var specs := PackedStringArray([str(page.get("bg", ""))])
+		for item: Dictionary in page.get("images", []):
+			specs.append(str(item.get("rsrc", "")))
+		for button: Dictionary in page.get("buttons", []):
+			var skin: Dictionary = skin_styles.get(str(button.get("style", "")), {})
+			for state: String in ["normal", "focus", "pushed", "disabled"] + HostSprite.EXTRA_BUTTON_ART:
+				specs.append(str(skin.get(state, "")))
+		for bar: Dictionary in page.get("scroll_bars", []):
+			var skin: Dictionary = skin_styles.get(str(bar.get("style", "")), {})
+			for state: String in ["normal", "focus", "tracking", "disabled"]:
+				specs.append(str(skin.get("%s_bar" % state, "")))
+				specs.append(str(skin.get("%s_column" % state, "")))
+		var sources := PackedStringArray()
+		var seen := {}
+		for spec: String in specs:
+			if spec.is_empty():
+				continue
+			var source := _skin_source_filename(spec.get_slice(":RECT(", 0))
+			if not seen.has(source):
+				seen[source] = true
+				sources.append(source)
+		return host._prepare_form_image_batch(sources, loaded_archive_name)
+
+	func _resolve_skin_image(spec: String, prepared: Dictionary = {}) -> Dictionary:
 		if spec.is_empty():
 			return {}
 		var res_id := spec
@@ -1083,15 +1313,8 @@ class HostResourceManager extends RefCounted:
 				crop_rect = Rect2i(int(parts[0]), int(parts[1]), int(parts[2]), int(parts[3]))
 				has_rect = true
 
-		var src_file: String = skin_resources.get(res_id, "")
-		if src_file.is_empty():
-			src_file = res_id
-			if src_file.begins_with("ID_"):
-				src_file = src_file.substr(3)
-			if not src_file.ends_with(".eri"):
-				src_file += ".eri"
-
-		var load_res := host.load_image(src_file, loaded_archive_name)
+		var source := _skin_source_filename(res_id)
+		var load_res := host.load_image(source, loaded_archive_name) if prepared.is_empty() else host._load_image_internal(source, loaded_archive_name, prepared)
 		if not load_res.get("ok", false) or load_res["image"] == null:
 			return {}
 
@@ -1127,13 +1350,14 @@ class HostResourceManager extends RefCounted:
 		if parent_sprite == null or not skin_pages.has(page_id):
 			return 0
 		var page: Dictionary = skin_pages[page_id]
+		var prepared := _prepare_config_form_images(page) if page_id in ["ID_PAGE_CONFIG", "ID_PAGE_VOICE_DETAILS"] else {}
 		parent_sprite.fields["form_page_id"] = page_id
 		var pw: int = page.get("width", 0)
 		var ph: int = page.get("height", 0)
 		parent_sprite.size = Vector2i(pw, ph)
 
 		parent_sprite.form_resources = self
-		var background := _resolve_skin_image(page.get("bg", "")) if not str(page.get("bg", "")).is_empty() else {}
+		var background := _resolve_skin_image(page.get("bg", ""), prepared) if not str(page.get("bg", "")).is_empty() else {}
 		if not background.is_empty():
 			parent_sprite.image = background["image"]
 			parent_sprite.texture = background["texture"]
@@ -1144,12 +1368,16 @@ class HostResourceManager extends RefCounted:
 			item_sprite.fields["form_item_id"] = item.get("id", "")
 			item_sprite.position = Vector2i(item.get("x", 0), item.get("y", 0))
 			item_sprite.is_visible = true
-			_set_form_texture(item_sprite, item.get("rsrc", ""))
+			_set_form_texture(item_sprite, item.get("rsrc", ""), prepared)
 			parent_sprite.add_sprite(buttons.size(), item_sprite)
 
+		var group_index := -1
 		for button_index in range(buttons.size()):
 			var btn: Dictionary = buttons[button_index]
+			if group_index < 0 or bool(btn.get("starts_group", true)):
+				group_index += 1
 			var btn_spr := HostSprite.new(0, host)
+			btn_spr.fields["form_button_group"] = group_index
 			btn_spr.btn_id = btn.get("id", "")
 			btn_spr.is_button = true
 			btn_spr.position = Vector2i(btn.get("x", 0), btn.get("y", 0))
@@ -1163,7 +1391,7 @@ class HostResourceManager extends RefCounted:
 				"disabled": _skin_image_descriptor(str(style.get("disabled", "")))
 			}
 
-			var normal_info := _resolve_skin_image(style.get("normal", ""))
+			var normal_info := _resolve_skin_image(style.get("normal", ""), prepared)
 			if not normal_info.is_empty():
 				btn_spr.btn_normal_img = normal_info["image"]
 				btn_spr.btn_normal_tex = normal_info["texture"]
@@ -1171,24 +1399,44 @@ class HostResourceManager extends RefCounted:
 				btn_spr.texture = normal_info["texture"]
 				btn_spr.size = normal_info["image"].get_size()
 
-			var focus_info := _resolve_skin_image(style.get("focus", ""))
+			var focus_info := _resolve_skin_image(style.get("focus", ""), prepared)
 			if not focus_info.is_empty():
 				btn_spr.btn_focus_img = focus_info["image"]
 				btn_spr.btn_focus_tex = focus_info["texture"]
 
-			var pushed_info := _resolve_skin_image(style.get("pushed", ""))
+			var pushed_info := _resolve_skin_image(style.get("pushed", ""), prepared)
 			if not pushed_info.is_empty():
 				btn_spr.btn_pushed_img = pushed_info["image"]
 				btn_spr.btn_pushed_tex = pushed_info["texture"]
 
-			var disabled_info := _resolve_skin_image(style.get("disabled", ""))
+			var disabled_info := _resolve_skin_image(style.get("disabled", ""), prepared)
 			if not disabled_info.is_empty():
 				btn_spr.btn_disabled_img = disabled_info["image"]
 				btn_spr.btn_disabled_tex = disabled_info["texture"]
+			for state_name: String in HostSprite.EXTRA_BUTTON_ART:
+				var spec := str(style.get(state_name, ""))
+				if spec.is_empty():
+					continue
+				var art := _resolve_skin_image(spec, prepared)
+				if not art.is_empty():
+					var extras: Dictionary = btn_spr.fields.get("extra_button_image_sources", {})
+					extras[state_name] = _skin_image_descriptor(spec)
+					btn_spr.fields["extra_button_image_sources"] = extras
+					btn_spr.button_extra_textures[state_name] = art["texture"]
 
 			btn_spr.is_visible = true
 			btn_spr.transparency = 0
-			parent_sprite.add_sprite(button_index, btn_spr)
+			# A single full-face control with separate authored lettering is
+			# the form's click surface and its backplate, not a foreground button.
+			# Identify this role by composition, not by a game page or button name.
+			var backplate: bool = (buttons.size() == 1 and not page.get("static_texts", []).is_empty()
+				and page.get("scroll_bars", []).is_empty() and btn_spr.btn_normal_img != null
+				and btn_spr.position == Vector2i.ZERO and btn_spr.size == Vector2i(pw, ph))
+			if backplate:
+				btn_spr.fields["form_button_backplate"] = true
+			# Native depth runs front to back. Static text is at buttons.size()+1,
+			# and decorative images are at buttons.size().
+			parent_sprite.add_sprite(buttons.size() + 2 if backplate else button_index, btn_spr)
 		for bar_index in range(page.get("scroll_bars", []).size()):
 			var bar: Dictionary = page.scroll_bars[bar_index]
 			var bar_sprite := HostSprite.new(0, host)
@@ -1202,14 +1450,24 @@ class HostResourceManager extends RefCounted:
 			bar_sprite.fields["scroll_style_id"] = str(bar.get("style", ""))
 			var scroll_style: Dictionary = skin_styles.get(str(bar.get("style", "")), {})
 			for state_name in ["normal", "focus", "tracking", "disabled"]:
-				var image_info := _resolve_skin_image(str(scroll_style.get("%s_bar" % state_name, "")))
+				var image_info := _resolve_skin_image(str(scroll_style.get("%s_bar" % state_name, "")), prepared)
 				if not image_info.is_empty():
 					bar_sprite.fields["scroll_%s_bar" % state_name] = image_info["texture"]
-				var column_info := _resolve_skin_image(str(scroll_style.get("%s_column" % state_name, "")))
+				var column_info := _resolve_skin_image(str(scroll_style.get("%s_column" % state_name, "")), prepared)
 				if not column_info.is_empty():
 					bar_sprite.fields["scroll_%s_column" % state_name] = column_info["texture"]
 			bar_sprite.position = Vector2i(bar.get("x", 0), bar.get("y", 0))
-			bar_sprite.size = Vector2i(bar.get("width", 0), bar.get("height", 0))
+			var form_width := int(bar.get("width", 0))
+			var form_height := int(bar.get("height", 0))
+			if bar_sprite.fields["scroll_axis"] == "vert" and form_width > 0 and form_height == 0:
+				# One-dimensional authored bars specify travel along their axis as
+				# width, including vertical bars. Resolve the cross-axis thickness
+				# from the normal skin before Godot lays out the hit and paint rects.
+				form_height = form_width
+				var column := bar_sprite.fields.get("scroll_normal_column") as Texture2D
+				var knob := bar_sprite.fields.get("scroll_normal_bar") as Texture2D
+				form_width = maxi(column.get_width() if column != null else 0, knob.get_width() if knob != null else 0)
+			bar_sprite.size = Vector2i(form_width, form_height)
 			bar_sprite.is_visible = true
 			bar_sprite.form_resources = self
 			parent_sprite.add_sprite(buttons.size() + bar_index, bar_sprite)
@@ -1223,29 +1481,55 @@ class HostResourceManager extends RefCounted:
 			text_sprite.text_content = item["text"]
 			parent_sprite.add_sprite(buttons.size() + 1, text_sprite)
 
-		if page_id in ["ID_PAGE_LOAD", "ID_PAGE_SAVE"] and not _create_save_slot_pages(parent_sprite):
+		if page_id in ["ID_PAGE_LOAD", "ID_PAGE_SAVE"] and not _create_save_slot_pages(parent_sprite, page):
 			return 0
 		parent_sprite.refresh_command_ids()
 
 		return 1
 
-	func _create_save_slot_pages(parent_sprite: HostSprite) -> bool:
-		if not skin_pages.has("ID_PAGE_SAVE_INDEX"):
+	func _create_save_slot_pages(parent_sprite: HostSprite, page: Dictionary) -> bool:
+		const SLOT_STYLE := "ID_PAGE_SAVE_INDEX"
+		var objects: Array = page.get("objects", [])
+		var template: Dictionary = skin_pages.get(SLOT_STYLE, {})
+		var template_size := Vector2i(template.get("width", 0), template.get("height", 0))
+		if objects.size() != 9 or template_size.x <= 0 or template_size.y <= 0:
 			if host != null:
-				host.last_error = "frame.noa 缺少存档卡片模板 ID_PAGE_SAVE_INDEX。"
+				host.last_error = "frame.noa 缺少完整的原版存档卡片定义。"
 			return false
-		for slot_index in range(1, 10):
-			var slot_page := HostSprite.new(0, host)
-			slot_page.fields["form_item_id"] = "ID_SELECT%02d" % slot_index
-			slot_page.position = Vector2i(87 + ((slot_index - 1) % 3) * 224, 31 + int((slot_index - 1) / 3) * 174)
-			slot_page.is_visible = true
-			if create_form_page(slot_page, "ID_PAGE_SAVE_INDEX") != 1:
+		var valid_ids: Array[String] = []
+		for index in range(1, 10):
+			valid_ids.append("ID_SELECT%02d" % index)
+		var seen := {}
+		var positions: Array[Vector2i] = []
+		var page_size := Vector2i(page.get("width", 0), page.get("height", 0))
+		for object: Dictionary in objects:
+			var id := str(object.get("id", ""))
+			var x := str(object.get("x", ""))
+			var y := str(object.get("y", ""))
+			if object.get("style") != SLOT_STYLE or not id in valid_ids or seen.has(id) or not x.is_valid_int() or not y.is_valid_int():
+				if host != null:
+					host.last_error = "frame.noa 的原版存档卡片存在无效引用。"
 				return false
-			parent_sprite.add_sprite(10 + slot_index, slot_page)
+			# Check in int64 before constructing Vector2i to avoid wraparound.
+			if int(x) < 0 or int(y) < 0 or int(x) > page_size.x - template_size.x or int(y) > page_size.y - template_size.y:
+				if host != null:
+					host.last_error = "frame.noa 的原版存档卡片超出表单边界。"
+				return false
+			positions.append(Vector2i(int(x), int(y)))
+			seen[id] = true
+		for index in range(objects.size()):
+			var slot_page := HostSprite.new(0, host)
+			slot_page.fields["form_item_id"] = objects[index]["id"]
+			slot_page.position = positions[index]
+			slot_page.is_visible = true
+			# The known slot template cannot recurse into Save or Load.
+			if create_form_page(slot_page, SLOT_STYLE) != 1:
+				return false
+			parent_sprite.add_sprite(11 + index, slot_page)
 		return true
 
-	func _set_form_texture(sprite: HostSprite, resource_id: String) -> bool:
-		var info := _resolve_skin_image(resource_id)
+	func _set_form_texture(sprite: HostSprite, resource_id: String, prepared: Dictionary = {}) -> bool:
+		var info := _resolve_skin_image(resource_id, prepared)
 		if info.is_empty():
 			return false
 		sprite.image = info["image"]
@@ -1269,6 +1553,9 @@ class HostResourceManager extends RefCounted:
 
 
 class HostSprite extends RefCounted:
+	# Original AdvScreen::copyAdvScreen ORs this flag into its source
+	# SpriteParam after GetParameter, then draws the whole sprAdvBase.
+	const DRAW_SPRITE_SUBTREE := 0x10
 	var sprite_id: int = 0
 	var host: CsxHost = null
 	var is_visible: bool = false
@@ -1282,6 +1569,8 @@ class HostSprite extends RefCounted:
 	var activation_curves: Array = [[], [], []]
 	var rev_center: Vector2i = Vector2i.ZERO
 	var size: Vector2i = Vector2i.ZERO
+	## Diagnostic only; not part of the persisted sprite fields.
+	var window_readback_omissions := 0
 	var z_order: int = 0
 	var filename: String = ""
 	var archive_hint: String = ""
@@ -1311,7 +1600,10 @@ class HostSprite extends RefCounted:
 	var animation_view_frame: int = -1
 	var tone_filter: HostToneFilter = null
 	var button_image_sources: Dictionary = {}
+	const EXTRA_BUTTON_ART := ["pushed_focus", "push_disabled", "active_pushed"]
+	var button_extra_textures: Dictionary = {}
 	var is_activating: bool = false
+	var activation_generation := 0
 	var activation_duration_ms: float = 0.0
 	var activation_elapsed_ms: float = 0.0
 	var activation_start_alpha: int = 0
@@ -1327,12 +1619,18 @@ class HostSprite extends RefCounted:
 			return _parent_sprite_ref.get_ref() as HostSprite if _parent_sprite_ref != null else null
 		set(value):
 			_parent_sprite_ref = weakref(value) if value != null else null
-	var _root_window_ref: WeakRef = null
+	var _root_window_ref: WeakRef
+	var _window_exit_input_guard: WeakRef
+	var window_attachment_generation := 0
 	var root_window: Variant:
 		get:
 			return _root_window_ref.get_ref() if _root_window_ref != null else null
 		set(value):
+			if (_root_window_ref.get_ref() if _root_window_ref != null else null) == value:
+				return
 			_root_window_ref = weakref(value) if value != null else null
+			window_attachment_generation += 1
+			_window_exit_input_guard = null
 	var form_resources: HostResourceManager
 	var text_content: String = ""
 	var message_style: Dictionary = {}
@@ -1344,6 +1642,14 @@ class HostSprite extends RefCounted:
 	var is_message_sprite: bool = false
 	var font_bordering: bool = false
 	var message_cursor_position: Vector2i = Vector2i.ZERO
+	var message_origin: Vector2i = Vector2i.ZERO
+	var message_retained_runs: Array[Dictionary] = []
+	var message_paint_revision := 0
+	var _message_position_pending := false
+	var _message_run_style: Dictionary = {}
+	var _decoded_message_source := ""
+	var _decoded_message: Dictionary = {"content": ""}
+
 	var btn_id: String = ""
 	var full_btn_id: String = ""
 	var is_button: bool = false
@@ -1363,7 +1669,7 @@ class HostSprite extends RefCounted:
 		sprite_id = p_id
 		host = p_host
 		if host != null and not host.runtime_shutdown:
-			host.runtime_sprites[get_instance_id()] = weakref(self)
+			host._register_runtime_member(&"sprites", host.runtime_sprites, self)
 
 	func _release_owned_movie() -> void:
 		if host == null or host.movie_owner_instance_id != get_instance_id():
@@ -1380,6 +1686,39 @@ class HostSprite extends RefCounted:
 		host.movie_total_frames = 0
 		host.movie_stored_frame_count = 0
 		host.movie_total_time_ms = 0
+
+	func is_button_checked() -> bool:
+		# Older script-driven selection paths used a persistent pushed state
+		# before the CSX CheckButton API was modeled separately.
+		return bool(fields.get("checked", btn_state == "pushed"))
+
+	func set_button_checked(checked: bool) -> void:
+		fields["checked"] = checked
+		set_button_state("pushed" if checked else "normal")
+
+	# system.inf groups are contiguous: group="true" starts one and
+	# group="false" joins the previous item. A group is persistent only
+	# after the script initialized one of its members with CheckButton.
+	func apply_form_button_activation() -> bool:
+		var parent := parent_sprite
+		if parent == null or not fields.has("form_button_group"):
+			return false
+		var group: int = int(fields["form_button_group"])
+		var members: Array[HostSprite] = []
+		var persistent := false
+		for sibling: HostSprite in parent.children:
+			if not sibling.is_button or int(sibling.fields.get("form_button_group", -1)) != group:
+				continue
+			members.append(sibling)
+			persistent = persistent or sibling.fields.has("checked")
+		if not persistent or members.is_empty():
+			return false
+		if members.size() == 1:
+			set_button_checked(not is_button_checked())
+		else:
+			for member: HostSprite in members:
+				member.set_button_checked(member == self)
+		return true
 
 	func set_button_state(p_state: String) -> void:
 		btn_state = p_state
@@ -1413,6 +1752,31 @@ class HostSprite extends RefCounted:
 			target.is_enabled = enabled
 		return 0
 
+	# The transient guard must not change the original script's Enable state;
+	# ownership/activation replacement removes it without restoring stale data.
+	func set_window_exit_input_guard(request: RefCounted) -> void:
+		_window_exit_input_guard = weakref(request)
+
+	func clear_window_exit_input_guard(request: RefCounted) -> void:
+		if _window_exit_input_guard != null and _window_exit_input_guard.get_ref() == request:
+			_window_exit_input_guard = null
+
+	func has_window_exit_input_guard() -> bool:
+		return _window_exit_input_guard != null and _window_exit_input_guard.get_ref() != null
+
+	func is_locally_input_enabled() -> bool:
+		return is_enabled and not has_window_exit_input_guard()
+
+	# Input inherits disabled ancestors, while IsEnabled still reports the
+	# local script property. Popups registered as separate roots are unaffected.
+	func is_effectively_input_enabled() -> bool:
+		var sprite: HostSprite = self
+		while sprite != null:
+			if not sprite.is_locally_input_enabled():
+				return false
+			sprite = sprite.parent_sprite
+		return true
+
 	func is_enabled_native(item_id: String = "") -> bool:
 		if item_id.is_empty():
 			return is_enabled
@@ -1437,8 +1801,17 @@ class HostSprite extends RefCounted:
 		message_fade_ms = maxi(0, fade_speed)
 		return 0
 
+	func _reset_message_paint() -> void:
+		message_cursor_position = Vector2i.ZERO
+		message_origin = Vector2i.ZERO
+		message_retained_runs.clear()
+		_message_position_pending = false
+		_message_run_style.clear()
+		message_paint_revision += 1
+
 	func clear_message() -> int:
 		text_content = ""
+		_reset_message_paint()
 		message_pending = false
 		message_visible_count = 0
 		if host != null:
@@ -1448,9 +1821,30 @@ class HostSprite extends RefCounted:
 
 	func output_message(text: String) -> int:
 		flush_message()
+		var previous := display_text()
+		if _message_position_pending:
+			# History draws several static runs to a single message surface.
+			# The previous run keeps its own style even if AttachMessageStyle
+			# already selected the style for the next run.
+			if not previous.is_empty():
+				if message_retained_runs.size() >= 64:
+					message_retained_runs.pop_front()
+				message_retained_runs.append({
+					"content": previous, "origin": message_origin,
+					"style": NativeTextStyle.apply_message_overrides(_message_run_style, _decoded_message), "border": font_bordering,
+				})
+			message_origin = message_cursor_position
+		else:
+			message_retained_runs.clear()
+			message_origin = Vector2i.ZERO
+		_message_position_pending = false
+		_message_run_style = message_style.duplicate(true)
+		message_paint_revision += 1
 		text_content = text
 		message_elapsed_ms = 0.0
-		var count := display_text().length()
+		var content := display_text()
+		message_cursor_position = message_origin + NativeTextStyle.message_end(content, maxi(0, size.x - message_origin.x), display_message_style())
+		var count := content.length()
 		message_pending = count > 0 and (message_char_speed_ms > 0 or message_fade_ms > 0)
 		message_visible_count = 0 if message_pending else count
 		if host != null:
@@ -1470,6 +1864,7 @@ class HostSprite extends RefCounted:
 
 	func move_message_cursor_pos(x: int, y: int) -> int:
 		message_cursor_position = Vector2i(x, y)
+		_message_position_pending = true
 		return 0
 
 	func advance_message(delta_ms: float) -> void:
@@ -1479,6 +1874,8 @@ class HostSprite extends RefCounted:
 		message_visible_count = count if interval <= 0 else mini(count, maxi(0, ceili(message_elapsed_ms / interval)))
 		var duration := maxi(0, count - 1) * interval + message_fade_ms
 		if message_elapsed_ms >= duration:
+			if host != null:
+				host.message_reveal_revision += 1
 			flush_message()
 		elif host != null:
 			host.message_progress.emit(self)
@@ -1491,10 +1888,18 @@ class HostSprite extends RefCounted:
 			host.message_progress.emit(self)
 		return 0
 
+	func _decode_current_message() -> Dictionary:
+		if _decoded_message_source != text_content:
+			_decoded_message_source = text_content
+			_decoded_message = NativeTextStyle.decode_message(text_content)
+		return _decoded_message
+
 	func display_text() -> String:
-		# MessageFrame sends this exact leading sequence before dialogue.
-		# Retain the raw text for CSX and save data.
-		return text_content.trim_prefix("\\s:\\h:\\nb\\ni\\f:")
+		# Keep the bytecode-authored string intact for CSX and saved state.
+		return _decode_current_message()["content"] if is_message_sprite else text_content
+
+	func display_message_style() -> Dictionary:
+		return NativeTextStyle.apply_message_overrides(message_style, _decode_current_message()) if is_message_sprite else message_style
 
 	func load_image(p_filename: String) -> int:
 		filename = p_filename
@@ -1590,7 +1995,12 @@ class HostSprite extends RefCounted:
 		activation_start_alpha = get_blend_degree()
 		activation_elapsed_ms = 0.0
 
+	func invalidate_activation_lease() -> void:
+		activation_generation += 1
+		_window_exit_input_guard = null
+
 	func begin_activation(duration: Variant, action_type: int = 0) -> void:
+		invalidate_activation_lease()
 		activation_start_alpha = get_blend_degree()
 		activation_end_alpha = clampi(activation_target_alpha, 0, 256)
 		activation_durations.clear()
@@ -1668,14 +2078,23 @@ class HostSprite extends RefCounted:
 			set_blend_degree(activation_end_alpha if is_activating else clampi(activation_target_alpha, 0, 256))
 		if is_activating:
 			_apply_activation_curves(1.0)
+		if fields.has("activation_position"):
+			position = fields["activation_position"]
+		_clear_activation()
+
+	func cancel_activation() -> void:
+		# StaffRollView cancels a moving sprite before starting its fade.
+		# Keep the displayed pose; unlike flush, do not apply an endpoint.
+		invalidate_activation_lease()
+		_clear_activation()
+
+	func _clear_activation() -> void:
 		activation_curves = [[], [], []]
 		activation_fade_enabled = false
 		is_activating = false
+		fields.erase("activation_position")
 		if host != null:
 			host.active_sprites.erase(get_instance_id())
-		if fields.has("activation_position"):
-			position = fields["activation_position"]
-			fields.erase("activation_position")
 
 	func is_activation() -> int:
 		return -1 if is_activating else 0
@@ -1689,6 +2108,7 @@ class HostSprite extends RefCounted:
 		is_message_sprite = true
 		size = Vector2i(width, height)
 		text_content = ""
+		_reset_message_paint()
 		message_visible_count = 0
 		message_pending = false
 		return 1
@@ -1697,7 +2117,11 @@ class HostSprite extends RefCounted:
 		var target := find_sprite_item(item_id) if not item_id.is_empty() else self
 		if target == null:
 			return 0
+		target._reset_message_paint()
 		target.text_content = value
+		if target.is_message_sprite:
+			target._message_run_style = target.message_style.duplicate(true)
+			target.message_cursor_position = NativeTextStyle.message_end(target.display_text(), target.size.x, target.display_message_style())
 		target.message_visible_count = -1
 		target.message_pending = false
 		if host != null:
@@ -1737,6 +2161,10 @@ class HostSprite extends RefCounted:
 		if host != null and animation_loop_count != 0:
 			host.active_animated_sprites[get_instance_id()] = weakref(self)
 		return 0
+
+	func is_during_animation() -> bool:
+		# Native Sprite::IsDuringAnimation tests the attached stream and nonzero loop counter.
+		return not animation_frames.is_empty() and animation_loop_count != 0
 
 	func end_animation() -> int:
 		animation_loop_count = 0
@@ -1965,14 +2393,21 @@ class HostSprite extends RefCounted:
 		fields["scroll_%s_ranges" % axis] = ranges
 		return set_scroll_position(get_scroll_position(item_id, axis), item_id, axis)
 
-	func is_hit_at(x: int, y: int) -> bool:
+	func _allows_sprite_hit() -> bool:
 		if not is_enabled:
 			return false
 		var ancestor: HostSprite = self
 		while ancestor != null:
-			if not ancestor.is_visible or ancestor.transparency >= 256:
+			if not ancestor.is_visible or ancestor.transparency >= 256 or ancestor.has_window_exit_input_guard():
 				return false
 			ancestor = ancestor.parent_sprite
+		return true
+
+	func is_hit_at(x: int, y: int) -> bool:
+		# Original CSX IsHitSprite uses GetRectangle -> IsHitRect. Its
+		# logical rectangle is independent of how Godot picks GUI buttons.
+		if not _allows_sprite_hit():
+			return false
 		var render_size := get_render_size()
 		if render_size.x <= 0 or render_size.y <= 0:
 			return false
@@ -1981,6 +2416,28 @@ class HostSprite extends RefCounted:
 			return false
 		var local_point := local_to_host.affine_inverse() * Vector2(x, y)
 		return Rect2(Vector2.ZERO, Vector2(render_size)).has_point(local_point)
+
+	func accepts_projected_button_pointer(point: Vector2, bounds: Vector2) -> bool:
+		if not Rect2(Vector2.ZERO, bounds).has_point(point):
+			return false
+		# Preserve legacy picking for untagged controls. In particular the
+		# running game's transparent tab overlays may accept a rectangle.
+		if bool(fields.get("hit_transparency", true)):
+			return true
+		if not is_button or btn_state == "disabled" or not _allows_sprite_hit():
+			return false
+		# Use normal artwork for a stable hit shape: hover/pressed/focus
+		# artwork can differ. Never read back the GPU texture on pointer move.
+		var hit_image := btn_normal_img
+		if hit_image == null and btn_normal_tex == null:
+			hit_image = image
+		if hit_image == null or hit_image.is_empty() or hit_image.is_compressed():
+			return true
+		var width := hit_image.get_width()
+		var height := hit_image.get_height()
+		var x := clampi(floori(point.x * width / bounds.x), 0, width - 1)
+		var y := clampi(floori(point.y * height / bounds.y), 0, height - 1)
+		return hit_image.get_pixel(x, y).a > 0.0
 
 	func get_sprite_to_host_transform() -> Transform2D:
 		var chain: Array[HostSprite] = []
@@ -2204,6 +2661,7 @@ class HostSprite extends RefCounted:
 		alpha_resource = null
 		alpha_image = null
 		alpha_texture = null
+		_reset_message_paint()
 		return 0
 
 	func create_sprite(_format: int, w: int, h: int) -> int:
@@ -2215,7 +2673,14 @@ class HostSprite extends RefCounted:
 		size = Vector2i(cw, ch)
 		return 0
 
+	func has_visible_back_fill() -> bool:
+		# A sprite that groups children is not an opaque surface. Only an
+		# authored SetBackColor can create a backdrop independent of skin alpha.
+		return fill_back_color and bool(fields.get("back_color_override", false))
+
+
 	func set_back_color(rgb: int, enable: bool) -> int:
+		fields["back_color_override"] = true
 		back_color = rgb & 0xffffff
 		fill_back_color = enable
 		return 0
@@ -2264,28 +2729,35 @@ class HostSprite extends RefCounted:
 				if rw > 0 and rh > 0:
 					r = Rect2i(rx, ry, rw, rh)
 			var a := 1.0 - (float(trans) / 256.0) if trans > 0 else 1.0
-			var c := _native_rgb_color(color)
+			var c := NativeBitmapCompositor.packed_rgb(color)
 			c.a = a
 			image.fill_rect(r, c)
 			texture = ImageTexture.create_from_image(image)
 		return 0
 
-	func _native_rgb_color(rgb: int) -> Color:
-		return Color(float((rgb >> 16) & 0xff) / 255.0, float((rgb >> 8) & 0xff) / 255.0, float(rgb & 0xff) / 255.0, 1.0)
-
 	func draw_image(src: Variant, param: Variant = null, frame: int = 0, clip: Variant = null) -> int:
 		var src_img: Image = null
+		if image == null:
+			return 0
 		if src is HostSprite:
+			var flags: Variant = param.get_field("nFlags") if param != null and param.has_method("get_field") else null
 			if frame == 0:
-				src_img = src.image
+				src_img = src.readback_bitmap_subtree().image if flags != null and (int(flags) & DRAW_SPRITE_SUBTREE) != 0 else src.image
 			elif frame > 0 and frame < src.animation_frames.size():
 				src_img = src.animation_frames[frame]
+		elif src is HostWindow and frame == 0:
+			var snapshot: NativeBitmapCompositor.Readback = src.readback_bitmap()
+			# Failed or over-budget reads leave the destination unchanged.
+			if snapshot.status != NativeBitmapCompositor.Status.OK or snapshot.image == null:
+				return 0
+			window_readback_omissions = snapshot.omitted_features
+			src_img = snapshot.image
 		elif src is HostResource:
 			if not src.image_frames.is_empty() and frame >= 0 and frame < src.image_frames.size():
 				src_img = src.image_frames[frame]
 			elif frame == 0:
 				src_img = src.image
-		if src_img != null and image != null:
+		if src_img != null:
 			var dst_pos := Vector2i.ZERO
 			var center := Vector2i.ZERO
 			var scale := Vector2.ONE
@@ -2320,7 +2792,8 @@ class HostSprite extends RefCounted:
 				return 1
 			var source_view := src_img.get_region(src_rect)
 			if not is_zero_approx(fposmod(angle_degrees, 360.0)) or not is_equal_approx(crossing_degrees, 90.0):
-				_draw_transformed_image(source_view, dst_pos, center, scale, angle_degrees, crossing_degrees, draw_transparency)
+				var placement := NativeBitmapCompositor.sprite_transform(dst_pos, center, scale, angle_degrees, crossing_degrees)
+				NativeBitmapCompositor.draw_affine_bitmap(image, source_view, placement, draw_transparency)
 				texture = ImageTexture.create_from_image(image)
 				return 1
 			var scaled_size := Vector2i(maxi(1, roundi(src_rect.size.x * absf(scale.x))), maxi(1, roundi(src_rect.size.y * absf(scale.y))))
@@ -2342,27 +2815,34 @@ class HostSprite extends RefCounted:
 			return 1
 		return 0
 
-	func _draw_transformed_image(source: Image, dst_pos: Vector2i, center: Vector2i, scale: Vector2, angle: float, crossing: float, transparency_value: int) -> void:
-		var radians := deg_to_rad(angle)
-		var cross_radians := deg_to_rad(angle + crossing)
-		var x_axis := Vector2(cos(radians), sin(radians)) * scale.x
-		var y_axis := Vector2(cos(cross_radians), sin(cross_radians)) * scale.y
-		var transform := Transform2D(x_axis, y_axis, Vector2(dst_pos) - x_axis * center.x - y_axis * center.y)
-		if is_zero_approx(transform.determinant()):
-			return
-		var size_vector := Vector2(source.get_size())
-		var bounds := Rect2(transform * Vector2.ZERO, Vector2.ZERO)
-		for point: Vector2 in [Vector2(size_vector.x, 0), size_vector, Vector2(0, size_vector.y)]:
-			bounds = bounds.expand(transform * point)
-		var inverse := transform.affine_inverse()
-		var alpha_scale := float(256 - transparency_value) / 256.0
-		for y in range(maxi(0, floori(bounds.position.y)), mini(image.get_height(), ceili(bounds.end.y))):
-			for x in range(maxi(0, floori(bounds.position.x)), mini(image.get_width(), ceili(bounds.end.x))):
-				var sample := inverse * Vector2(x + 0.5, y + 0.5)
-				if sample.x >= 0.0 and sample.y >= 0.0 and sample.x < size_vector.x and sample.y < size_vector.y:
-					var color := source.get_pixel(floori(sample.x), floori(sample.y))
-					color.a *= alpha_scale
-					image.set_pixel(x, y, image.get_pixel(x, y).blend(color))
+	func readback_bitmap_subtree() -> NativeBitmapCompositor.Readback:
+		return NativeBitmapCompositor.compose(self, _describe_bitmap_readback_layer)
+
+	func _describe_bitmap_readback_layer(source: Variant, parent: Variant) -> NativeBitmapCompositor.Layer:
+		var sprite := source as HostSprite
+		# Do not read Window siblings or a retained reference to a detached layer.
+		if sprite == null or (parent != null and (sprite.parent_sprite != parent or not sprite.is_visible or sprite.transparency >= 256)):
+			return null
+		var layer := NativeBitmapCompositor.Layer.new()
+		layer.extent = sprite.get_render_size()
+		layer.visible = sprite.is_visible
+		layer.transparency = sprite.transparency
+		layer.transform = NativeBitmapCompositor.sprite_transform(sprite.position, sprite.rev_center, sprite.magnification,
+			sprite.rotation_degrees, float(sprite.sprite_parameters.get("rCrossingAngle", 90.0)))
+		layer.background_enabled = sprite.has_visible_back_fill()
+		layer.background = NativeBitmapCompositor.packed_rgb(sprite.back_color)
+		layer.bitmap = sprite.image
+		layer.mask = sprite.alpha_image
+		layer.mask_range = sprite.alpha_range
+		layer.mask_blend = sprite.blending
+		layer.children = sprite.children
+		if not sprite.text_content.is_empty() or not sprite.message_retained_runs.is_empty():
+			layer.omitted_features |= NativeBitmapCompositor.Omission.TEXT
+		if sprite.host != null and sprite.host.movie_opened and sprite.host.movie_owner_instance_id == sprite.get_instance_id():
+			layer.omitted_features |= NativeBitmapCompositor.Omission.MOVIE
+		if sprite.tone_filter != null or not str(sprite.fields.get("effect_type", "")).is_empty():
+			layer.omitted_features |= NativeBitmapCompositor.Omission.SHADER
+		return layer
 
 	func get_parameter(param: Variant) -> int:
 		if param != null and param.has_method("set_field"):
@@ -2518,6 +2998,9 @@ class HostSprite extends RefCounted:
 class HostWindow extends RefCounted:
 	var host: CsxHost
 	var viewport_size: Vector2i = Vector2i(800, 600)
+	var redraw_revision: int = 0
+	# Original Window keeps one visibility bit, separate from pointer input.
+	var cursor_visible: bool = false
 	var root_sprites: Array[HostSprite] = []
 	var fields: Dictionary = {}
 	var focused_sprite: HostSprite = null
@@ -2526,7 +3009,49 @@ class HostWindow extends RefCounted:
 	func _init(p_host: CsxHost) -> void:
 		host = p_host
 		if host != null and not host.runtime_shutdown:
-			host.runtime_windows[get_instance_id()] = weakref(self)
+			host._register_runtime_member(&"windows", host.runtime_windows, self)
+
+	## Window DrawImage captures the logical display surface, not the raw
+	## background texture or an untransformed CG taken in isolation.
+	func readback_bitmap() -> NativeBitmapCompositor.Readback:
+		return NativeBitmapCompositor.compose(self, _describe_window_readback_layer.bind(NativeWindowTextReadback.Budget.new()))
+
+	func _describe_window_readback_layer(source: Variant, parent: Variant, budget: NativeWindowTextReadback.Budget) -> NativeBitmapCompositor.Layer:
+		if source == self:
+			var surface := NativeBitmapCompositor.Layer.new()
+			surface.extent = viewport_size
+			surface.children = root_sprites
+			return surface
+		var sprite := source as HostSprite
+		if sprite == null:
+			return null
+		var owner: Variant = parent
+		if parent == self:
+			if sprite.root_window != self or sprite.parent_sprite != null:
+				return null
+			owner = null
+		var layer := sprite._describe_bitmap_readback_layer(sprite, owner)
+		if layer == null or not layer.visible or layer.transparency >= 256 or (layer.omitted_features & NativeBitmapCompositor.Omission.TEXT) == 0:
+			return layer
+		var text_image := NativeWindowTextReadback.make_surface(layer.extent, budget)
+		if text_image == null:
+			return layer
+		var complete := true
+		if sprite.is_message_sprite:
+			for run: Dictionary in sprite.message_retained_runs:
+				complete = NativeWindowTextReadback.paint(text_image, str(run.content), Vector2i(run.origin), run.style,
+					bool(run.border), -1, Vector3.ZERO, budget) and complete
+		var reveal := Vector3.ZERO
+		if sprite.is_message_sprite and sprite.message_pending:
+			reveal = Vector3(sprite.message_elapsed_ms, sprite.message_char_speed_ms, sprite.message_fade_ms)
+		complete = NativeWindowTextReadback.paint(text_image, sprite.display_text(),
+			sprite.message_origin if sprite.is_message_sprite else Vector2i.ZERO, sprite.display_message_style(),
+			sprite.font_bordering, sprite.message_visible_count if sprite.is_message_sprite else -1,
+			reveal, budget) and complete
+		layer.text_bitmap = text_image
+		if complete:
+			layer.omitted_features &= ~NativeBitmapCompositor.Omission.TEXT
+		return layer
 
 	func add_sprite(z: int, spr: Variant) -> void:
 		if spr is HostSprite:
@@ -2595,7 +3120,7 @@ class HostWindow extends RefCounted:
 		if focused_sprite != null:
 			focused_sprite.has_window_focus = false
 			if focused_sprite.is_button and focused_sprite.btn_state == "focus":
-				var remains_checked := bool(focused_sprite.fields.get("checked", false))
+				var remains_checked := focused_sprite.is_button_checked()
 				focused_sprite.set_button_state("pushed" if remains_checked else "normal")
 		focused_sprite = target
 		focused_path = path
@@ -2638,8 +3163,12 @@ class HostWindow extends RefCounted:
 					point.set_field("y", 0)
 		return 0
 
-	func show_cursor(_show_flag: int) -> int:
+	func show_cursor(show_flag: int = -1) -> int:
+		cursor_visible = show_flag != 0
 		return 0
+
+	func is_show_cursor() -> int:
+		return -1 if cursor_visible else 0
 
 	func set_optional_func_flag(_flag: int) -> int:
 		return 0
@@ -2647,12 +3176,12 @@ class HostWindow extends RefCounted:
 	func lock() -> int:
 		return 0
 
-	func get_joy_button_pushed(key: int, _dev: int = 0, during_activation: bool = false) -> int:
+	func get_joy_button_pushed(key: int, _dev: int = 0, during_activation: bool = false, story_wait: bool = true) -> int:
 		if host != null and host.active_input_filter_ref != null:
 			var active_filter = host.active_input_filter_ref.get_ref()
 			if active_filter is HostInputFilter:
-				return active_filter.get_joy_button_pushed(key, 0, during_activation, get_instance_id())
-		return host.poll_advance_button(key, during_activation, get_instance_id()) if host != null else 0
+				return active_filter.get_joy_button_pushed(key, 0, during_activation, get_instance_id(), story_wait)
+		return host.poll_advance_button(key, during_activation, get_instance_id(), story_wait) if host != null else 0
 
 	func is_joy_button_pushing(key: int, _dev: int = 0) -> int:
 		if host != null and host.active_input_filter_ref != null:
@@ -2691,8 +3220,15 @@ class HostWindow extends RefCounted:
 	func change_display(_fullscreen: int) -> int:
 		return 0
 
-	func update_rect() -> int:
+	func request_redraw() -> int:
+		if host != null and not host.runtime_shutdown:
+			redraw_revision += 1
 		return 0
+
+	func update_rect() -> int:
+		# A whole-window invalidation is conservative for this Godot adapter.
+		# VM code cannot reenter the renderer; the next projection consumes it.
+		return request_redraw()
 
 	func flush_joy_button_pushed() -> int:
 		if host != null:
@@ -2703,17 +3239,46 @@ class HostWindow extends RefCounted:
 					return active_filter.flush_joy_button_pushed()
 		return 0
 
-	func flush_command_queue(_flag: int = -1) -> int:
-		# This queue contains complete UI commands already received by Godot,
-		# not raw OS input waiting to be sampled. Dropping it here races clicks
-		# against the original CSX poll/flush loop. Runtime page transitions use
-		# begin_command_scope(); this API is kept separate until its original
-		# Entis semantics are confirmed against the native runtime.
+	var command_queue_enabled := true
+	var _command_handoff_scope := -1
+	var _command_poll_scope := -1
+
+	func has_polled_command_scope() -> bool:
+		return host != null and _command_poll_scope == host.current_command_scope()
+
+	func suspend_command_ingress_until_poll() -> void:
+		if host != null:
+			_command_handoff_scope = host.current_command_scope()
+
+	func accepts_command_ingress() -> bool:
+		return command_queue_enabled and (host == null or _command_handoff_scope != host.current_command_scope())
+
+	func flush_command_queue(flag: int = -1) -> int:
+		# Native Window::FlushCommandQueue (0x4481F0 -> 0x45B9E0)
+		# toggles future native command admission and clears only this window.
+		command_queue_enabled = flag != 0
+		if host != null:
+			var window_id := get_instance_id()
+			host.flush_window_commands(window_id)
+			host.clear_native_command_dispatch(window_id)
 		return 0
 
-	func get_command(p_cmd: Variant = null, _p1: int = 0, _p2: int = 0, _p3: int = 0) -> int:
+	func get_command(p_cmd: Variant = null, _wait_ms: int = -1, consume: int = 1, source_guard: Callable = Callable()) -> int:
 		if host != null:
-			var event: Dictionary = host.pop_command_for_window(get_instance_id())
+			var window_id := get_instance_id()
+			_command_handoff_scope = -1
+			_command_poll_scope = host.current_command_scope()
+			# Godot delivers input between cooperative frames. Do not block its
+			# main thread emulating a native wait; return an empty poll.
+			var event: Dictionary = host.peek_command_for_window(window_id)
+			while not event.is_empty() and source_guard.is_valid():
+				var source_id := int(event.get("source_sprite_id", -1))
+				if source_id == -1 or bool(source_guard.call(source_id)):
+					break
+				host.pop_command_for_window(window_id)
+				event = host.peek_command_for_window(window_id)
+			if not event.is_empty() and consume != 0:
+				event = host.pop_command_for_window(window_id)
 			if event.is_empty():
 				host.clear_native_command_dispatch(get_instance_id())
 				return 0
@@ -2731,7 +3296,7 @@ class HostWindow extends RefCounted:
 				var event_cursor: Variant = event.get("cursor_position", null)
 				if event_cursor is Vector2i or event_cursor is Vector2:
 					host.set_command_cursor_override(event_cursor)
-			if p_cmd != null:
+			if p_cmd is Object:
 				if p_cmd.has_method("set_field"):
 					p_cmd.set_field("strID", cmd_id)
 					p_cmd.set_field("strFullID", full_id)
@@ -2753,21 +3318,26 @@ class HostFile extends RefCounted:
 	# Observed in the original Yosuga CSX Save(filename, ...): mode 5 opens a
 	# save/create path; preserve the project-local 0/1/2 modes as well.
 	const MODE_CREATE_WRITE := 5
+	const MODE_OPEN_LOG_EXISTING := 4
+	const MAX_STORY_LOG_BYTES := 16 * 1024 * 1024
+	const MAX_STORY_LOG_WRITE_BYTES := 1024 * 1024
 	var host: CsxHost = null
 	var vm: RefCounted = null
 	var current_path: String = ""
 	var current_mode: int = 0
 	var is_open: bool = false
+	var _story_log_open := false
+	var _story_log_at_end := false
+	var _pending_thumbnail: Dictionary = {}
 
 	func _init(p_host: CsxHost, p_vm: RefCounted = null) -> void:
 		host = p_host
 		vm = p_vm
 		if host != null and not host.runtime_shutdown:
-			host.runtime_services[get_instance_id()] = weakref(self)
+			host._register_runtime_member(&"services", host.runtime_services, self)
 
 	func open(path: String, mode: int = 2) -> int:
-		is_open = false
-		current_path = ""
+		close()
 		if mode not in [MODE_READ, MODE_WRITE, MODE_READ_WRITE, MODE_CREATE_WRITE]:
 			return 1
 		if host == null or path.is_empty():
@@ -2779,15 +3349,79 @@ class HostFile extends RefCounted:
 		is_open = true
 		return 0
 
+	# Only the observed OutputLogText bytecode uses this append adapter.
+	# Numeric modes and encoding for other callers are unchanged.
+	func open_story_log(path: String, mode: int) -> int:
+		close()
+		if host == null or host.runtime_shutdown or mode not in [MODE_OPEN_LOG_EXISTING, MODE_CREATE_WRITE]:
+			return 1
+		if path.length() > 120 or path != path.get_file() or path.contains("\\") or path.contains(":") or path.contains("..") or not path.get_extension().to_lower() in ["txt", "log"]:
+			return 1
+		if DirAccess.make_dir_recursive_absolute(ProjectSettings.globalize_path(host.save_dir)) != OK:
+			return 1
+		var directory := DirAccess.open(host.save_dir)
+		if directory == null or directory.is_link(path):
+			return 1
+		var target := host.get_save_path(path)
+		if not FileAccess.file_exists(target):
+			if mode != MODE_CREATE_WRITE:
+				return 1
+			var initial := FileAccess.open(target, FileAccess.WRITE)
+			if initial == null:
+				return 1
+			initial.close()
+		var probe := FileAccess.open(target, FileAccess.READ_WRITE)
+		if probe == null:
+			return 1
+		var within_limit := probe.get_length() <= MAX_STORY_LOG_BYTES
+		probe.close()
+		if not within_limit:
+			return 1
+		current_path = path
+		current_mode = mode
+		is_open = true
+		_story_log_open = true
+		return 0
+
+	func seek_story_log(offset: int, origin: int) -> int:
+		_story_log_at_end = _story_log_open and offset == 0 and origin == 2
+		return 0 if _story_log_at_end else 1
+
+	func write_story_log(text: String) -> int:
+		if not _story_log_open or not _story_log_at_end or host == null or host.runtime_shutdown or text.length() > MAX_STORY_LOG_WRITE_BYTES:
+			return 1
+		var directory := DirAccess.open(host.save_dir)
+		var bytes := text.to_utf8_buffer()
+		if directory == null or directory.is_link(current_path) or bytes.size() > MAX_STORY_LOG_WRITE_BYTES:
+			return 1
+		var file := FileAccess.open(host.get_save_path(current_path), FileAccess.READ_WRITE)
+		if file == null:
+			return 1
+		if file.get_length() > MAX_STORY_LOG_BYTES - bytes.size():
+			file.close()
+			return 1
+		file.seek_end()
+		# Port contract: preserve the caller's line endings and write UTF-8.
+		file.store_buffer(bytes)
+		file.flush()
+		var success := file.get_error() == OK
+		file.close()
+		return 0 if success else 1
+
 	func close() -> int:
+		_pending_thumbnail.clear()
+		_story_log_open = false
+		_story_log_at_end = false
 		is_open = false
 		current_path = ""
 		return 0
 
 	func save_object(obj: Variant) -> int:
-		if not is_open or current_mode == MODE_READ or host == null or current_path.is_empty():
+		if not is_open or _story_log_open or current_mode == MODE_READ or host == null or current_path.is_empty():
 			return 1
-		var ok: bool = host.save_object_file(current_path, obj)
+		var ok: bool = host.save_object_file(current_path, obj, _pending_thumbnail)
+		if ok:
+			_pending_thumbnail.clear()
 		return 0 if ok else 1
 
 	func load_object(obj: Variant) -> int:
@@ -2797,9 +3431,19 @@ class HostFile extends RefCounted:
 		return 0 if ok else 1
 
 	func save_thumbnail_image(spr: Variant, w: int = 120, h: int = 90) -> int:
-		if not is_open or current_mode == MODE_READ or host == null or current_path.is_empty():
+		if not is_open or _story_log_open or current_mode == MODE_READ or host == null or current_path.is_empty():
 			return 1
-		return 0 if host.save_thumbnail(current_path, spr, w, h) else 1
+		if current_mode != MODE_CREATE_WRITE:
+			return 0 if host.save_thumbnail(current_path, spr, w, h) else 1
+		# The authored create transaction writes the bitmap before SaveObject.
+		# Keep the explicit capture owned by this open file, not a sidecar the
+		# following fallback background capture can overwrite.
+		var data := host._make_thumbnail_png(spr, w, h)
+		if not data.get("ok", false):
+			host.last_error = str(data.get("error", "无法生成缩略图。"))
+			return 1
+		_pending_thumbnail = data
+		return 0
 
 	func is_existing(path: String) -> int:
 		if host != null:
@@ -2841,16 +3485,63 @@ class HostFile extends RefCounted:
 		return 0
 
 
+## One native input edge leased to an exact window, CSX frame and filter index.
+## begin_command_scope clears it before a new owner can read it.
+func queue_scoped_input_press(window_id: int, frame: RefCounted, index: int, filter: HostInputFilter = null) -> void:
+	if runtime_shutdown or window_id == -1 or frame == null or index < 0:
+		return
+	_scoped_input_press_owner = window_id
+	_scoped_input_press_frame = weakref(frame)
+	_scoped_input_press_filter = weakref(filter) if filter != null else null
+	_scoped_input_press_index = index
+	if is_waiting_input and (_input_wait_window_id == -1 or _input_wait_window_id == window_id):
+		is_waiting_input = false
 
 
-func poll_advance_button(key: int, during_activation: bool, window_id: int = -1) -> int:
+func has_pending_scoped_input_press() -> bool:
+	return _scoped_input_press_frame != null
+
+
+func has_pending_scoped_input_press_for(window_id: int, frame: RefCounted) -> bool:
+	return (frame != null and _scoped_input_press_frame != null and _scoped_input_press_owner == window_id
+		and _scoped_input_press_frame.get_ref() == frame
+		and (_scoped_input_press_filter == null or _scoped_input_press_filter.get_ref() != null))
+
+
+func clear_scoped_input_press() -> void:
+	_scoped_input_press_owner = -1
+	_scoped_input_press_frame = null
+	_scoped_input_press_filter = null
+	_scoped_input_press_index = -1
+
+
+# Scoped to both the original frame and exact device query. Raw input.xml
+# indexes and regular advance/skip latches are unaffected.
+func consume_scoped_input_press(window_id: int, frame: RefCounted, index: int, filter: HostInputFilter = null) -> bool:
+	if _scoped_input_press_frame == null:
+		return false
+	var expected: Variant = _scoped_input_press_frame.get_ref()
+	if expected == null:
+		clear_scoped_input_press()
+		return false
+	if window_id != _scoped_input_press_owner or expected != frame or index != _scoped_input_press_index:
+		return false
+	if _scoped_input_press_filter != null and _scoped_input_press_filter.get_ref() != filter:
+		return false
+	clear_scoped_input_press()
+	return true
+
+
+func poll_advance_button(key: int, during_activation: bool, window_id: int = -1, story_wait: bool = true) -> int:
 	if during_activation:
 		yield_for_sprite_activation = true
 	if key == 4:
 		var skip_pressed := skip_input_pending
 		skip_input_pending = false
 		return 1 if skip_pressed else 0
-	if key != 1:
+	# Query 1 is Down across the ABI, not intrinsically Story advance.
+	# Only the actual Story wait may use the scheduler's synthetic tick.
+	if key != 1 or not story_wait:
 		return 0
 	var pushed := advance_ticks > 0 or auto_advance
 	if advance_ticks > 0:
@@ -2861,6 +3552,8 @@ func poll_advance_button(key: int, during_activation: bool, window_id: int = -1)
 	# GetCommand poll is reached.
 	if not is_native_command_dispatch_pending(window_id):
 		is_waiting_input = not pushed and not during_activation
+		if is_waiting_input:
+			_input_wait_window_id = window_id
 	return 1 if pushed else 0
 
 
@@ -2959,10 +3652,63 @@ func _prune_native_command_dispatch_windows() -> void:
 		native_command_dispatch_windows.erase(window_id)
 
 
+func _register_runtime_member(kind: StringName, registry: Dictionary, member: RefCounted) -> void:
+	# Shutdown uses these registries to break live references. WeakRef itself
+	# still takes memory after its target dies; long sessions must retire those
+	# entries without a per-frame scan of all live objects.
+	var sweep_at := int(_runtime_registry_sweep_at.get(kind, RUNTIME_REGISTRY_MIN_SWEEP))
+	if registry.size() >= sweep_at:
+		for key: int in registry.keys():
+			var entry: WeakRef = registry[key]
+			if entry.get_ref() == null:
+				registry.erase(key)
+		_runtime_registry_sweep_at[kind] = maxi(RUNTIME_REGISTRY_MIN_SWEEP, maxi(registry.size() * 2, registry.size() + RUNTIME_REGISTRY_MIN_SWEEP))
+	registry[member.get_instance_id()] = weakref(member)
+
+
+## Some authored scripts poll a loaded filter directly without OpenFilter.
+## Observe the real receiver, not a predetermined global slot or filename.
+func observe_platform_input_filter(filter: HostInputFilter) -> void:
+	if not platform_input_events or filter.input_assignments.is_empty():
+		return
+	if _polled_input_filter_ref == null or _polled_input_filter_ref.get_ref() != filter:
+		if _polled_input_filter_ref != null:
+			var previous := _polled_input_filter_ref.get_ref() as HostInputFilter
+			if previous != null:
+				previous.clear_platform_input()
+		_polled_input_filter_ref = weakref(filter)
+
+
+func platform_input_filter() -> HostInputFilter:
+	var opened := active_input_filter_ref.get_ref() as HostInputFilter if active_input_filter_ref != null else null
+	if opened != null and not opened.input_assignments.is_empty():
+		return opened
+	return _polled_input_filter_ref.get_ref() as HostInputFilter if _polled_input_filter_ref != null else null
+
+
+func forward_platform_input(event: InputEvent) -> bool:
+	var filter := platform_input_filter()
+	return platform_input_events and filter != null and filter.forward_platform_input(event)
+
+
+func has_pending_platform_input() -> bool:
+	var filter := platform_input_filter()
+	return platform_input_events and filter != null and filter.has_pending_platform_edges()
+
+
+func clear_platform_input() -> void:
+	var filter := platform_input_filter()
+	if filter != null:
+		filter.clear_platform_input()
+
+
 func begin_command_scope(context_id: String) -> int:
 	if runtime_shutdown:
 		return -1
 	var scope := _command_events.begin_scope(context_id)
+	clear_platform_input()
+	_polled_input_filter_ref = null
+	clear_scoped_input_press()
 	native_command_dispatch_windows.clear()
 	clear_command_cursor_override()
 	command_overflow_reported = false
@@ -2982,7 +3728,7 @@ func has_pending_commands() -> bool:
 
 
 func has_pending_commands_for_window(window_id: int) -> bool:
-	return not _command_events.peek_for_window(window_id, _command_events.scope_generation).is_empty()
+	return _command_events.has_for_window(window_id)
 
 
 func peek_command_for_window(window_id: int) -> Dictionary:
@@ -3007,6 +3753,24 @@ func flush_window_commands(window_id: int) -> int:
 
 func flush_sprite_commands(sprite_id: int) -> int:
 	return _command_events.flush_source_sprite(sprite_id, _command_events.scope_generation)
+
+
+## A native window can contain several roots in one command scope. Drop only
+## pending events originating inside the exiting root, not the parent's events.
+func flush_sprite_subtree_commands(root: HostSprite) -> void:
+	var inspected: Dictionary[int, bool] = {}
+	for queued: Dictionary in pending_commands_snapshot():
+		var source_id := int(queued.get("source_sprite_id", -1))
+		if source_id == -1 or inspected.has(source_id):
+			continue
+		inspected[source_id] = true
+		var source_ref: WeakRef = runtime_sprites.get(source_id)
+		var sprite := source_ref.get_ref() as HostSprite if source_ref != null else null
+		while sprite != null:
+			if sprite == root:
+				flush_sprite_commands(source_id)
+				break
+			sprite = sprite.parent_sprite
 
 
 func push_command(
@@ -3034,12 +3798,14 @@ func push_command(
 	if source_window is HostWindow:
 		if source_window.host != self or not runtime_windows.has(source_window.get_instance_id()):
 			return false
+		if not source_window.accepts_command_ingress():
+			return false
 		source_window_id = source_window.get_instance_id()
 	if source_sprite is HostSprite:
 		command["source_sprite_id"] = source_sprite.get_instance_id()
 	if coalesce_key.is_empty() and notification == 4:
 		coalesce_key = "notification:%s" % cmd
-	var scope: int = _command_events.scope_generation if expected_scope < 0 else expected_scope
+	var scope: int = _command_events.scope_generation if expected_scope == -1 else expected_scope
 	var sequence := _command_events.enqueue(command, scope, source_window_id, coalesce_key)
 	if sequence < 0:
 		command_overflow_count += 1
@@ -3048,11 +3814,16 @@ func push_command(
 			push_warning("Host command queue rejected an event (capacity=%d, scope=%d, rejected=%d)" % [_command_events.capacity, _command_events.scope_generation, command_overflow_count])
 		return false
 	# The Story scheduler pauses the VM after an empty advance-button poll.
-	# A native window command must resume the original CSX command loop without
-	# synthesizing an advance tick; the script decides what that command means.
-	if is_waiting_input:
+	# Only the window that owns this wait (or a legacy unbound command)
+	# can wake it. A queued background command must remain available without
+	# simulating an advance or waking the foreground script.
+	if is_waiting_input and (_input_wait_window_id == -1 or source_window_id == -1 or _input_wait_window_id == source_window_id):
 		is_waiting_input = false
 	return true
+
+
+func runtime_monotonic_usec() -> int:
+	return runtime_slice_now_usec if runtime_slice_now_usec >= 0 else Time.get_ticks_usec()
 
 
 func set_command_cursor_override(position: Variant) -> void:
@@ -3061,7 +3832,7 @@ func set_command_cursor_override(position: Variant) -> void:
 		return
 	command_cursor_override = Vector2i(roundi(position.x), roundi(position.y))
 	command_cursor_override_valid = true
-	command_cursor_override_expires_usec = Time.get_ticks_usec() + 500000
+	command_cursor_override_expires_usec = runtime_monotonic_usec() + 500000
 
 
 func clear_command_cursor_override() -> void:
@@ -3137,6 +3908,7 @@ func shutdown_runtime() -> void:
 		sprite.btn_focus_img = null
 		sprite.btn_pushed_img = null
 		sprite.btn_disabled_img = null
+		sprite.button_extra_textures.clear()
 		sprite.host = null
 	for resource_ref: WeakRef in runtime_resources.values():
 		var resource: Variant = resource_ref.get_ref()
@@ -3203,12 +3975,10 @@ func shutdown_runtime() -> void:
 	active_volume_envelopes.clear()
 	runtime_windows.clear()
 	runtime_services.clear()
+	_runtime_registry_sweep_at.clear()
 	runtime_sprites.clear()
 	runtime_resources.clear()
-	archives.clear()
-	vfs_index.clear()
-	vfs_conflicts.clear()
-	vfs_warned_conflicts.clear()
+	_archive_vfs.clear()
 	clear_resource_caches()
 	current_bg_texture = null
 
@@ -3228,157 +3998,28 @@ func init_vfs() -> void:
 
 
 func get_or_open_archive(archive_filename: String) -> NoaArchiveReader:
-	var normalized_request := archive_filename.replace("\\", "/")
-	var archive_file := normalized_request.get_file()
-	var candidate_paths: Array[String] = []
-	# An explicitly supplied path is authoritative. Searching the standard
-	# basename fallbacks first can silently open a different archive with the
-	# same filename (for example game_dir/system/foo.noa instead of game_dir/foo.noa).
-	if normalized_request.is_absolute_path() or normalized_request.begins_with("res://") or normalized_request.begins_with("user://"):
-		candidate_paths.append(normalized_request)
-	candidate_paths.append_array([
-		game_dir.path_join("system").path_join(archive_file),
-		game_dir.path_join(archive_file),
-		"res://assets/system/".path_join(archive_file),
-		"res://assets/".path_join(archive_file),
-		"user://game/system/".path_join(archive_file),
-		"user://game/".path_join(archive_file),
-		"user://assets/system/".path_join(archive_file),
-		"user://assets/".path_join(archive_file)
-	])
-	if not candidate_paths.has(normalized_request):
-		candidate_paths.append(normalized_request)
-	var found_path := ""
-	for path in candidate_paths:
-		if FileAccess.file_exists(path):
-			found_path = path
-			break
-
-	if found_path.is_empty():
-		last_error = "未找到资源归档: %s" % archive_filename
-		return null
-	# Keep filesystem identity case-sensitive. Virtual entry names are normalized
-	# separately; lowercasing a physical archive path aliases distinct Linux files.
-	var canonical_path := ProjectSettings.globalize_path(found_path).simplify_path()
-	if archives.has(canonical_path):
-		return archives[canonical_path]
-
-	var noa := NoaArchiveReader.new()
-	var res: Dictionary = noa.inspect(found_path)
-	if not res.get("ok", false):
-		last_error = "无法读取资源归档 %s: %s" % [found_path, res.get("error", "未知错误")]
-		return null
-
-	archives[canonical_path] = noa
-	for i in range(noa.entries.size()):
-		var entry: Dictionary = noa.entries[i]
-		if str(entry.get("kind", "")) != "file":
-			continue
-		var en := _normalize_vfs_path(str(entry.get("name", "")))
-		if en.is_empty():
-			continue
-		var candidate := {
-			"reader": noa,
-			"index": i,
-			"archive": canonical_path,
-			"entry_name": en,
-		}
-		var candidates: Array = vfs_index.get(en, [])
-		candidates.append(candidate)
-		vfs_index[en] = candidates
-		if candidates.size() > 1:
-			var conflict_index := -1
-			for conflict_pos in range(vfs_conflicts.size()):
-				if str(vfs_conflicts[conflict_pos].get("entry", "")) == en:
-					conflict_index = conflict_pos
-					break
-			var conflict := {"entry": en, "candidates": _describe_vfs_candidates(candidates)}
-			if conflict_index < 0:
-				vfs_conflicts.append(conflict)
-			else:
-				vfs_conflicts[conflict_index] = conflict
-	return noa
+	var reader := _archive_vfs.mount(game_dir, archive_filename)
+	if reader == null:
+		last_error = _archive_vfs.last_error
+	return reader
 
 
 func _normalize_vfs_path(path: String) -> String:
-	return path.replace("\\", "/").simplify_path().trim_prefix("./").to_lower()
-
-
-func _describe_vfs_candidates(candidates: Array) -> Array[Dictionary]:
-	var descriptions: Array[Dictionary] = []
-	for candidate: Dictionary in candidates:
-		descriptions.append({
-			"archive": str(candidate.get("archive", "")),
-			"entry": str(candidate.get("entry_name", "")),
-			"index": int(candidate.get("index", -1)),
-		})
-	return descriptions
+	return ArchiveVfs.normalize_path(path)
 
 
 func get_vfs_conflict_report() -> Array[Dictionary]:
-	var report: Array[Dictionary] = []
-	for conflict: Dictionary in vfs_conflicts:
-		report.append(conflict.duplicate(true))
-	return report
+	return _archive_vfs.conflict_report()
 
 
 func _vfs_cache_key(entry: Dictionary) -> String:
-	return "%s::%s#%d" % [
-		str(entry.get("archive", "")),
-		str(entry.get("entry_name", "")),
-		int(entry.get("index", -1)),
-	]
-
-
-func _archive_matches_hint(archive_path: String, archive_hint: String) -> bool:
-	var normalized_hint := archive_hint.replace("\\", "/").simplify_path()
-	if normalized_hint.is_empty():
-		return false
-	var canonical_archive := archive_path.replace("\\", "/").simplify_path()
-	var is_physical_hint := normalized_hint.is_absolute_path() or normalized_hint.begins_with("res://") or normalized_hint.begins_with("user://") or FileAccess.file_exists(normalized_hint)
-	if is_physical_hint:
-		var physical_hint := ProjectSettings.globalize_path(normalized_hint).replace("\\", "/").simplify_path()
-		return canonical_archive == physical_hint
-	var folded_hint := normalized_hint.to_lower()
-	var folded_archive := canonical_archive.to_lower()
-	if folded_hint.contains("/"):
-		return folded_archive == folded_hint or folded_archive.ends_with("/" + folded_hint)
-	return folded_archive.get_file() == folded_hint.get_file()
+	return ArchiveVfs.candidate_key(entry)
 
 
 func find_vfs_entries(filename: String, archive_hint: String = "") -> Array[Dictionary]:
-	var raw := _normalize_vfs_path(filename)
-	var base := raw.get_file()
-	var candidates: Array[String] = [
-		raw,
-		raw + ".eri",
-		raw + ".mio",
-		base,
-		base + ".eri",
-		base + ".mio"
-	]
-	var matches: Array[Dictionary] = []
-	var seen: Dictionary = {}
-	var saw_candidate := false
-	for c in candidates:
-		if vfs_index.has(c):
-			saw_candidate = true
-			var entries: Array = vfs_index[c] if vfs_index[c] is Array else [vfs_index[c]]
-			if archive_hint.is_empty() and entries.size() > 1 and not vfs_warned_conflicts.has(c):
-				vfs_warned_conflicts[c] = true
-				push_warning("VFS 条目有多个归档候选，按加载顺序选择首项: %s；请查阅 get_vfs_conflict_report()" % c)
-			for entry: Dictionary in entries:
-				if not archive_hint.is_empty() and not _archive_matches_hint(str(entry.get("archive", "")), archive_hint):
-					continue
-				var cache_key := _vfs_cache_key(entry)
-				if not seen.has(cache_key):
-					seen[cache_key] = true
-					matches.append(entry)
+	var matches := _archive_vfs.lookup(filename, archive_hint)
 	if matches.is_empty():
-		if not archive_hint.is_empty() and saw_candidate:
-			last_error = "VFS 归档提示与条目候选不匹配: %s (%s)" % [filename, archive_hint]
-		else:
-			last_error = "VFS entry not found: %s" % filename
+		last_error = _archive_vfs.last_error
 	return matches
 
 
@@ -3388,30 +4029,14 @@ func find_vfs_entry(filename: String, archive_hint: String = "") -> Dictionary:
 
 
 func _read_vfs_candidate(entry: Dictionary) -> Dictionary:
-	var reader: NoaArchiveReader = entry.get("reader")
-	if reader == null:
-		return {"ok": false, "error": "VFS 候选没有有效归档读取器。"}
-	var result: Dictionary = reader.read_entry(int(entry.get("index", -1)))
-	if result.get("ok", false):
-		result["archive"] = str(entry.get("archive", ""))
-		result["entry_name"] = str(entry.get("entry_name", ""))
-		result["entry_index"] = int(entry.get("index", -1))
-		result["cache_key"] = _vfs_cache_key(entry)
-	return result
+	return _archive_vfs.read_candidate(entry)
 
 
 func read_vfs_entry(filename: String, archive_hint: String = "") -> Dictionary:
-	var entries := find_vfs_entries(filename, archive_hint)
-	if entries.is_empty():
-		return {"ok": false, "error": last_error if not last_error.is_empty() else "VFS entry not found: %s" % filename}
-	var last_read_error := ""
-	for entry in entries:
-		var result := _read_vfs_candidate(entry)
-		if result.get("ok", false):
-			return result
-		last_read_error = str(result.get("error", "VFS candidate read failed"))
-	last_error = last_read_error
-	return {"ok": false, "error": last_read_error}
+	var result := _archive_vfs.read(filename, archive_hint)
+	if not result.get("ok", false):
+		last_error = _archive_vfs.last_error
+	return result
 
 
 func get_save_path(filename: String) -> String:
@@ -3419,17 +4044,17 @@ func get_save_path(filename: String) -> String:
 
 
 func get_thumbnail_path(filename: String) -> String:
-	var save_path := get_save_path(filename)
-	var thumbnail_document := _read_thumbnail_document(save_path)
-	if thumbnail_document.get("ok", false):
-		var document: Dictionary = thumbnail_document["document"]
-		if document.has("thumbnail_file"):
-			var referenced_file := str(document.get("thumbnail_file", ""))
-			if referenced_file.is_empty():
-				return ""
-			if not _is_safe_thumbnail_filename(referenced_file):
-				return ""
-			return save_dir.path_join(referenced_file)
+	var thumbnail_document := _read_thumbnail_document(get_save_path(filename))
+	var document: Dictionary = thumbnail_document["document"] if thumbnail_document.get("ok", false) else {}
+	return _thumbnail_path_in_document(filename, document)
+
+
+func _thumbnail_path_in_document(filename: String, document: Dictionary) -> String:
+	if document.has("thumbnail_file"):
+		var referenced_file := str(document.get("thumbnail_file", ""))
+		if referenced_file.is_empty() or not _is_safe_thumbnail_filename(referenced_file):
+			return ""
+		return save_dir.path_join(referenced_file)
 	return _legacy_thumbnail_path(filename)
 
 
@@ -3458,6 +4083,26 @@ func _is_story_save(path: String) -> bool:
 	return filename == "qsave.dat" or (filename.length() == 11 and filename.begins_with("save") and filename.ends_with(".dat") and filename.substr(4, 3).is_valid_int())
 
 
+func _requires_story_resume_cursor(path: String, target_obj: Variant, vm: RefCounted) -> bool:
+	if not _is_story_save(path) or vm == null:
+		return false
+	var story_functions: Variant = vm.get("functions")
+	var globals_by_name: Variant = vm.get("globals_by_name")
+	return (
+		story_functions is Dictionary
+		and story_functions.has("ScenarioLoop")
+		and globals_by_name is Dictionary
+		and globals_by_name.get("scObj", null) == target_obj
+	)
+
+
+func _has_valid_story_resume_cursor(instance: Variant) -> bool:
+	if not instance is Object or not instance.has_method("get_field"):
+		return false
+	var scenario_call: Variant = instance.call("get_field", "scenarioCall")
+	return scenario_call is String and not scenario_call.is_empty()
+
+
 func is_file_existing(filename: String) -> bool:
 	if filename.is_empty():
 		return false
@@ -3479,7 +4124,37 @@ func is_file_existing(filename: String) -> bool:
 
 
 
+func _prepare_form_image_batch(sources: PackedStringArray, archive_hint: String) -> Dictionary:
+	var batch := FormImageDecodeBatch.new()
+	var seen := {}
+	for filename: String in sources:
+		if seen.size() >= FormImageDecodeBatch.MAX_JOBS:
+			break
+		var norm := _normalize_vfs_path(filename)
+		if not norm.ends_with(".eri"):
+			continue
+		# Only the first serial candidate is speculative. If probing or
+		# decoding fails the ordinary lookup and fallback order are unchanged.
+		var matches := _archive_vfs.lookup(norm, archive_hint)
+		if matches.is_empty():
+			continue
+		var candidate := matches[0]
+		var key := _vfs_cache_key(candidate)
+		if seen.has(key) or image_cache.has(key):
+			continue
+		seen[key] = true
+		var reader: NoaArchiveReader = candidate.get("reader")
+		if reader != null:
+			var cap := FormImageDecodeBatch.MAX_ENTRY_BYTES
+			batch.maybe_add(key, reader.read_stored_entry(int(candidate.get("index", -1)), cap, cap))
+	return batch.run()
+
+
 func load_image(filename: String, archive_hint: String = "") -> Dictionary:
+	return _load_image_internal(filename, archive_hint, {})
+
+
+func _load_image_internal(filename: String, archive_hint: String, prepared: Dictionary) -> Dictionary:
 	var save_image_name := filename.get_file()
 	var save_image_stem := save_image_name.get_basename().to_lower()
 	if save_image_name.get_extension().to_lower() == "dat" and save_image_stem.begins_with("save"):
@@ -3514,11 +4189,13 @@ func load_image(filename: String, archive_hint: String = "") -> Dictionary:
 			image_cache_lru.erase(cache_key)
 			image_cache_lru.append(cache_key)
 			return item.duplicate()
-		var entry_res := _read_vfs_candidate(entry)
-		if not entry_res.get("ok", false):
-			candidate_error = str(entry_res.get("error", "VFS image candidate read failed"))
-			continue
-		var dec_res := EriDecoder.decode(entry_res["data"])
+		var dec_res: Dictionary = prepared.get(cache_key, {})
+		if dec_res.is_empty():
+			var entry_res := _read_vfs_candidate(entry)
+			if not entry_res.get("ok", false):
+				candidate_error = str(entry_res.get("error", "VFS image candidate read failed"))
+				continue
+			dec_res = EriDecoder.decode(entry_res["data"])
 		if not dec_res.get("ok", false):
 			candidate_error = str(dec_res.get("error", "ERI image decode failed"))
 			continue
@@ -3644,7 +4321,7 @@ func resolve_audio_channel(name: String, archive_hint: String = "") -> String:
 
 func get_cursor_position() -> Vector2i:
 	if command_cursor_override_valid:
-		var now_usec := Time.get_ticks_usec()
+		var now_usec := runtime_monotonic_usec()
 		if now_usec <= command_cursor_override_expires_usec:
 			var position := command_cursor_override
 			clear_command_cursor_override()
@@ -3709,7 +4386,7 @@ func _make_audio_lane_stream(source: AudioStreamWAV, lane: int) -> AudioStreamWA
 	return result
 
 
-func play_audio_stream(stream: AudioStreamWAV, name: String, channel_hint: String = "", start_frame: int = 0, repeat: bool = false, channel_default_loop: bool = true, end_frame: int = -1, rewind_frame: int = -1, play_type: int = -2, resource_volume: float = 1.0, resource_volume_right: float = -1.0) -> bool:
+func play_audio_stream(stream: AudioStreamWAV, name: String, channel_hint: String = "", start_frame: int = 0, repeat: bool = false, channel_default_loop: bool = true, end_frame: int = -1, rewind_frame: int = -1, play_type: int = -2, resource_volume: float = 1.0, resource_volume_right: float = -1.0, owner_id: int = 0) -> bool:
 	if stream == null:
 		_audio_error("音频流为空: %s" % name)
 		return false
@@ -3770,6 +4447,7 @@ func play_audio_stream(stream: AudioStreamWAV, name: String, channel_hint: Strin
 			right_player.stream = null
 	player.stream_paused = false
 	player.set_meta("csx_audio_name", name.to_lower())
+	player.set_meta("csx_audio_owner", owner_id)
 	if play_type == -2:
 		play_type = _default_audio_play_type(channel)
 	player.set_meta("csx_play_type", play_type)
@@ -3886,9 +4564,26 @@ func _stop_channel_players(channel: String) -> void:
 		right_player.set_meta("csx_dual_channel", false)
 
 
-func stop_audio(name: String, channel_hint: String = "") -> bool:
+func _owned_audio_player(name: String, channel_hint: String, owner_id: int) -> AudioStreamPlayer:
 	var channel := channel_hint.strip_edges().to_lower() if not channel_hint.strip_edges().is_empty() else resolve_audio_channel(name)
 	var player := _audio_player_for_channel(channel)
+	if player == null or int(player.get_meta("csx_audio_owner", 0)) != owner_id or player.get_meta("csx_audio_name", "") != name.to_lower():
+		return null
+	return player
+
+
+func is_owned_audio_playing(name: String, channel_hint: String, owner_id: int) -> bool:
+	if owner_id == 0 or runtime_shutdown:
+		return false
+	var player := _owned_audio_player(name, channel_hint, owner_id)
+	return player != null and player.playing and not player.stream_paused
+
+
+func stop_audio(name: String, channel_hint: String = "", owner_id: int = 0) -> bool:
+	var channel := channel_hint.strip_edges().to_lower() if not channel_hint.strip_edges().is_empty() else resolve_audio_channel(name)
+	var player := _audio_player_for_channel(channel) if owner_id == 0 else _owned_audio_player(name, channel_hint, owner_id)
+	if player == null and owner_id != 0:
+		return false
 	if player == null:
 		_audio_error("无法停止未知音频声道 '%s' (resource: %s)" % [channel, name])
 		return false
@@ -3911,9 +4606,9 @@ func stop_audio(name: String, channel_hint: String = "") -> bool:
 	return true
 
 
-func pause_audio(name: String, channel_hint: String = "") -> bool:
+func pause_audio(name: String, channel_hint: String = "", owner_id: int = 0) -> bool:
 	var channel := channel_hint.strip_edges().to_lower() if not channel_hint.strip_edges().is_empty() else resolve_audio_channel(name)
-	var player := _audio_player_for_channel(channel)
+	var player := _audio_player_for_channel(channel) if owner_id == 0 else _owned_audio_player(name, channel_hint, owner_id)
 	if player == null or not player.playing or player.get_meta("csx_audio_name", "") != name.to_lower():
 		last_error = "无法暂停当前未播放的音频声道: %s (%s)" % [channel, name]
 		return false
@@ -3924,9 +4619,9 @@ func pause_audio(name: String, channel_hint: String = "") -> bool:
 	return true
 
 
-func resume_audio(name: String, channel_hint: String = "") -> bool:
+func resume_audio(name: String, channel_hint: String = "", owner_id: int = 0) -> bool:
 	var channel := channel_hint.strip_edges().to_lower() if not channel_hint.strip_edges().is_empty() else resolve_audio_channel(name)
-	var player := _audio_player_for_channel(channel)
+	var player := _audio_player_for_channel(channel) if owner_id == 0 else _owned_audio_player(name, channel_hint, owner_id)
 	if player == null or player.stream == null or player.get_meta("csx_audio_name", "") != name.to_lower():
 		last_error = "无法恢复未初始化的音频声道: %s (%s)" % [channel, name]
 		return false
@@ -3939,9 +4634,9 @@ func resume_audio(name: String, channel_hint: String = "") -> bool:
 	return false
 
 
-func get_audio_position_frames(name: String, channel_hint: String = "") -> int:
+func get_audio_position_frames(name: String, channel_hint: String = "", owner_id: int = 0) -> int:
 	var channel := channel_hint.strip_edges().to_lower() if not channel_hint.strip_edges().is_empty() else resolve_audio_channel(name)
-	var player := _audio_player_for_channel(channel)
+	var player := _audio_player_for_channel(channel) if owner_id == 0 else _owned_audio_player(name, channel_hint, owner_id)
 	if player == null or not player.playing or not player.stream is AudioStreamWAV or player.get_meta("csx_audio_name", "") != name.to_lower():
 		return -1
 	return roundi(player.get_playback_position() * player.stream.mix_rate)
@@ -3977,7 +4672,7 @@ func _default_audio_play_type(channel: String) -> int:
 func set_resource_audio_volume(channel: String, resource_volume: float, resource_volume_right: float = -1.0, play_type: int = -2, resource_name: String = "") -> bool:
 	if play_type == -2:
 		play_type = _default_audio_play_type(channel)
-	var factor := float(audio_total_volumes.get(play_type, 1.0)) if play_type in [0, 1, 2, 3] else 1.0
+	var factor := _effective_audio_category_gain(play_type)
 	var player := _audio_player_for_channel(channel)
 	if player == null:
 		return false
@@ -4049,7 +4744,7 @@ func ensure_dual_channel_playback(channel: String) -> bool:
 		right_player.play(float(position) / source.mix_rate)
 		player.stream_paused = was_paused
 		right_player.stream_paused = was_paused
-	var factor := float(audio_total_volumes.get(play_type, 1.0)) if play_type in [0, 1, 2, 3] else 1.0
+	var factor := _effective_audio_category_gain(play_type)
 	_set_audio_player_volume(player, left_volume * factor)
 	_set_audio_player_volume(right_player, right_volume * factor)
 	return true
@@ -4075,13 +4770,31 @@ func set_audio_total_volume(play_type: int, linear_volume: float) -> bool:
 	if play_type not in [0, 1, 2, 3]:
 		return true # Entis treats unknown total-volume selectors as unity/no-op.
 	audio_total_volumes[play_type] = volume
+	_refresh_audio_category_gain(play_type)
+	return true
+
+
+func set_project_audio_muted(play_type: int, muted: bool) -> void:
+	if play_type not in [0, 1, 2, 3] or bool(project_audio_mutes.get(play_type, false)) == muted:
+		return
+	if muted:
+		project_audio_mutes[play_type] = true
+	else:
+		project_audio_mutes.erase(play_type)
+	_refresh_audio_category_gain(play_type)
+
+
+func _effective_audio_category_gain(play_type: int) -> float:
+	return 0.0 if bool(project_audio_mutes.get(play_type, false)) else float(audio_total_volumes.get(play_type, 1.0))
+
+
+func _refresh_audio_category_gain(play_type: int) -> void:
 	for channel in ["bgm", "env_se", "se", "voice", "system"]:
 		var player := _audio_player_for_channel(channel)
 		if player != null and player.stream != null and int(player.get_meta("csx_play_type", -1)) == play_type:
 			var resource_volume_left := float(player.get_meta("csx_resource_volume_left", player.get_meta("csx_resource_volume", 1.0)))
 			var resource_volume_right := float(player.get_meta("csx_resource_volume_right", resource_volume_left))
 			set_resource_audio_volume(channel, resource_volume_left, resource_volume_right, play_type, str(player.get_meta("csx_audio_name", "")))
-	return true
 
 
 func get_audio_channel_volume(channel: String) -> float:
@@ -4121,7 +4834,8 @@ func call_host_function(func_name: String, args: Array, vm: RefCounted) -> Dicti
 			if auto_advance:
 				virtual_time_ms += 100
 				return {"handled": true, "result": virtual_time_ms}
-			return {"handled": true, "result": Time.get_ticks_msec()}
+			@warning_ignore("integer_division")
+			return {"handled": true, "result": runtime_monotonic_usec() / 1000}
 		"GetLocalTime":
 			var dt := Time.get_datetime_dict_from_system()
 			var time_obj: Variant = null
@@ -4182,6 +4896,8 @@ func call_host_function(func_name: String, args: Array, vm: RefCounted) -> Dicti
 		"HitWait":
 			return {"handled": true, "result": 0}
 		"UpdateWindow", "Window::UpdateWindow":
+			if not runtime_shutdown:
+				runtime_redraw_revision += 1
 			return {"handled": true, "result": 0}
 		"IsLoad":
 			return {"handled": true, "result": 0}
@@ -4199,6 +4915,10 @@ func call_host_function(func_name: String, args: Array, vm: RefCounted) -> Dicti
 				pending_confirmation_active = true
 				pending_confirmation_prompt = str(args[0]) if not args.is_empty() else "确定要继续吗？"
 				return {"handled": true, "deferred": true}
+			# The normal frontend resolves Confirm in the original game's CSX.
+			# A missing external provider is neither consent nor a VM wait.
+			if get_signal_connection_list("confirmation_requested").is_empty():
+				report_unsupported("external Confirm without an authored CSX function or explicit provider")
 			return {"handled": true, "result": 0}
 		"PlayBgm", "RestartBgm", "ScRestartBgm", "ScPlayBgm":
 			if args.size() > 0:
@@ -4270,7 +4990,7 @@ func save_thumbnail(filename: String, spr: Variant, w: int = 120, h: int = 90) -
 			return false
 	document["thumbnail_file"] = thumbnail_file
 	document["thumbnail_sha256"] = thumbnail_hash
-	var encoded_document := JSON.stringify(document)
+	var encoded_document := JSON.stringify(document, "", true, true)
 	if encoded_document.to_utf8_buffer().size() > MAX_SAVE_DOCUMENT_BYTES or not write_save_atomically(save_path, encoded_document):
 		if not thumbnail_file.is_empty():
 			DirAccess.remove_absolute(ProjectSettings.globalize_path(save_dir.path_join(thumbnail_file)))
@@ -4280,8 +5000,8 @@ func save_thumbnail(filename: String, spr: Variant, w: int = 120, h: int = 90) -
 
 
 func _make_thumbnail_png(spr: Variant, w: int, h: int) -> Dictionary:
-	if w <= 0 or h <= 0:
-		return {"ok": false, "error": "缩略图尺寸必须为正数。"}
+	if not _thumbnail_dimensions_allowed(w, h):
+		return {"ok": false, "error": "缩略图尺寸超出允许范围。"}
 	var img: Image = null
 	if spr is HostSprite and spr.texture != null:
 		img = spr.texture.get_image()
@@ -4294,8 +5014,8 @@ func _make_thumbnail_png(spr: Variant, w: int, h: int) -> Dictionary:
 	var copy := img.duplicate()
 	copy.resize(w, h, Image.INTERPOLATE_BILINEAR)
 	var png_bytes: PackedByteArray = copy.save_png_to_buffer()
-	if png_bytes.is_empty():
-		return {"ok": false, "error": "Godot 无法编码存档缩略图。"}
+	if png_bytes.is_empty() or png_bytes.size() > MAX_THUMBNAIL_BYTES:
+		return {"ok": false, "error": "Godot 无法编码存档缩略图或输出超出限制。"}
 	return {"ok": true, "has_image": true, "bytes": png_bytes}
 
 
@@ -4424,28 +5144,35 @@ func is_thumbnail_current(filename: String) -> bool:
 		return false
 	var document: Dictionary = thumbnail_document["document"]
 	var thumbnail_path := get_thumbnail_path(filename)
-	if not document.has("thumbnail_sha256"):
-		if thumbnail_path.is_empty():
-			return true
-		var legacy_read := _read_bounded_thumbnail(thumbnail_path)
-		return bool(legacy_read.get("ok", false)) # Legacy metadata has no hash; still bound the PNG before use.
+	var has_expected_hash := document.has("thumbnail_sha256")
 	var expected_hash := str(document.get("thumbnail_sha256", ""))
-	if expected_hash.is_empty():
+	if has_expected_hash and expected_hash.is_empty():
 		return thumbnail_path.is_empty() or not FileAccess.file_exists(thumbnail_path)
+	if thumbnail_path.is_empty():
+		return not has_expected_hash
 	var thumbnail_data := _read_bounded_thumbnail(thumbnail_path)
 	if not thumbnail_data.get("ok", false):
 		return false
-	return _sha256_bytes(thumbnail_data.get("data", PackedByteArray())) == expected_hash
-
+	if has_expected_hash and _sha256_bytes(thumbnail_data["data"]) != expected_hash:
+		return false
+	# A matching digest proves byte identity, not that those bytes are decodable.
+	return bool(_decode_thumbnail_png(thumbnail_data).get("ok", false))
 
 func load_thumbnail_image(filename: String) -> Dictionary:
-	var thumbnail_path := get_thumbnail_path(filename)
-	if thumbnail_path.is_empty():
-		return {"ok": false, "error": "存档没有缩略图。"}
-	var thumbnail_document := _read_thumbnail_document(get_save_path(filename))
+	var primary := get_save_path(filename)
+	if _is_story_save(primary) and (_is_native_context_file(primary) or _is_native_context_file(primary + ".bak")):
+		var snapshot := read_save_snapshot(primary)
+		if snapshot.get("format") == "cotomi":
+			return NativeSaveContext.read_thumbnail(snapshot["path"])
+	# Resolve the thumbnail filename and expected digest from the same
+	# committed manifest. Paging no longer reads/parses each save twice.
+	var thumbnail_document := _read_thumbnail_document(primary)
 	if not thumbnail_document.get("ok", false):
 		return {"ok": false, "error": "缩略图清单无效。"}
 	var document: Dictionary = thumbnail_document["document"]
+	var thumbnail_path := _thumbnail_path_in_document(filename, document)
+	if thumbnail_path.is_empty():
+		return {"ok": false, "error": "存档没有缩略图。"}
 	var thumbnail_data := _read_bounded_thumbnail(thumbnail_path)
 	if not thumbnail_data.get("ok", false):
 		return thumbnail_data
@@ -4453,12 +5180,18 @@ func load_thumbnail_image(filename: String) -> Dictionary:
 		var expected_hash := str(document.get("thumbnail_sha256", ""))
 		if expected_hash.is_empty() or _sha256_bytes(thumbnail_data["data"]) != expected_hash:
 			return {"ok": false, "error": "缩略图哈希与存档清单不匹配。"}
+	return _decode_thumbnail_png(thumbnail_data)
+
+
+func _decode_thumbnail_png(thumbnail_data: Dictionary) -> Dictionary:
 	var image := Image.new()
 	var decode_error := image.load_png_from_buffer(thumbnail_data["data"])
 	if decode_error != OK:
 		return {"ok": false, "error": "PNG 缩略图解码失败: %s" % error_string(decode_error)}
 	if not _thumbnail_dimensions_allowed(image.get_width(), image.get_height()):
 		return {"ok": false, "error": "缩略图解码尺寸超过限制。"}
+	if image.get_width() != int(thumbnail_data["width"]) or image.get_height() != int(thumbnail_data["height"]):
+		return {"ok": false, "error": "PNG 缩略图解码尺寸与文件头不一致。"}
 	return {"ok": true, "image": image}
 
 
@@ -4466,27 +5199,14 @@ func _read_bounded_thumbnail(path: String) -> Dictionary:
 	var read_result: Dictionary = BoundedFileReader.read(path, MAX_THUMBNAIL_BYTES)
 	if not read_result.get("ok", false):
 		return read_result
-	var bytes: PackedByteArray = read_result["data"]
-	if bytes.size() < 24 or bytes.slice(0, 8) != PackedByteArray([137, 80, 78, 71, 13, 10, 26, 10]):
-		return {"ok": false, "error": "缩略图不是有效 PNG 文件。"}
-	if _read_png_u32(bytes, 8) != 13 or bytes.slice(12, 16).get_string_from_ascii() != "IHDR":
-		return {"ok": false, "error": "PNG 缩略图缺少规范 IHDR 头。"}
-	var width := _read_png_u32(bytes, 16)
-	var height := _read_png_u32(bytes, 20)
-	if not _thumbnail_dimensions_allowed(width, height):
-		return {"ok": false, "error": "PNG 缩略图声明尺寸超过限制 (%d x %d)。" % [width, height]}
-	return {"ok": true, "data": bytes, "width": width, "height": height}
-
-
-func _read_png_u32(bytes: PackedByteArray, offset: int) -> int:
-	return (int(bytes[offset]) << 24) | (int(bytes[offset + 1]) << 16) | (int(bytes[offset + 2]) << 8) | int(bytes[offset + 3])
+	return SaveThumbnailPng.inspect(read_result["data"], MAX_THUMBNAIL_DIMENSION, MAX_THUMBNAIL_PIXELS)
 
 
 func _thumbnail_dimensions_allowed(width: int, height: int) -> bool:
 	return width > 0 and height > 0 and width <= MAX_THUMBNAIL_DIMENSION and height <= MAX_THUMBNAIL_DIMENSION and width <= MAX_THUMBNAIL_PIXELS / height
-func save_object_file(filename: String, obj: Variant) -> bool:
+func save_object_file(filename: String, obj: Variant, captured_thumbnail: Dictionary = {}) -> bool:
 	var sp := get_save_path(filename)
-	var thumbnail_data := _make_thumbnail_png(null, 120, 90)
+	var thumbnail_data := _make_thumbnail_png(null, 120, 90) if captured_thumbnail.is_empty() else captured_thumbnail
 	if not thumbnail_data.get("ok", false):
 		last_error = "无法生成存档缩略图: %s" % thumbnail_data.get("error", "未知错误")
 		return false
@@ -4512,7 +5232,7 @@ func save_object_file(filename: String, obj: Variant) -> bool:
 		"thumbnail_sha256": thumbnail_hash,
 		"payload": s_data
 	}
-	var json_str := JSON.stringify(document)
+	var json_str := JSON.stringify(document, "", true, true)
 	if json_str.to_utf8_buffer().size() > MAX_SAVE_DOCUMENT_BYTES:
 		if not thumbnail_file.is_empty():
 			DirAccess.remove_absolute(ProjectSettings.globalize_path(save_dir.path_join(thumbnail_file)))
@@ -4528,8 +5248,39 @@ func save_object_file(filename: String, obj: Variant) -> bool:
 	return true
 
 
+# Recognize the observed original format before any project JSON write/rename,
+# including damaged containers that still identify themselves as native saves.
+func _is_native_context_file(path: String) -> bool:
+	var file := FileAccess.open(path, FileAccess.READ)
+	if file == null or file.get_length() < 35:
+		return false
+	var length := file.get_length()
+	var header := file.get_buffer(35)
+	if _is_native_context_header(header):
+		return true
+	if header.size() != 35 or header[0] != 0x42 or header[1] != 0x4d:
+		return false
+	# Native Story slots start with a BMP thumbnail. Its bfSize field gives
+	# the exact context boundary; do not scan arbitrary thumbnail bytes.
+	var context_offset := header.decode_u32(2)
+	var pixel_offset := header.decode_u32(10)
+	var dib_size := header.decode_u32(14)
+	if dib_size < 12 or pixel_offset < 14 + dib_size or context_offset <= pixel_offset or context_offset > length - 35:
+		return false
+	file.seek(context_offset)
+	return _is_native_context_header(file.get_buffer(35))
+
+
+static func _is_native_context_header(header: PackedByteArray) -> bool:
+	return header.size() == 35 and header.slice(0, 8).hex_encode() == "456e7469731a0000" and header.slice(16).get_string_from_ascii() == "cotomi context file"
+
+
 func write_save_atomically(save_path: String, content: String) -> bool:
 	var absolute_save := ProjectSettings.globalize_path(save_path)
+	for path: String in [absolute_save, absolute_save + ".bak", absolute_save + ".tmp", absolute_save + ".bak.tmp"]:
+		if _is_native_context_file(path):
+			last_error = "拒绝覆盖原版 Cotomi 存档或恢复副本；请使用独立目录。"
+			return false
 	var directory := absolute_save.get_base_dir()
 	if not DirAccess.dir_exists_absolute(directory):
 		var error := DirAccess.make_dir_recursive_absolute(directory)
@@ -4607,7 +5358,24 @@ func load_object_file(filename: String, target_obj: Variant, vm: RefCounted = nu
 	var saw_document := false
 	var failures: Array[String] = []
 	for candidate_path in candidate_paths:
-		var payload: Variant = _read_save_payload(candidate_path)
+		var payload: Variant
+		var original := _is_native_context_file(candidate_path)
+		if original:
+			saw_document = true
+			if candidate_path not in [sp, sp + ".bak"]:
+				continue
+			var native := _read_native_save_payload(candidate_path)
+			if not native.get("ok", false):
+				failures.append("%s: %s" % [candidate_path, native.get("error", "无效的 Cotomi 存档")])
+				continue
+			payload = native["payload"]
+			if _is_story_save(candidate_path) and _requires_story_resume_cursor(candidate_path, target_obj, vm):
+				var cursor: String = payload["fields"]["scenarioCall"]
+				if not vm.get("functions").has("sc" + cursor):
+					failures.append("%s: 原版存档剧情入口不在当前游戏脚本中" % candidate_path)
+					continue
+		else:
+			payload = _read_save_payload(candidate_path)
 		if payload == null:
 			continue
 		saw_document = true
@@ -4625,6 +5393,9 @@ func load_object_file(filename: String, target_obj: Variant, vm: RefCounted = nu
 		var staged: Variant = deserialize_into(null, payload, vm, restore_context)
 		if staged == null or not str(restore_context.get("error", "")).is_empty():
 			failures.append("%s: %s" % [candidate_path, str(restore_context.get("error", "未知反序列化错误"))])
+			continue
+		if _requires_story_resume_cursor(candidate_path, target_obj, vm) and not _has_valid_story_resume_cursor(staged):
+			failures.append("%s: Story resume cursor is missing or empty" % candidate_path)
 			continue
 		_rebind_staged_root(staged, target_obj)
 		if not _commit_staged_root(target_obj, staged):
@@ -4699,6 +5470,7 @@ func _commit_staged_root(target: Variant, staged: Variant) -> bool:
 		destination.animation_turn_sequence = source.animation_turn_sequence
 		destination.animation_rewind_sequence = source.animation_rewind_sequence
 		destination.animation_view_frame = source.animation_view_frame
+		destination.invalidate_activation_lease()
 		destination.is_activating = source.is_activating
 		destination.activation_duration_ms = source.activation_duration_ms
 		destination.activation_elapsed_ms = source.activation_elapsed_ms
@@ -4721,6 +5493,11 @@ func _commit_staged_root(target: Variant, staged: Variant) -> bool:
 		destination.is_message_sprite = source.is_message_sprite
 		destination.font_bordering = source.font_bordering
 		destination.message_cursor_position = source.message_cursor_position
+		destination.message_origin = source.message_origin
+		destination.message_retained_runs = source.message_retained_runs.duplicate(true)
+		destination.message_paint_revision += 1
+		destination._message_position_pending = false
+		destination._message_run_style = source.message_style.duplicate(true)
 		destination.fields = source.fields
 		destination.image = source.image
 		destination.texture = source.texture
@@ -4736,6 +5513,7 @@ func _commit_staged_root(target: Variant, staged: Variant) -> bool:
 		if destination.alpha_resource != null and destination.alpha_resource.host == null:
 			destination.alpha_resource.host = runtime_host
 		destination.button_image_sources = source.button_image_sources
+		destination.button_extra_textures = source.button_extra_textures
 		destination.host = runtime_host
 		destination.detach_all_sprites()
 		destination.children = source.children
@@ -4768,10 +5546,15 @@ func _commit_staged_root(target: Variant, staged: Variant) -> bool:
 		destination.entry_index = source.entry_index
 		destination.unpacked_size = source.unpacked_size
 		destination.payload_offset = source.payload_offset
+		destination._playback_bound = false
 		destination.is_playing = source.is_playing
 		destination.current_position = source.current_position
 		destination.playback_end_frame = source.playback_end_frame
 		destination.playback_rewind_frame = source.playback_rewind_frame
+		destination.rewinding_portion_configured = source.rewinding_portion_configured
+		destination.configured_rewind_frame = source.configured_rewind_frame
+		destination.configured_end_frame = source.configured_end_frame
+		destination.configured_repeat = source.configured_repeat
 		destination.is_repeating = source.is_repeating
 		destination.use_channel_default_loop = source.use_channel_default_loop
 		destination.volume_left = source.volume_left
@@ -4785,8 +5568,9 @@ func _commit_staged_root(target: Variant, staged: Variant) -> bool:
 		destination.audio_channel = source.audio_channel
 		destination.image = source.image
 		destination.texture = source.texture
-		destination.image_frames = source.image_frames
-		destination.image_frame_sequence = source.image_frame_sequence
+		# Keep resource-owned containers; retain existing Image/Texture objects.
+		destination.image_frames = source.image_frames.duplicate()
+		destination.image_frame_sequence = source.image_frame_sequence.duplicate()
 		destination.image_total_time_ms = source.image_total_time_ms
 		destination.host = runtime_host
 		return true
@@ -4915,18 +5699,51 @@ func _register_restored_runtime_bindings(value: Variant, visited: Array) -> void
 		_register_restored_runtime_bindings(value.fields, visited)
 
 
-func read_save_snapshot(path: String, allow_backup: bool = true, object_only: bool = false) -> Dictionary:
+func read_save_snapshot(path: String, allow_backup: bool = true, object_only: bool = false, include_native: bool = true) -> Dictionary:
 	if path.is_empty():
 		return {}
 	var payload: Variant = _read_save_payload(path)
+	var format := "json"
+	if payload == null and include_native and _is_native_context_file(path):
+		var native := _read_native_save_payload(path)
+		if native.get("ok", false):
+			payload = native["payload"]
+			format = "cotomi"
 	if payload != null and (not object_only or payload is Dictionary):
-		return {"path": path, "payload": payload}
+		return {"path": path, "payload": payload, "format": format}
 	if allow_backup:
-		return read_save_snapshot(path + ".bak", false, object_only)
+		return read_save_snapshot(path + ".bak", false, object_only, include_native)
 	return {}
 
 
+func _read_native_save_payload(path: String) -> Dictionary:
+	var filename := path.get_file().trim_suffix(".bak").to_lower()
+	var story := _is_story_save(path)
+	var expected_class := "ScenarioObject" if story else ""
+	if filename == "system.dat":
+		expected_class = "SystemObject"
+	elif filename == "config.dat":
+		expected_class = "ConfigDataBase"
+	if expected_class.is_empty():
+		return {"ok": false, "error": "不是已验证的原版存档类型"}
+	var parsed := NativeSaveContext.read(path)
+	if not parsed.get("ok", false):
+		return parsed
+	var payload: Dictionary = parsed["payload"]
+	if payload["class_name"] != expected_class or not _validate_save_graph(payload):
+		return {"ok": false, "error": "原版存档对象类型或字段结构无效"}
+	if story:
+		var fields: Dictionary = payload["fields"]
+		var cursor: Variant = fields.get("scenarioCall")
+		var step: Variant = fields.get("hitretCount")
+		if not cursor is String or cursor.is_empty() or not step is Dictionary or step.get("__type__") != "Integer" or int(step["value"]) < 0:
+			return {"ok": false, "error": "原版剧情续玩位置无效"}
+	return parsed
+
+
 func _read_save_payload(sp: String) -> Variant:
+	if _is_native_context_file(sp):
+		return null
 	var f := FileAccess.open(sp, FileAccess.READ)
 	if f == null:
 		return null
@@ -5255,6 +6072,14 @@ func _validate_save_graph_node(value: Variant, depth: int, state: Dictionary) ->
 				for field_name in ["volume_left", "volume_right"]:
 					if value.has(field_name) and not _is_save_number(value[field_name]):
 						return false
+				if value.has("rewinding_portion"):
+					var portion: Variant = value["rewinding_portion"]
+					if not portion is Dictionary or portion.size() != 3:
+						return false
+					if not _is_save_integer(portion.get("rewind")) or not _is_save_integer(portion.get("end")) or not portion.get("repeat") is bool:
+						return false
+					if int(portion["rewind"]) < 0 or int(portion["rewind"]) >= int(portion["end"]):
+						return false
 				if value.has("play_type") and (
 						not _is_save_integer(value["play_type"])
 						or int(value["play_type"]) not in [AUDIO_PLAY_TYPE_DEVICE, AUDIO_PLAY_TYPE_NONE, AUDIO_PLAY_TYPE_MUSIC, AUDIO_PLAY_TYPE_SOUND, AUDIO_PLAY_TYPE_VOICE, AUDIO_PLAY_TYPE_SYSTEM]
@@ -5512,7 +6337,7 @@ static func _serialize_value_checked(val: Variant, active_stack: Array, depth: i
 				"entry_index": resource.entry_index,
 				"unpacked_size": resource.unpacked_size,
 				"payload_offset": resource.payload_offset,
-				"is_playing": resource.is_playing,
+				"is_playing": resource.playback_state_for_snapshot(),
 				"position_frames": resource.get_playing_position(),
 				"playback_end_frame": resource.playback_end_frame,
 				"playback_rewind_frame": resource.playback_rewind_frame,
@@ -5526,6 +6351,8 @@ static func _serialize_value_checked(val: Variant, active_stack: Array, depth: i
 				"volume_envelope_elapsed_ms": resource.volume_envelope_elapsed_ms,
 				"fields": _serialize_value_checked(resource.fields, active_stack, depth + 1, state)
 			}
+			if resource.rewinding_portion_configured:
+				result["rewinding_portion"] = {"rewind": resource.configured_rewind_frame, "end": resource.configured_end_frame, "repeat": resource.configured_repeat}
 		elif val.get_script() != null and val.get("type_name") != null and val.get("fields") is Dictionary:
 			var serialized_fields: Dictionary = {}
 			for key in val.fields.keys():
@@ -5758,9 +6585,9 @@ static func deserialize_into(target: Variant, data: Variant, vm: RefCounted = nu
 			sprite.message_char_speed_ms = maxi(0, int(data.get("message_char_speed_ms", 0)))
 			sprite.message_fade_ms = maxi(0, int(data.get("message_fade_ms", 0)))
 			sprite.message_elapsed_ms = maxf(0.0, float(data.get("message_elapsed_ms", 0.0)))
+			sprite.is_message_sprite = bool(data.get("is_message_sprite", false))
 			sprite.message_visible_count = clampi(int(data.get("message_visible_count", sprite.display_text().length())), -1, sprite.display_text().length())
 			sprite.message_pending = bool(data.get("message_pending", false))
-			sprite.is_message_sprite = bool(data.get("is_message_sprite", false))
 			sprite.font_bordering = bool(data.get("font_bordering", false))
 			var cursor_position: Array = data.get("message_cursor_position", [0, 0])
 			sprite.message_cursor_position = Vector2i(int(cursor_position[0]), int(cursor_position[1])) if cursor_position.size() >= 2 else Vector2i.ZERO
@@ -5906,6 +6733,11 @@ static func deserialize_into(target: Variant, data: Variant, vm: RefCounted = nu
 			resource.current_position = int(data.get("position_frames", 0))
 			resource.playback_end_frame = int(data.get("playback_end_frame", -1))
 			resource.playback_rewind_frame = int(data.get("playback_rewind_frame", -1))
+			var portion: Variant = data.get("rewinding_portion", {})
+			resource.rewinding_portion_configured = portion is Dictionary and not portion.is_empty()
+			resource.configured_rewind_frame = int(portion.get("rewind", -1)) if portion is Dictionary else -1
+			resource.configured_end_frame = int(portion.get("end", -1)) if portion is Dictionary else -1
+			resource.configured_repeat = bool(portion.get("repeat", false)) if portion is Dictionary else false
 			resource.is_repeating = bool(data.get("is_repeating", false))
 			resource.use_channel_default_loop = bool(data.get("use_channel_default_loop", false))
 			resource.volume_left = clampf(float(data.get("volume_left", 1.0)), 0.0, 1.0)
@@ -5931,6 +6763,9 @@ static func deserialize_into(target: Variant, data: Variant, vm: RefCounted = nu
 					var sound_loaded := resource.load_sound(resource.name) != 0
 					if not sound_loaded and context.get("strict_resources", false):
 						_set_restore_error(context, "无法恢复 HostResource 音频 %s: %s" % [resource.name, resource_host.last_error])
+					if sound_loaded and resource.rewinding_portion_configured:
+						if resource.set_rewinding_portion(resource.configured_rewind_frame, resource.configured_end_frame, resource.configured_repeat) != 1:
+							_set_restore_error(context, "HostResource 的保存循环区间超出已恢复的音频流。")
 					if not data.has("position_frames") and resource.audio_stream != null:
 						var legacy_msec := float(data.get("current_position", 0))
 						resource.current_position = roundi(legacy_msec * resource.audio_stream.mix_rate / 1000.0)
@@ -6014,14 +6849,15 @@ static func _set_restore_error(context: Dictionary, message: String) -> void:
 
 
 static func _restore_sprite_button_images(sprite: HostSprite, context: Dictionary) -> void:
-	if sprite.button_image_sources.is_empty():
+	var extra: Variant = sprite.fields.get("extra_button_image_sources", {})
+	if sprite.button_image_sources.is_empty() and (not extra is Dictionary or extra.is_empty()):
 		return
 	if sprite.host == null:
 		if context.get("strict_resources", false):
 			_set_restore_error(context, "无法恢复 HostSprite 按钮图像：VM 未绑定 Host。")
 		return
-	for state_name in ["normal", "focus", "pushed", "disabled"]:
-		var descriptor: Variant = sprite.button_image_sources.get(state_name, {})
+	for state_name in ["normal", "focus", "pushed", "disabled"] + HostSprite.EXTRA_BUTTON_ART:
+		var descriptor: Variant = sprite.button_image_sources.get(state_name, {}) if state_name not in HostSprite.EXTRA_BUTTON_ART else (extra.get(state_name, {}) if extra is Dictionary else {})
 		if not descriptor is Dictionary or descriptor.is_empty():
 			continue
 		var filename := str(descriptor.get("filename", ""))
@@ -6051,6 +6887,8 @@ static func _restore_sprite_button_images(sprite: HostSprite, context: Dictionar
 			"disabled":
 				sprite.btn_disabled_img = restored_image
 				sprite.btn_disabled_tex = restored_texture
+			_:
+				sprite.button_extra_textures[state_name] = restored_texture
 	sprite.set_button_state(sprite.btn_state)
 
 

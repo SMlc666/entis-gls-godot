@@ -3,18 +3,29 @@ set -euo pipefail
 
 usage() {
   cat <<'EOF'
-Usage: run_native_real_resource_smokes.sh <original-game-directory>
+Usage: run_native_real_resource_smokes.sh [--profile-lifecycle | --ui-matrix] <original-game-directory>
 
 Runs the fixed real-resource native runtime smoke allowlist against an isolated,
 read-only staged copy of the game and Godot project. The original game directory
 is used only to validate/copy resources and compare before/after manifests.
+With --profile-lifecycle, replace the normal allowlist with bounded Story
+lifecycle rounds and report Godot memory counters plus Linux RSS/PSS samples.
+With --ui-matrix, run the original modal, focus, transition, and menu routes
+against the same guarded staged fixture.
 
-Set GODOT_BIN to select Godot 4.7, Y2K_RUN_PARENT to select a writable,
-disk-backed run-root parent under /home, Y2K_TEST_USER to select the unprivileged
-child user when run as root, and Y2K_KEEP_TEST_ARTIFACTS=1 to retain artifacts.
+Set GODOT_BIN to select Godot 4.7. Run roots default to disk-backed /home;
+Y2K_RUN_PARENT can explicitly select a writable, allowlisted disk directory
+outside the checkout, game, and temporary directories. Y2K_TEST_USER selects
+the unprivileged child when run as root; Y2K_KEEP_TEST_ARTIFACTS=1 retains artifacts.
 EOF
 }
 
+PROFILE_LIFECYCLE=false
+UI_MATRIX=false
+case "${1:-}" in
+  --profile-lifecycle) PROFILE_LIFECYCLE=true; shift ;;
+  --ui-matrix) UI_MATRIX=true; shift ;;
+esac
 if (($# != 1)); then
   usage >&2
   exit 2
@@ -310,7 +321,21 @@ GAME_COPY="$RUN_ROOT/game"
 PROJECT_COPY="$RUN_ROOT/project"
 cp -a --reflink=auto -- "$GAME_DIR" "$GAME_COPY"
 cp -a --reflink=auto -- "$PROJECT_DIR" "$PROJECT_COPY"
+if [[ -L "$PROJECT_COPY/.godot" ]]; then
+  echo "FAIL Staged .godot must not be a symlink" >&2
+  exit 2
+fi
+if [[ ! -f "$PROJECT_COPY/tools/bin/linux/libyzk_codec.so" ]]; then
+  echo "FAIL Build the Linux yzk_codec extension before running real-resource tests" >&2
+  exit 2
+fi
 mkdir -p "$PROJECT_COPY/.godot"
+# --script does not discover GDExtensions in a clean Godot checkout.
+# Initialize only the staged registry, replacing rather than following any
+# existing cache link. Original project/runtime files stay untouched.
+extension_registry="$(mktemp --tmpdir="$PROJECT_COPY/.godot" extension-list.XXXXXX)"
+printf '%s\n' 'res://tools/yzk_codec.gdextension' > "$extension_registry"
+mv -fT -- "$extension_registry" "$PROJECT_COPY/.godot/extension_list.cfg"
 chmod -R a+rX,a-w -- "$GAME_COPY" "$PROJECT_COPY"
 if [[ "$RUN_AS_UNPRIVILEGED" -eq 1 ]]; then
   chown -R "$TEST_UID:$TEST_GID" "$PROJECT_COPY/.godot"
@@ -361,11 +386,57 @@ if [[ "$RUN_AS_UNPRIVILEGED" -eq 1 ]]; then
 else
   printf 'RUNNER_SECURITY child_user=%s staged_game_readonly_by_mode=true staged_project_source_readonly_by_mode=true staged_godot_cache_writable=true source_metadata_guard=true; same-owner chmod is possible\n' "$(id -un)"
 fi
+if [[ "$PROFILE_LIFECYCLE" == true ]]; then
+  if ! command -v python3 >/dev/null 2>&1; then
+    echo "FAIL Python 3 is required for the lifecycle profiler" >&2
+    exit 2
+  fi
+  profile_report="$RUN_ROOT/reports/story-lifecycle-profile.log"
+  if run_as_test_user bash -c 'cd -- "$1" || exit 125; shift; exec "$@"' _ "$PROJECT_COPY" \
+      env HOME="$RUN_ROOT/home" TMPDIR="$RUN_ROOT/tmp" \
+      XDG_CONFIG_HOME="$RUN_ROOT/xdg-config" XDG_DATA_HOME="$RUN_ROOT/xdg-data" \
+      XDG_CACHE_HOME="$RUN_ROOT/xdg-cache" XDG_STATE_HOME="$RUN_ROOT/xdg-state" \
+      YOSUGA_GAME_DIR="$GAME_COPY" GODOT_SILENCE_ROOT_WARNING=1 PYTHONDONTWRITEBYTECODE=1 \
+      timeout --signal=TERM --kill-after=10s 330s \
+      python3 tests/profile_story_lifecycle.py "$GODOT_BIN" "$GAME_COPY" > "$profile_report" 2>&1; then
+    cat -- "$profile_report"
+    printf 'PASS isolated Story lifecycle profiling rounds.\n' >> "$RUN_ROOT/reports/summary.txt"
+    exit 0
+  else
+    profile_status=$?
+    cat -- "$profile_report" >&2
+    printf 'FAIL Story lifecycle profiler exited %d; report: %s\n' "$profile_status" "$profile_report" >&2
+    exit 1
+  fi
+fi
+
 tests=(native_title_player native_story_compositor native_story_selection native_story_config native_adv_screen_sprite mei_fullstream bustup)
+if [[ "$UI_MATRIX" == true ]]; then
+  tests=(native_modal_focus native_gallery_receiver_scope title_saveload native_scroll_appearance native_dialogue_reveal native_story_body_input native_story_history_scroll native_quick_load_mask native_save_slot_layout native_save_window_thumbnail native_save_scroll_position native_story_config story_window_frame_batch ui_route_config ui_route_save ui_route_load ui_route_history native_story_surface_contract native_runtime_replay native_authored_font native_window_cursor authored_group_mask_lr authored_group_mask_circle)
+fi
 status=0
 for name in "${tests[@]}"; do
   log="$RUN_ROOT/reports/$name.log"
   script="res://tests/${name}_smoke.gd"
+  declare -a extra_args=()
+  declare -a godot_args=()
+  route=""
+  if [[ "$UI_MATRIX" == true ]]; then
+    godot_args=(--max-fps 90)
+    case "$name" in
+      story_window_frame_batch) extra_args=(--measure-close) ;;
+      native_quick_load_mask) extra_args=(--title) ;;
+      authored_group_mask_lr) script=res://tests/native_authored_group_mask_smoke.gd; extra_args=(00_A001) ;;
+      authored_group_mask_circle) script=res://tests/native_authored_group_mask_smoke.gd; extra_args=(00_A003) ;;
+      ui_route_config) route=ID_CONFIG ;;
+      ui_route_save) route=ID_SAVE ;;
+      ui_route_load) route=ID_LOAD ;;
+      ui_route_history) route=ID_HISTORY ;;
+    esac
+    if [[ -n "$route" ]]; then
+      script="res://tests/native_story_menu_routing_smoke.gd"
+    fi
+  fi
   if ! : > "$log"; then
     echo "FAIL Could not create smoke log: $log" >&2
     exit 2
@@ -375,9 +446,9 @@ for name in "${tests[@]}"; do
       env HOME="$RUN_ROOT/home" TMPDIR="$RUN_ROOT/tmp" \
       XDG_CONFIG_HOME="$RUN_ROOT/xdg-config" XDG_DATA_HOME="$RUN_ROOT/xdg-data" \
       XDG_CACHE_HOME="$RUN_ROOT/xdg-cache" XDG_STATE_HOME="$RUN_ROOT/xdg-state" \
-      YOSUGA_GAME_DIR="$GAME_COPY" GODOT_SILENCE_ROOT_WARNING=1 \
+      YOSUGA_GAME_DIR="$GAME_COPY" GODOT_SILENCE_ROOT_WARNING=1 Y2K_STORY_MENU_TEST_COMMAND="$route" \
       timeout --signal=TERM --kill-after=10s 900s \
-      "$GODOT_BIN" --headless --audio-driver Dummy --path "$PROJECT_COPY" --script "$script" -- "$GAME_COPY" \
+      "$GODOT_BIN" --headless --audio-driver Dummy "${godot_args[@]}" --path "$PROJECT_COPY" --script "$script" -- "$GAME_COPY" "${extra_args[@]}" \
       > "$log" 2>&1; then
     if grep -Eq '(^|[[:space:]])FAIL([:[:space:]]|$)' "$log" \
         || ! grep -Eq '(^|[[:space:]])PASS[[:space:]]' "$log"; then

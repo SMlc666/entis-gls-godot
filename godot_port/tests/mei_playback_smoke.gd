@@ -75,8 +75,17 @@ func _run() -> void:
 		return
 	var playback_start_usec := Time.get_ticks_usec()
 	var movie_resource := CsxHostClass.HostSprite.new(9802, player.get("host"))
+	var metadata_vm := CsxVMClass.new(player.get("host"))
+	if (metadata_vm._dispatch_sprite_method(movie_resource, "GetTotalFrame", []) != 0
+		or metadata_vm._dispatch_sprite_method(movie_resource, "GetTotalTime", []) != 0):
+		_fail("Unopened MovieSprite exposed media metadata")
+		return
 	if movie_resource.open_movie("opening.mei") != 1:
 		_fail("MovieSprite failed to open the original opening.mei")
+		return
+	if (metadata_vm._dispatch_sprite_method(movie_resource, "GetTotalFrame", []) != 2521
+		or metadata_vm._dispatch_sprite_method(movie_resource, "GetTotalTime", []) != 126000):
+		_fail("CSX MovieSprite getters did not return original opening.mei declared frame count and milliseconds")
 		return
 	var second_movie_resource := CsxHostClass.HostSprite.new(9802, player.get("host"))
 	if second_movie_resource.sprite_id != movie_resource.sprite_id or second_movie_resource.get_instance_id() == movie_resource.get_instance_id():
@@ -174,6 +183,12 @@ func _run() -> void:
 		_fail("SDK UseLoopFilter was not retained by native MEI playback")
 		return
 	player.call("_process_mei_movie", float(player.get("mei_movie_frame_duration")) * 3.1)
+	# Native decode calls can exceed the soft deadline individually. Drain
+	# the already-due frame without adding time or displaying extra frames.
+	for tick in range(16):
+		if player.get("mei_movie_displayed_index") != 0:
+			break
+		player.call("_process_mei_movie", 0.0)
 	if player.get("mei_movie_displayed_index") != 1 or (player.get("mei_movie_queue") as Array).size() != 2:
 		_fail("SDK NoSkipFrame mode dropped overdue frames instead of displaying one at a time")
 		return
@@ -259,6 +274,10 @@ func _run() -> void:
 		_fail("MovieSprite could not seek to the loop start before the boundary tick")
 		return
 	player.call("_process_mei_movie", float(player.get("mei_movie_frame_duration")) * 3.1)
+	for tick in range(16):
+		if player.get("_mei_loop_seek_job") == null and is_zero_approx(float(player.get("mei_movie_elapsed"))):
+			break
+		player.call("_process_mei_movie", 0.0)
 	if not player.get("mei_movie_active") or int(player.get("mei_movie_displayed_index")) != loop_anchor or int(player.get("host").movie_current_frame) != loop_anchor:
 		_fail("opening.mei displayed the exclusive end at the first queued frame of a new GOP instead of seeking back")
 		return
@@ -278,6 +297,10 @@ func _run() -> void:
 		_fail("MovieSprite could not start and seek the non-repeating interval")
 		return
 	player.call("_process_mei_movie", float(player.get("mei_movie_frame_duration")) + 0.01)
+	for tick in range(16):
+		if not player.get("mei_movie_active"):
+			break
+		player.call("_process_mei_movie", 0.0)
 	if player.get("mei_movie_active") or player.get("host").is_movie_playing:
 		_fail("MovieSprite repeat=false did not stop at its exclusive end frame")
 		return
@@ -367,6 +390,10 @@ func _run() -> void:
 	player.set("mei_movie_loop", true)
 	player.get("host").is_movie_playing = true
 	player.call("_process_mei_movie", 0.05)
+	for tick in range(16):
+		if not player.get("mei_movie_active"):
+			break
+		player.call("_process_mei_movie", 0.0)
 	if player.get("mei_movie_active") or player.get("host").is_movie_playing:
 		_fail("A corrupt MEI GOP must stop playback instead of restarting a damaged loop")
 		return

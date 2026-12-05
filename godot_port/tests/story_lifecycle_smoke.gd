@@ -17,6 +17,9 @@ func _run() -> void:
 		printerr("FAIL Y2K_STORY_LIFECYCLE_SESSIONS must be an integer from 1 to %d" % MAX_SESSION_COUNT)
 		quit(2)
 		return
+	if OS.get_environment("Y2K_STORY_LIFECYCLE_PROFILE") == "1" and OS.get_environment("Y2K_STORY_LIFECYCLE_CONTROL") == "scene-only":
+		await _run_scene_only_control(session_count)
+		return
 	var game_dir := TestSupport.resolve_game_dir(OS.get_cmdline_user_args())
 	if game_dir.is_empty():
 		printerr("FAIL Pass the original game directory after --")
@@ -24,6 +27,7 @@ func _run() -> void:
 		return
 	var csx_path := game_dir.path_join("system/yosuga.csx")
 	var noa_path := game_dir.path_join("data1.noa")
+	_profile_snapshot("baseline", 0)
 	var original_hashes := [FileAccess.get_sha256(csx_path), FileAccess.get_sha256(noa_path)]
 	var metric_samples: Array[Dictionary] = []
 	for session_index in range(session_count):
@@ -31,6 +35,7 @@ func _run() -> void:
 			quit(1)
 			return
 		var metrics := _performance_snapshot()
+		_profile_snapshot("drained", session_index + 1)
 		metric_samples.append(metrics)
 		print("LIFECYCLE_METRICS session=%d objects=%d resources=%d nodes=%d static_memory_bytes=%d" % [session_index + 1, metrics.objects, metrics.resources, metrics.nodes, metrics.static_memory_bytes])
 		print("Completed and drained Story session %d/%d" % [session_index + 1, session_count])
@@ -42,6 +47,7 @@ func _run() -> void:
 		var first: Dictionary = metric_samples[0]
 		var last: Dictionary = metric_samples[metric_samples.size() - 1]
 		print("LIFECYCLE_METRIC_DRIFT sessions=%d objects=%d resources=%d nodes=%d static_memory_bytes=%d (diagnostic; not a leak verdict)" % [session_count, int(last.objects) - int(first.objects), int(last.resources) - int(first.resources), int(last.nodes) - int(first.nodes), int(last.static_memory_bytes) - int(first.static_memory_bytes)])
+	_profile_snapshot("final", session_count)
 	print("PASS %d original-CSX Story sessions initialized, waited for input, released host/VM roots, and shut down cleanly; source hashes unchanged" % session_count)
 	quit(0)
 
@@ -63,13 +69,53 @@ func _performance_snapshot() -> Dictionary:
 		"static_memory_bytes": int(Performance.get_monitor(Performance.MEMORY_STATIC)),
 	}
 
+func _profile_snapshot(stage: String, session: int) -> void:
+	if OS.get_environment("Y2K_STORY_LIFECYCLE_PROFILE") != "1":
+		return
+	var metrics := _performance_snapshot()
+	var static_high_water := int(Performance.get_monitor(Performance.MEMORY_STATIC_MAX))
+	print("LIFECYCLE_PROFILE stage=%s session=%d objects=%d resources=%d nodes=%d static_memory_bytes=%d static_memory_hwm_bytes=%d" % [
+		stage, session, metrics.objects, metrics.resources, metrics.nodes,
+		metrics.static_memory_bytes, static_high_water,
+	])
+
+
+
+func _run_scene_only_control(session_count: int) -> void:
+	# Same production scene and process startup, but never attach it to the
+	# SceneTree. No _ready(), script scenario, original assets, or active audio.
+	_profile_snapshot("baseline", 0)
+	for session in range(1, session_count + 1):
+		var scene := load("res://scenes/adv_player.tscn") as PackedScene
+		if scene == null:
+			printerr("FAIL ADV scene failed to load in the no-runtime control")
+			quit(1)
+			return
+		_profile_snapshot("scene_loaded", session)
+		var player := scene.instantiate()
+		if player == null:
+			printerr("FAIL ADV scene failed to instantiate in the no-runtime control")
+			quit(1)
+			return
+		_profile_snapshot("instantiated", session)
+		player.free()
+		scene = null
+		await process_frame
+		await create_timer(0.25).timeout
+		_profile_snapshot("drained", session)
+	_profile_snapshot("final", session_count)
+	print("PASS %d scene-only lifecycle controls" % session_count)
+	quit(0)
+
 
 func _run_story_session(game_dir: String, session_index: int) -> bool:
 	var scene := load("res://scenes/adv_player.tscn") as PackedScene
 	if scene == null:
 		printerr("FAIL ADV scene failed to load")
 		return false
+	_profile_snapshot("scene_loaded", session_index + 1)
 	var player: Variant = scene.instantiate()
+	_profile_snapshot("instantiated", session_index + 1)
 	var save_dir: String = TestSupport.configure_player_saves(player, "story_lifecycle_%d" % session_index)
 	player.set("game_dir", game_dir)
 	player.set("start_in_title", false)
@@ -100,6 +146,7 @@ func _run_story_session(game_dir: String, session_index: int) -> bool:
 		printerr("FAIL Story session %d reached input wait without a Host/VM owner" % session_index)
 		await _dispose_player(player, save_dir)
 		return false
+	_profile_snapshot("active", session_index + 1)
 	var host_ref: WeakRef = weakref(host)
 	var vm_ref: WeakRef = weakref(vm)
 	await _dispose_player(player, save_dir)

@@ -1,0 +1,28 @@
+extends "res://tests/smoke_test_base.gd"
+const Layout = preload("res://scripts/native_canvas_layout.gd")
+
+
+func _initialize() -> void:
+	call_deferred("_run")
+
+
+func _run() -> void:
+	expect(root.content_scale_aspect == Window.CONTENT_SCALE_ASPECT_EXPAND,
+		"Godot must not letterbox before Entis fits its own canvas")
+	for scenario: Array in [
+		[Vector2(800, 600), Vector2.ZERO, 1.0],
+		[Vector2(1280, 960), Vector2.ZERO, 1.6],
+		[Vector2(1280, 800), Vector2(106.6666667, 0), 4.0 / 3.0],
+		[Vector2(800, 1000), Vector2(0, 200), 1.0],
+		[Vector2(1600, 900), Vector2(200, 0), 1.5],
+	]:
+		var viewport: Vector2 = scenario[0]
+		var transform := Layout.fit(viewport)
+		expect(transform.origin.is_equal_approx(scenario[1]) and is_equal_approx(transform.x.x, scenario[2]),
+			"Fit must preserve the aspect ratio and apply only the required bars: %s" % viewport)
+		var logical := Vector2(127, 401)
+		expect(Layout.logical_cursor(viewport, transform * logical) == Vector2i(logical),
+			"Hit-test cursor must invert the exact visual placement: %s" % viewport)
+	expect(Layout.logical_cursor(Vector2.ZERO, Vector2(5, 17)) == Vector2i.ZERO,
+		"A minimized or uninitialized viewport must not divide by zero")
+	finish_success("PASS single native canvas fit, window aspect policy and cursor round trip")

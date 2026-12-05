@@ -1,106 +1,51 @@
 extends Control
 
+const NativeCanvasLayout = preload("res://scripts/native_canvas_layout.gd")
+const NativeUiModal = preload("res://scripts/native_ui_modal.gd")
+const NativeRuntimeKernel = preload("res://scripts/native_runtime_kernel.gd")
+const NativeBitmapCompositor = preload("res://scripts/native_bitmap_compositor.gd")
+
 const CsxVMReader = preload("res://scripts/csx_vm.gd")
 const CsxHostClass = preload("res://scripts/csx_host.gd")
 const PlayerSettingsState = preload("res://scripts/player_settings_state.gd")
-const CgThumbnailCache = preload("res://scripts/cg_thumbnail_cache.gd")
+const NativeScrollView = preload("res://scripts/native_scroll_view.gd")
+const NativeGroupMask = preload("res://scripts/native_group_mask.gd")
+const NativeButtonView = preload("res://scripts/native_button_view.gd")
+const NativeTextStyle = preload("res://scripts/native_text_style.gd")
 const NativeMessageFadeEffect = preload("res://scripts/native_message_fade_effect.gd")
 const BoundedFileReader = preload("res://scripts/bounded_file_reader.gd")
+const MeiGroupDecoder = preload("res://scripts/mei_group_decoder.gd")
+const MeiSeekDecoder = preload("res://scripts/mei_seek_decoder.gd")
 const MAX_MEI_FILE_BYTES := 128 * 1024 * 1024
 const MAX_MEI_GOP_BUFFER_BYTES := 64 * 1024 * 1024
+const MEI_MAX_DECODES_PER_TICK := 3
+const MEI_MAX_INDEX_STEPS_PER_TICK := 256
+const MEI_MAX_ADVANCES_PER_TICK := 8
+const MEI_SOFT_TICK_BUDGET_USEC := 6_000
 const SAVE_LOAD_SYNC_STEP_BUDGET := 1_000_000
 
-const CG_CATEGORIES: Array[Dictionary] = [
-	{"id": "EA", "name": "春日野 穹", "sub": "Kasugano Sora"},
-	{"id": "EB", "name": "依媛 奈绪", "sub": "Yorihime Nao"},
-	{"id": "EC", "name": "天女目 瑛", "sub": "Amatsume Akira"},
-	{"id": "ED", "name": "渚 一叶", "sub": "Migiwa Kazuha"},
-	{"id": "EE", "name": "初佳 / 梢", "sub": "Motoka & Kozue"},
-	{"id": "EZ", "name": "剧情共通", "sub": "Common / Story"}
-]
+# Participate in GUI picking, not just the pressed handler, so a miss on
+# a transparent pixel allows an underlying control to receive the pointer.
+class NativeSpriteButton extends TextureButton:
+	var sprite_ref: WeakRef
+	func _has_point(point: Vector2) -> bool:
+		var sprite := sprite_ref.get_ref() as CsxHostClass.HostSprite if sprite_ref != null else null
+		return sprite != null and sprite.accepts_projected_button_pointer(point, size)
 
-const RECOLLECTION_HEROINES: Array[Dictionary] = [
-	{
-		"heroine": "春日野 穹 (Sora)",
-		"tag_id": 0,
-		"scenes": [
-			{"flag": 1, "scenario": "00_A020", "banner": "REC_SR1.eri", "title": "回想 1 (00_A020)"},
-			{"flag": 2, "scenario": "00_A022", "banner": "REC_SR2.eri", "title": "回想 2 (00_A022)"},
-			{"flag": 3, "scenario": "00_A025B", "banner": "REC_SR3.eri", "title": "回想 3 (00_A025B)"},
-			{"flag": 4, "scenario": "00_A026", "banner": "REC_SR4.eri", "title": "回想 4 (00_A026)"},
-			{"flag": 5, "scenario": "00_A032", "banner": "REC_SR5.eri", "title": "回想 5 (00_A032)"},
-		]
-	},
-	{
-		"heroine": "依媛 奈绪 (Nao)",
-		"tag_id": 1,
-		"scenes": [
-			{"flag": 6, "scenario": "00_B005", "banner": "REC_NO1.eri", "title": "回想 1 (00_B005)"},
-			{"flag": 7, "scenario": "00_B021", "banner": "REC_NO2.eri", "title": "回想 2 (00_B021)"},
-			{"flag": 8, "scenario": "00_B025", "banner": "REC_NO3.eri", "title": "回想 3 (00_B025)"},
-			{"flag": 9, "scenario": "00_B032", "banner": "REC_NO4.eri", "title": "回想 4 (00_B032)"},
-		]
-	},
-	{
-		"heroine": "天女目 瑛 (Akira)",
-		"tag_id": 2,
-		"scenes": [
-			{"flag": 10, "scenario": "00_C019B", "banner": "REC_AK1.eri", "title": "回想 1 (00_C019B)"},
-			{"flag": 11, "scenario": "00_C023", "banner": "REC_AK2.eri", "title": "回想 2 (00_C023)"},
-			{"flag": 12, "scenario": "00_C034", "banner": "REC_AK3.eri", "title": "回想 3 (00_C034)"},
-		]
-	},
-	{
-		"heroine": "渚 一叶 (Kazuha)",
-		"tag_id": 3,
-		"scenes": [
-			{"flag": 13, "scenario": "00_D025B", "banner": "REC_KA1.eri", "title": "回想 1 (00_D025B)"},
-			{"flag": 14, "scenario": "00_D028B", "banner": "REC_KA2.eri", "title": "回想 2 (00_D028B)"},
-			{"flag": 15, "scenario": "00_D042B", "banner": "REC_KA3.eri", "title": "回想 3 (00_D042B)"},
-		]
-	},
-	{
-		"heroine": "乃木坂 初佳 (Motoka)",
-		"tag_id": 4,
-		"scenes": [
-			{"flag": 16, "scenario": "00_E013C", "banner": "REC_MT1.eri", "title": "回想 1 (00_E013C)"},
-			{"flag": 17, "scenario": "00_E024B", "banner": "REC_MT2.eri", "title": "回想 2 (00_E024B)"},
-			{"flag": 18, "scenario": "00_E036", "banner": "REC_MT3.eri", "title": "回想 3 (00_E036)"},
-		]
-	}
-]
-
-const BGM_TRACKS: Array[Dictionary] = [
-	{"file": "BGM01.mio", "title": "道の先、空の向こう", "sub": "道路的前方、苍穹的彼方 (Main Theme)"},
-	{"file": "BGM02.mio", "title": "陽だまりの小道", "sub": "阳光洒落的小径"},
-	{"file": "BGM02_S.mio", "title": "陽だまりの小道 (Short)", "sub": "阳光洒落的小径 (短版)"},
-	{"file": "BGM03.mio", "title": "碧い花", "sub": "碧蓝之花"},
-	{"file": "BGM04.mio", "title": "頬をなでる風", "sub": "拂颊微风"},
-	{"file": "BGM05.mio", "title": "弾む足取り", "sub": "轻快的脚步"},
-	{"file": "BGM06.mio", "title": "遠い日の記憶", "sub": "远昔记忆"},
-	{"file": "BGM07.mio", "title": "悠久の想い", "sub": "悠久思念 (Title Theme)"},
-	{"file": "BGM08.mio", "title": "夕立のあと", "sub": "阵雨过后"},
-	{"file": "BGM09.mio", "title": "星の降る夜", "sub": "星落之夜"},
-	{"file": "BGM10.mio", "title": "暮れなずむ空", "sub": "暮色苍茫的天空"},
-	{"file": "BGM11.mio", "title": "静かなる夜", "sub": "静寂之夜"},
-	{"file": "BGM12.mio", "title": "ざわめく心", "sub": "躁动的心"},
-	{"file": "BGM13.mio", "title": "迷いの森", "sub": "迷途之森"},
-	{"file": "BGM14.mio", "title": "悲しみの記憶", "sub": "悲伤的记忆"},
-	{"file": "BGM15.mio", "title": "届かぬ想い", "sub": "无法传达的思念"},
-	{"file": "BGM16.mio", "title": "闇の足音", "sub": "黑暗的足音"},
-	{"file": "BGM17.mio", "title": "決意", "sub": "决意"},
-	{"file": "BGM18.mio", "title": "寄り添う心", "sub": "依偎的心"},
-	{"file": "BGM19.mio", "title": "あなたと", "sub": "与你相伴"},
-	{"file": "BGM20.mio", "title": "ぬくもり", "sub": "温暖"},
-	{"file": "BGM21.mio", "title": "繋がる想い", "sub": "牵绊的思念"}
-]
 
 var game_dir: String = ""
 var save_dir_override: String = ""
 var csx_script_path: String = ""
 var host: CsxHostClass = null
 var vm: CsxVMReader = null
+var runtime_kernel := NativeRuntimeKernel.new()
 var settings_state = PlayerSettingsState.new()
+const NATIVE_CONFIG_AUDIO := {
+	"bgm": ["volBgm", "SetBgmVolume"],
+	"se": ["volSe", "SetSeVolume"],
+	"system": ["volSysSe", "SetSysSeVolume"],
+	"voice": ["volVoice", "SetVoiceVolume"],
+}
 var runtime_shutdown: bool = false
 
 # UI Nodes
@@ -115,41 +60,10 @@ var adv_temp_layer: Control
 var adv_temp_canvas: Control
 var adv_temp_controls: Dictionary[int, TextureRect] = {}
 var adv_temp_materials: Dictionary[int, ShaderMaterial] = {}
-var dialogue_box: Control
-var speaker_label: Label
 var message_label: RichTextLabel
-var indicator: Label
-var auto_button: BaseButton
-var skip_button: BaseButton
-var voice_button: BaseButton
-var history_button: BaseButton
-var save_button: BaseButton
-var load_button: BaseButton
-var qsave_button: BaseButton
-var qload_button: BaseButton
-var config_button: BaseButton
-var close_button: BaseButton
 var title_label: Label
 
-# Config / Options Modal UI Nodes
-var config_panel: PanelContainer
-var is_config_open: bool = false
-var cfg_btn_window: TextureButton
-var cfg_btn_fullscreen: TextureButton
-var cfg_slider_bgm: HSlider
-var cfg_slider_se: HSlider
-var cfg_slider_system: HSlider
-var cfg_slider_voice: HSlider
-var cfg_slider_speed: HSlider
-var cfg_slider_auto_speed: HSlider
-var cfg_check_bgm: TextureButton
-var cfg_check_se: TextureButton
-var cfg_check_system: TextureButton
-var cfg_check_voice: TextureButton
-var cfg_btn_voice_details: TextureButton
-var is_voice_details_open: bool = false
-var voice_details_panel: PanelContainer
-var voice_char_buttons: Dictionary = {}
+# Legacy per-character audio state (independent of modal projection).
 var voice_char_mutes: Dictionary = {
 	"ID_SORA": false,
 	"ID_AKIRA": false,
@@ -161,45 +75,13 @@ var voice_char_mutes: Dictionary = {
 	"ID_RYOUHEI": false,
 	"ID_OTHER": false
 }
-var tex_sound_on_normal: Texture2D
-var tex_sound_on_checked: Texture2D
-var tex_sound_on_focus: Texture2D
 
-# Backlog UI Nodes
-var backlog_panel: PanelContainer
-var backlog_scroll: ScrollContainer
-var backlog_vbox: VBoxContainer
-var is_backlog_open: bool = false
 
-# Save/Load Modal UI Nodes
-var save_load_panel: PanelContainer
-var save_load_box: Control
-var save_load_title: Label
-var save_load_title_img: TextureRect
-var save_load_grid: GridContainer
-var save_load_scroll: VScrollBar
-var save_load_mode_btn_save: Button
-var save_load_mode_btn_load: Button
-var btn_qload: TextureButton
-var is_save_load_open: bool = false
-var save_load_mode: String = "load" # "save" or "load"
-var save_load_page: int = 1 # 0: QSave, 1..6: slots 1-60
-var page_buttons: Array[Button] = []
-var tex_save_title: Texture2D
-var tex_load_title: Texture2D
-var tex_slot_bg_normal: Texture2D
-var tex_slot_bg_focus: Texture2D
-var tex_badge_new: Texture2D
-var tex_qload_normal: Texture2D
-var tex_qload_focus: Texture2D
-var tex_save_close_normal: Texture2D
-var tex_save_close_focus: Texture2D
+
+# Diagnostics for an authored UI feature unavailable in the current context.
 
 # Title Screen UI Nodes
 var title_panel: PanelContainer
-var title_bg: TextureRect
-var title_logo: TextureRect
-var title_sublogo: TextureRect
 var is_title_mode: bool = false
 var native_appreciation_mode: bool = false
 var start_in_title: bool = false
@@ -211,79 +93,21 @@ var host_sprite_controls: Dictionary = {}
 var host_texture_opacity_cache: Dictionary = {}
 var host_texture_opacity_cache_sweep_ticks: int = 0
 var last_host_input_was_pointer: bool = false
-var native_title_result_handled: bool = false
-var native_title_load_pending: bool = false
+var _native_application_running := false
 var host_window_last_viewport_size: Vector2 = Vector2.ZERO
+var _projected_redraw_window_id: int = 0
+var _modal_focus_window_id := -1
+var _modal_focus_stack: Array[Dictionary] = []
+var _last_projected_native_focus: WeakRef
+var _projected_redraw_window_revision: int = -1
+var _projected_redraw_host_revision: int = -1
 
-# Confirmation Dialog
-var confirm_panel: PanelContainer
-var confirm_label: Label
-var confirm_callback: Callable
-
-# Appreciation / Gallery & Jukebox UI Nodes
-var appreciation_panel: PanelContainer
-var is_appreciation_open: bool = false
-var app_mode: String = "cg" # "cg", "rec", or "bgm"
-var app_cg_category: String = "EA"
-var app_cg_page: int = 1
-var app_full_unlock: bool = true
-var cg_catalog: Dictionary = {}
-var cg_thumbnail_cache = CgThumbnailCache.new()
-var cg_grid: GridContainer
-var cg_page_label: Label
-var cg_category_buttons: Array[Button] = []
-var btn_app_cg: Button
-var btn_app_rec: Button
-var btn_app_bgm: Button
-var btn_unlock_toggle: Button
-var cg_gallery_container: VBoxContainer
-var bgm_jukebox_container: HBoxContainer
-var bgm_track_list_vbox: VBoxContainer
-var bgm_track_buttons: Array[Button] = []
-var bgm_now_playing_label: Label
-var bgm_play_btn: Button
-var bgm_vol_slider: HSlider
-var bgm_vol_label: Label
-var current_bgm_track_index: int = -1
-var previous_bgm_before_app: String = ""
-
-# Scene Recollection Nodes & State
-var is_recollect_mode: bool = false
-var recollect_exit_failed: bool = false
-var recollect_return_tag: int = 0
-var app_rec_heroine_index: int = 0
-var rec_container: VBoxContainer
-var rec_heroine_buttons: Array[Button] = []
-var rec_grid: GridContainer
-var rec_banner_cache: Dictionary = {}
-var app_title_lbl: Label
-var app_close_btn: Button
-
-# Appreciation Skin Textures
-var tex_app_bg: Texture2D
-var tex_app_title: Texture2D
-var tex_rec_card_normal: Texture2D
-var tex_rec_card_focus: Texture2D
-var tex_rec_locked: Texture2D
-var tex_rec_btn_normal: Texture2D
-var tex_rec_btn_focus: Texture2D
-var tex_app_close_normal: Texture2D
-var tex_app_close_focus: Texture2D
-
-# Fullscreen CG Viewer Nodes
-var cg_fullscreen_panel: PanelContainer
-var fullscreen_cg_rect: TextureRect
-var fullscreen_info_label: Label
-var fullscreen_current_variants: Array = []
-var fullscreen_variant_index: int = 0
-var fullscreen_scene_id: String = ""
-var fullscreen_cat_name: String = ""
+# Temporary nil reference for the independently retired Save/Load overlay.
 
 # Tone Filter Shader
 var tone_material: ShaderMaterial
 
 # Video Player
-var video_player: VideoStreamPlayer
 var mei_video_backdrop: ColorRect
 var mei_video_rect: TextureRect
 var mei_movie_texture: ImageTexture
@@ -295,6 +119,8 @@ var mei_movie_decoded: Dictionary = {}
 var mei_movie_bytes := PackedByteArray()
 var mei_movie_frames: Array = []
 var mei_movie_queue: Array[Dictionary] = []
+var _mei_group_job: MeiGroupDecoder
+var _mei_loop_seek_job: MeiSeekDecoder
 var mei_movie_anchor_rgba := PackedByteArray()
 var mei_movie_first_rgba := PackedByteArray()
 var mei_movie_first_reference_rgba := PackedByteArray()
@@ -328,10 +154,6 @@ var audio_right_players: Dictionary = {}
 # Execution state
 var is_initialized := false
 var is_running := false
-var auto_mode := false
-var skip_mode := false
-var auto_timer := 0.0
-var indicator_timer := 0.0
 var steps_per_frame := 3000
 const NATIVE_TITLE_STEPS_PER_FRAME := 600
 # Values from Entis Cotopha stdtype.ch MovieSprite::PlayFlag.
@@ -340,9 +162,9 @@ const MEI_PLAY_FLAG_NO_SKIP_FRAME := 0x0004
 const MEI_PLAY_FLAG_NO_LOOP_FILTER := 0x0400
 const MEI_PLAY_FLAG_USE_LOOP_FILTER := 0x0800
 const MEI_FRAME_LOOP_FILTER_MASK := 0x0c
-const MEI_GROUP_DECODE_ERROR := -1
-const MEI_GROUP_END_OF_STREAM := 0
-const MEI_GROUP_READY := 1
+const MEI_GROUP_DECODE_ERROR := MeiGroupDecoder.ERROR
+const MEI_GROUP_END_OF_STREAM := MeiGroupDecoder.END_OF_STREAM
+const MEI_GROUP_READY := MeiGroupDecoder.READY
 
 
 func _ready() -> void:
@@ -469,185 +291,35 @@ func _build_ui() -> void:
 		bustup_container.add_child(b_rect)
 		bustup_rects.append(b_rect)
 
-	# 3. Top Header Bar: the original in-game dialogue menu owns these actions.
-
-	# 4. Authentic EntisGLS Dialogue Box & In-Game Quick Menu (750 x 152)
-	dialogue_box = Control.new()
-	dialogue_box.name = "DialogueBox"
-	dialogue_box.anchor_left = 0.5
-	dialogue_box.anchor_right = 0.5
-	dialogue_box.anchor_top = 1.0
-	dialogue_box.anchor_bottom = 1.0
-	dialogue_box.offset_left = -375.0
-	dialogue_box.offset_right = 375.0
-	dialogue_box.offset_top = -162.0
-	dialogue_box.offset_bottom = -10.0
-	dialogue_box.custom_minimum_size = Vector2(750, 152)
-	dialogue_box.size = Vector2(750, 152)
-	dialogue_box.mouse_filter = Control.MOUSE_FILTER_PASS
-	add_child(dialogue_box)
-
-	var dlg_bg := TextureRect.new()
-	dlg_bg.name = "DialogueBackground"
-	dlg_bg.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
-	dlg_bg.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
-	dlg_bg.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
-	dlg_bg.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	dialogue_box.add_child(dlg_bg)
-
-	speaker_label = Label.new()
-	speaker_label.name = "SpeakerLabel"
-	speaker_label.position = Vector2(27, 8)
-	speaker_label.size = Vector2(320, 26)
-	speaker_label.add_theme_font_size_override("font_size", 18)
-	speaker_label.add_theme_color_override("font_color", Color("#e5c07b"))
-	speaker_label.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	dialogue_box.add_child(speaker_label)
-
+	# Diagnostics are platform status only; never paint gameplay text or controls here.
 	message_label = RichTextLabel.new()
-	message_label.name = "MessageLabel"
+	message_label.name = "RuntimeStatus"
 	message_label.text = "正在启动剧情引擎，请稍候..."
 	message_label.bbcode_enabled = true
-	message_label.install_effect(NativeMessageFadeEffect.new())
 	message_label.scroll_active = false
 	message_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-	message_label.position = Vector2(39, 38)
-	message_label.size = Vector2(684, 82)
-	message_label.add_theme_font_size_override("normal_font_size", 18)
-	message_label.add_theme_color_override("default_color", Color("#eeeeee"))
+	message_label.set_anchors_and_offsets_preset(Control.PRESET_TOP_WIDE)
+	message_label.offset_bottom = 64.0
 	message_label.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	dialogue_box.add_child(message_label)
-
-	indicator = Label.new()
-	indicator.name = "Indicator"
-	indicator.text = "▼"
-	indicator.position = Vector2(700, 96)
-	indicator.size = Vector2(24, 24)
-	indicator.add_theme_font_size_override("font_size", 16)
-	indicator.add_theme_color_override("font_color", Color("#98c379"))
-	indicator.visible = false
-	indicator.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	dialogue_box.add_child(indicator)
-
-	# Voice Replay Button (ID_PAGE_ADV_VOICE at 689, 6)
-	voice_button = TextureButton.new()
-	voice_button.name = "VoiceReplayBtn"
-	voice_button.position = Vector2(689, 6)
-	voice_button.size = Vector2(28, 21)
-	voice_button.visible = false
-	voice_button.pressed.connect(_replay_voice)
-	dialogue_box.add_child(voice_button)
-
-	# Close/Hide Dialogue Frame Button (ID_PAGE_ADV_CLOSE at 727, 7)
-	close_button = TextureButton.new()
-	close_button.name = "CloseDialogueBtn"
-	close_button.position = Vector2(727, 7)
-	close_button.size = Vector2(16, 17)
-	close_button.pressed.connect(_hide_dialogue_box)
-	dialogue_box.add_child(close_button)
-
-	# In-game ADV Quick Menu (ID_PAGE_ADV_MENU at 9, 124)
-	var menu_box := Control.new()
-	menu_box.name = "AdvMenuBox"
-	menu_box.position = Vector2(9, 124)
-	menu_box.size = Vector2(732, 25)
-	dialogue_box.add_child(menu_box)
-
-	qsave_button = TextureButton.new()
-	qsave_button.name = "ID_QSAVE"
-	qsave_button.position = Vector2(0, 0)
-	qsave_button.size = Vector2(84, 25)
-	qsave_button.pressed.connect(_on_quick_save)
-	menu_box.add_child(qsave_button)
-
-	qload_button = TextureButton.new()
-	qload_button.name = "ID_QLOAD"
-	qload_button.position = Vector2(85, 0)
-	qload_button.size = Vector2(84, 25)
-	qload_button.pressed.connect(_on_quick_load)
-	menu_box.add_child(qload_button)
-
-	save_button = TextureButton.new()
-	save_button.name = "ID_SAVE"
-	save_button.position = Vector2(170, 0)
-	save_button.size = Vector2(84, 25)
-	save_button.pressed.connect(func(): _open_save_load_modal("save"))
-	menu_box.add_child(save_button)
-
-	load_button = TextureButton.new()
-	load_button.name = "ID_LOAD"
-	load_button.position = Vector2(255, 0)
-	load_button.size = Vector2(84, 25)
-	load_button.pressed.connect(func(): _open_save_load_modal("load"))
-	menu_box.add_child(load_button)
-
-	config_button = TextureButton.new()
-	config_button.name = "ID_CONFIG"
-	config_button.position = Vector2(366, 0)
-	config_button.size = Vector2(84, 25)
-	config_button.pressed.connect(_open_config_modal)
-	menu_box.add_child(config_button)
-
-	auto_button = TextureButton.new()
-	auto_button.name = "ID_AUTO"
-	auto_button.position = Vector2(478, 0)
-	auto_button.size = Vector2(84, 25)
-	auto_button.pressed.connect(_toggle_auto)
-	menu_box.add_child(auto_button)
-
-	skip_button = TextureButton.new()
-	skip_button.name = "ID_SKIP"
-	skip_button.position = Vector2(563, 0)
-	skip_button.size = Vector2(84, 25)
-	skip_button.pressed.connect(_toggle_skip)
-	menu_box.add_child(skip_button)
-
-	history_button = TextureButton.new()
-	history_button.name = "ID_HISTORY"
-	history_button.position = Vector2(648, 0)
-	history_button.size = Vector2(84, 25)
-	history_button.pressed.connect(_toggle_backlog)
-	menu_box.add_child(history_button)
+	add_child(message_label)
 
 	# 5. Video Player Layer
-	_build_video_player()
+	_build_mei_player()
 
 	# 6. Tone Filter Shader
 	_setup_tone_shader()
 
-	# 8. Backlog Modal Overlay
-	_build_backlog_ui()
+	# Config, Save/Load, Voice Details and History fallback surfaces are
+	# constructed only when requested, never just to shadow a native window.
 
-	# 9. Title Screen Overlay
+	# Title Screen Overlay
 	_build_title_screen_ui()
 
-	# 10. Save/Load Modal Overlay
-	_build_save_load_ui()
-
-	# 11. Confirmation Dialog Overlay
-	_build_confirm_dialog()
-
 	# 12. Appreciation / Gallery & Jukebox Overlay
-	_build_appreciation_ui()
 
 	# 13. Fullscreen CG Viewer Overlay
-	_build_cg_fullscreen_viewer()
 
-	# 14. Native Config / Options Modal Overlay
-	_build_config_ui()
-
-	# 15. Voice Details Sub-Window Overlay
-	_build_voice_details_ui()
-
-
-func _build_video_player() -> void:
-	video_player = VideoStreamPlayer.new()
-	video_player.name = "VideoPlayer"
-	video_player.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
-	video_player.expand = true
-	video_player.visible = false
-	video_player.finished.connect(_on_video_finished)
-	add_child(video_player)
+func _build_mei_player() -> void:
 	mei_video_backdrop = ColorRect.new()
 	mei_video_backdrop.name = "NativeMeiVideoBackdrop"
 	mei_video_backdrop.color = Color.BLACK
@@ -666,71 +338,6 @@ func _build_video_player() -> void:
 	mei_audio_player = AudioStreamPlayer.new()
 	mei_audio_player.name = "MeiAudioPlayer"
 	add_child(mei_audio_player)
-
-
-func _build_backlog_ui() -> void:
-	backlog_panel = PanelContainer.new()
-	backlog_panel.name = "BacklogPanel"
-	backlog_panel.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
-	backlog_panel.visible = false
-	backlog_panel.mouse_filter = Control.MOUSE_FILTER_STOP
-
-	var backdrop_style := StyleBoxFlat.new()
-	backdrop_style.bg_color = Color(0.02, 0.03, 0.05, 0.82)
-	backlog_panel.add_theme_stylebox_override("panel", backdrop_style)
-	add_child(backlog_panel)
-
-	var center_root := Control.new()
-	center_root.name = "BacklogCenterRoot"
-	center_root.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
-	center_root.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	backlog_panel.add_child(center_root)
-
-	var win_box := Control.new()
-	win_box.name = "BacklogWindowBox"
-	win_box.anchor_left = 0.5
-	win_box.anchor_right = 0.5
-	win_box.anchor_top = 0.5
-	win_box.anchor_bottom = 0.5
-	win_box.offset_left = -350.0
-	win_box.offset_right = 351.0
-	win_box.offset_top = -252.0
-	win_box.offset_bottom = 252.0
-	win_box.custom_minimum_size = Vector2(701, 504)
-	win_box.size = Vector2(701, 504)
-	center_root.add_child(win_box)
-
-	var bg_rect := TextureRect.new()
-	bg_rect.name = "BacklogBg"
-	bg_rect.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
-	bg_rect.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
-	bg_rect.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
-	bg_rect.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	win_box.add_child(bg_rect)
-
-	var close_btn := Button.new()
-	close_btn.name = "BacklogCloseBtn"
-	close_btn.text = "✕"
-	close_btn.position = Vector2(665, 8)
-	close_btn.size = Vector2(28, 28)
-	close_btn.flat = true
-	close_btn.add_theme_font_size_override("font_size", 16)
-	close_btn.pressed.connect(_toggle_backlog)
-	win_box.add_child(close_btn)
-
-	backlog_scroll = ScrollContainer.new()
-	backlog_scroll.name = "BacklogScroll"
-	backlog_scroll.position = Vector2(24, 18)
-	backlog_scroll.size = Vector2(650, 468)
-	backlog_scroll.follow_focus = true
-	win_box.add_child(backlog_scroll)
-
-	backlog_vbox = VBoxContainer.new()
-	backlog_vbox.name = "BacklogVBox"
-	backlog_vbox.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	backlog_vbox.add_theme_constant_override("separation", 14)
-	backlog_scroll.add_child(backlog_vbox)
-
 
 
 func _setup_audio() -> void:
@@ -768,6 +375,8 @@ func _object_has_property(target: Object, property_name: String) -> bool:
 
 
 func _start_engine() -> void:
+	if runtime_shutdown or not is_inside_tree() or host != null or vm != null:
+		return
 	var game_files := _resolve_game_script()
 	csx_script_path = str(game_files.get("script_path", ""))
 	if csx_script_path.is_empty():
@@ -787,6 +396,7 @@ func _start_engine() -> void:
 	print("[AdvPlayer] Using game resources from: %s" % game_dir)
 
 	host = CsxHostClass.new(game_dir)
+	host.platform_input_events = true
 	host.cursor_position_provider = Callable(self, "_get_host_cursor_position")
 	if not save_dir_override.is_empty():
 		host.save_dir = save_dir_override
@@ -798,11 +408,8 @@ func _start_engine() -> void:
 	host.voice_player = voice_player
 	host.audio_right_players = audio_right_players
 	_restore_player_settings()
-	_apply_config_state()
+	_apply_config_state(false)
 
-	host.dialogue_updated.connect(_on_dialogue_updated)
-	host.message_output.connect(_on_message_output)
-	host.message_progress.connect(_on_message_progress)
 	host.bg_updated.connect(_on_bg_updated)
 	host.movie_requested.connect(_on_movie_requested)
 	host.movie_loop_portion_requested.connect(_on_movie_loop_portion_requested)
@@ -811,71 +418,77 @@ func _start_engine() -> void:
 	host.movie_close_requested.connect(_on_movie_close_requested)
 	host.movie_seek_requested.connect(_on_movie_seek_requested)
 	host.tone_filter_updated.connect(_on_tone_filter_updated)
-	host.confirmation_requested.connect(_on_host_confirmation_requested)
-	_apply_dialogue_skin()
-	_apply_config_skin()
-	_apply_voice_details_skin()
-	_apply_save_load_skin()
-	_apply_backlog_skin()
-	_apply_confirm_skin()
-	_apply_appreciation_skin()
 
 	vm = CsxVMReader.new(host)
-	_init_cg_catalog()
 
 	var csx_path := csx_script_path
 	message_label.text = "正在加载脚本: %s ..." % csx_path
 	var load_res := vm.load_csx(csx_path)
 	if not load_res.get("ok", false):
+		message_label.show()
 		message_label.text = "[color=#e06c75]加载脚本失败: %s[/color]" % load_res.get("error", "")
 		return
 
 	message_label.text = "正在执行脚本初始化..."
 	var pro_res := vm.execute_prologues()
 	if not pro_res.get("ok", false):
+		message_label.show()
 		message_label.text = "[color=#e06c75]Prologue 执行失败: %s[/color]" % pro_res.get("error", "")
+		return
+
+	# A player launch runs the authored top-level application. Its CSX
+	# dispatcher owns logo, title, new game, load, gallery and exit.
+	if start_in_title:
+		if _begin_native_application("main", "native-application"):
+			is_initialized = true
+			message_label.hide()
 		return
 
 	var init_res := vm.call_function_sync("Initialize", [], 500_000)
 	if not init_res.get("ok", false):
+		message_label.show()
 		message_label.text = "[color=#e06c75]Initialize() 失败: %s[/color]" % init_res.get("error", "")
 		return
 
 	var setup_res := vm.call_function_sync("SetupAdvScreen", [], 100_000)
 	if not setup_res.get("ok", false):
+		message_label.show()
 		message_label.text = "[color=#e06c75]SetupAdvScreen() 失败: %s[/color]" % setup_res.get("error", "")
 		return
 
-	# Native Initialize() may set Entis category master volumes. Restore the
-	# user's persisted settings after it has finished, before script playback.
+	# Shared volumes come from native config; project mute is a separate mixer overlay.
+	_sync_fallback_audio_from_native()
 	_apply_config_state()
 	is_initialized = true
+	message_label.hide()
 
-	if start_in_title:
-		_show_title_screen()
+
+	if not _activate_runtime_entry("ScenarioLoop", [start_scenario], "runtime-start"):
+		message_label.show()
+		message_label.text = "[color=#e06c75]无法启动主剧情循环: %s[/color]" % vm.last_error
 		return
-
-	# Start scenario driver via ScenarioLoop
-	if not vm.functions.has("ScenarioLoop"):
-		message_label.text = "[color=#e06c75]未找到主剧情循环 ScenarioLoop[/color]"
-		return
-
-	vm.ip = vm.functions["ScenarioLoop"]
-	vm.is_halted = false
-	vm.pending_call_args = [start_scenario]
-	vm.pending_return_ip = -1
-	vm.call_stack.clear()
-	vm.eval_stack.clear()
 
 	is_running = true
 	print("[AdvPlayer] Engine started successfully with ScenarioLoop('%s')." % start_scenario)
 
 
 func _process(delta: float) -> void:
+	run_runtime_frame(delta, Time.get_ticks_usec())
+
+
+## Godot supplies ticks in production. Headless replay can supply the same
+## sequence of frame instants without changing script or asset data.
+func run_runtime_frame(delta: float, now_usec: int) -> void:
+	_run_runtime_frame(delta, now_usec)
+	_sync_native_cursor_visibility()
+
+
+func _run_runtime_frame(delta: float, now_usec: int) -> void:
 	_cleanup_abandoned_movie_owner()
 	_process_mei_movie(delta)
 	if not is_initialized:
 		return
+	_update_native_application_presentation()
 	if adv_temp_layer != null:
 		adv_temp_layer.visible = not is_title_mode
 	if is_title_mode:
@@ -888,226 +501,160 @@ func _process(delta: float) -> void:
 	if mei_movie_active:
 		return
 	if is_title_mode:
-		if not is_running or is_appreciation_open or is_config_open or is_save_load_open or confirm_panel.visible:
+		if not is_running:
 			return
 		host.advance_sprite_animations(delta)
-		_process_native_title()
+		_process_native_application_menu(now_usec)
 		return
 	if _is_story_paused():
 		return
 
 	host.advance_sprite_animations(delta)
-	_update_native_dialogue_transform()
-	_update_bustups()
-	_sync_host_window_canvas()
+	runtime_kernel.settle_completed_reveal(vm, host)
+	_update_bustups(false)
 
-	# Handle blinking advance indicator
-	indicator_timer += delta * 4.0
-	if host.is_waiting_input:
-		indicator.visible = int(indicator_timer) % 2 == 0
-	else:
-		indicator.visible = false
-
-	# Auto advance handling
-	if auto_mode and host.is_waiting_input:
-		auto_timer += delta
-		if voice_player != null and voice_player.playing:
-			auto_timer = 0.0
-		elif auto_timer >= settings_state.auto_delay_seconds():
-			auto_timer = 0.0
-			_advance_line()
-
-	# Skip mode handling
-	if skip_mode and host != null and host.is_waiting_input:
-		_advance_line()
-
-	# Activation checks yield for one frame so the script can recheck the sprite.
-	host.yield_for_sprite_activation = false
-	vm.refresh_cooperative_sleep()
-
-	# Run the original CSX until it reaches an input poll/yield.
-	if host != null and (not host.is_waiting_input or _has_pending_native_command()):
-		var executed := 0
-		var limit := steps_per_frame if not skip_mode else steps_per_frame * 3
-		while (not host.is_waiting_input or _has_pending_native_command()) and not host.yield_for_sprite_activation and not vm.cooperative_yield_requested and executed < limit and not vm.is_halted:
-			if not vm.step():
-				is_running = false
-				message_label.text = "[color=#e06c75]VM 执行中断: %s[/color]" % vm.last_error
-				print("[AdvPlayer] VM halted with error: ", vm.last_error)
-				break
-			executed += 1
-		if is_recollect_mode and not recollect_exit_failed and (vm.is_halted or not is_running):
-			_end_scene_recollection()
+	var slice := runtime_kernel.run_slice(vm, host, now_usec, steps_per_frame, true)
+	if slice.reason == NativeRuntimeKernel.Stop.ERROR:
+		is_running = false
+		message_label.show()
+		message_label.text = "[color=#e06c75]VM 执行中断: %s[/color]" % vm.last_error
+		print("[AdvPlayer] VM halted with error: ", vm.last_error)
+	# With the frontend acting as the outer game loop, a normal return from
+	# ScenarioLoop (including confirmed ID_TITLE) must resume the original
+	# Title entry after CSX runs cleanup. Never convert a VM failure into it.
+	if not _native_application_running and is_running and vm.is_halted and vm.completed_entry_name == "ScenarioLoop" and vm.last_error.is_empty():
+		_show_title_screen()
+		return
+	if _native_application_running:
+		if vm.is_halted:
+			_finish_native_application()
 			return
+		_update_native_application_presentation()
+	# Animation and any synchronous CSX mutations are ready to present.
+	# Project the final tree once, not the pre- and post-command trees
+	# inside the same Godot callback.
+	if _can_publish_after_slice(slice.reason):
 		_sync_host_window_canvas()
 
 
 func _is_story_paused() -> bool:
-	return (
-		not is_running
-		or is_save_load_open
-		or is_backlog_open
-		or is_config_open
-		or is_voice_details_open
-		or is_appreciation_open
-		or (confirm_panel != null and confirm_panel.visible)
-		or (cg_fullscreen_panel != null and cg_fullscreen_panel.visible)
-	)
+	# Native modal frames still run their own CSX input and animation loops.
+	return not is_running
 
 
-func _has_pending_native_command() -> bool:
-	if host == null:
+var _native_cancel_visual_frame: WeakRef
+var _scroll_projection_source: WeakRef
+var _scroll_projection_scope := -1
+
+
+func _pending_scroll_projection() -> CsxHostClass.HostSprite:
+	if host == null or _scroll_projection_source == null or _scroll_projection_scope != host.current_command_scope():
+		return null
+	var source := _scroll_projection_source.get_ref() as CsxHostClass.HostSprite
+	if source == null or vm == null or source.get_root_window() != vm.native_ui_host_window():
+		return null
+	return source
+
+
+func _can_publish_after_slice(slice_reason: int) -> bool:
+	# Never project the halfway-written page of a CSX scroll command. The VM
+	# retains its instruction limit; the previous complete scene stays visible.
+	if slice_reason == NativeRuntimeKernel.Stop.BUDGET and _pending_scroll_projection() != null:
 		return false
-	if vm != null and vm.data_vars.size() > 4:
-		var active_window: Variant = vm.data_vars[4].get("value", null)
-		if active_window is CsxHostClass.HostWindow:
-			return host.has_pending_commands_for_window(active_window.get_instance_id())
-	return host.has_pending_commands()
+	_scroll_projection_source = null
+	_scroll_projection_scope = -1
+	return true
 
 
 func _input(event: InputEvent) -> void:
+	# Releases must reach the same physical state even when a projected
+	# control now owns the pointer or focus moved during the press.
+	if host != null and (event is InputEventKey or event is InputEventMouseButton) and not event.is_pressed():
+		host.forward_platform_input(event)
+	# Cancel is not keyboard focus navigation and must not choose new art.
+	var wants_cancel: bool = (
+		(event is InputEventKey and event.pressed and not event.echo and event.keycode == KEY_ESCAPE)
+		or (event is InputEventMouseButton and event.pressed and event.button_index == MOUSE_BUTTON_RIGHT)
+	)
 	if event is InputEventMouse:
 		last_host_input_was_pointer = true
-	elif (event is InputEventKey and event.pressed) or (event is InputEventJoypadButton and event.pressed):
+		if not wants_cancel and event is InputEventMouseButton and event.pressed:
+			_native_cancel_visual_frame = null
+	elif (event is InputEventKey and event.pressed and event.keycode != KEY_ESCAPE) or (event is InputEventJoypadButton and event.pressed):
 		last_host_input_was_pointer = false
+		_native_cancel_visual_frame = null
+
+	# Capture a quick cancel tap before the focused Godot Control can eat it.
+	if not wants_cancel or host == null or vm == null:
+		return
+	var modal = vm.front_native_modal_frame()
+	var window := vm.native_ui_host_window() as CsxHostClass.HostWindow
+	if modal == null or window == null:
+		return
+	# The original script sometimes polls a loaded filter without OpenFilter.
+	# Use the exact instance this continuation queried, not a global guess.
+	var filter := modal.authored_input_filter_ref.get_ref() as CsxHostClass.HostInputFilter if modal.authored_input_filter_ref != null else null
+	if filter != null:
+		var index := filter.authored_button_index_for_press(event)
+		if index >= 0:
+			_native_cancel_visual_frame = weakref(modal)
+			runtime_kernel.submit_modal_cancel(host, window, modal, filter, index)
+			get_viewport().set_input_as_handled()
+
+
+func _native_window_ready_for_input(window: CsxHostClass.HostWindow) -> bool:
+	if not window.accepts_command_ingress():
+		return false
+	if is_title_mode and not window.has_polled_command_scope():
+		return false
+	var modal := vm.front_native_modal_frame() if vm != null else null
+	# An authored form can paint before its opening command flush. Do not
+	# take input on the new surface until its own continuation actually polls.
+	return modal == null or modal.has_native_command_poll
+
+
+func _can_deliver_native_sprite_input(sprite: CsxHostClass.HostSprite) -> bool:
+	var owner := sprite.get_root_window() as CsxHostClass.HostWindow
+	if owner != null and not _native_window_ready_for_input(owner):
+		return false
+	var modal := vm.front_native_modal_frame() if vm != null else null
+	if modal == null:
+		return sprite.is_effectively_input_enabled()
+	return vm.native_ui_host_window() == sprite.get_root_window() and NativeUiModal.group_accepts_input(vm.native_modal_surfaces(modal), sprite)
 
 
 func _gui_input(event: InputEvent) -> void:
-	if is_title_mode or is_save_load_open or (confirm_panel != null and confirm_panel.visible) or is_appreciation_open or (cg_fullscreen_panel != null and cg_fullscreen_panel.visible) or is_config_open or is_voice_details_open:
-		return
-	if event is InputEventMouseButton and event.pressed:
-		if event.button_index == MOUSE_BUTTON_WHEEL_UP:
-			if not is_backlog_open:
-				_toggle_backlog()
-				accept_event()
-				return
-		elif event.button_index == MOUSE_BUTTON_RIGHT:
-			if is_backlog_open:
-				_toggle_backlog()
-				accept_event()
-				return
-			elif dialogue_box != null and not story_window_compositor_active:
-				dialogue_box.visible = not dialogue_box.visible
-				accept_event()
-				return
-		elif event.button_index == MOUSE_BUTTON_LEFT:
-			if dialogue_box != null and not dialogue_box.visible and not story_window_compositor_active:
-				dialogue_box.visible = true
-				accept_event()
-				return
-			if not is_backlog_open and host != null and host.is_waiting_input:
-				_advance_line()
-				accept_event()
+	# Projected buttons and scroll controls get first refusal. For an
+	# unclaimed pointer press, deliver the physical event, not a game ID.
+	if host != null and event is InputEventMouseButton and event.is_pressed() and host.forward_platform_input(event):
+		accept_event()
 
 
 func _unhandled_input(event: InputEvent) -> void:
-	if event is InputEventKey and event.pressed and not event.echo and event.keycode == KEY_CTRL:
-		if host != null and not _is_story_paused():
-			host.skip_input_pending = true
-	if event is InputEventKey and event.pressed:
-		if event.keycode == KEY_ESCAPE:
-			if is_title_mode and native_appreciation_mode:
-				_close_native_appreciation()
-				get_viewport().set_input_as_handled()
-				return
-			if cg_fullscreen_panel != null and cg_fullscreen_panel.visible:
-				_close_cg_fullscreen()
-				get_viewport().set_input_as_handled()
-				return
-			if is_voice_details_open:
-				_close_voice_details_modal()
-				get_viewport().set_input_as_handled()
-				return
-			if is_config_open:
-				_close_config_modal()
-				get_viewport().set_input_as_handled()
-				return
-			if is_appreciation_open:
-				_close_appreciation_modal()
-				get_viewport().set_input_as_handled()
-				return
-			if confirm_panel != null and confirm_panel.visible:
-				_close_confirm_dialog()
-				get_viewport().set_input_as_handled()
-				return
-			if is_save_load_open:
-				_close_save_load_modal()
-				get_viewport().set_input_as_handled()
-				return
-			if is_backlog_open:
-				_toggle_backlog()
-				get_viewport().set_input_as_handled()
-				return
-			if not is_title_mode:
-				_open_config_modal()
-				get_viewport().set_input_as_handled()
-				return
-		elif (cg_fullscreen_panel != null and cg_fullscreen_panel.visible):
-			if event.keycode == KEY_RIGHT or event.keycode == KEY_SPACE or event.keycode == KEY_ENTER:
-				_next_cg_variant()
-				get_viewport().set_input_as_handled()
-				return
-			elif event.keycode == KEY_LEFT:
-				_prev_cg_variant()
-				get_viewport().set_input_as_handled()
-				return
-		elif event.keycode == KEY_PAGEUP:
-			if not is_backlog_open and not is_title_mode and not is_save_load_open and not is_appreciation_open and not is_config_open:
-				_toggle_backlog()
-				get_viewport().set_input_as_handled()
-				return
-	if is_title_mode or is_save_load_open or (confirm_panel != null and confirm_panel.visible) or is_appreciation_open or (cg_fullscreen_panel != null and cg_fullscreen_panel.visible) or is_config_open or is_voice_details_open:
-		return
-	if event.is_action_pressed("ui_accept") or (event is InputEventKey and event.pressed and (event.keycode == KEY_SPACE or event.keycode == KEY_ENTER)):
-		if dialogue_box != null and not dialogue_box.visible and not story_window_compositor_active:
-			dialogue_box.visible = true
-			get_viewport().set_input_as_handled()
-			return
-		if not is_backlog_open and host != null and host.is_waiting_input:
-			_advance_line()
+	if event is InputEventKey and event.is_pressed() and not event.is_echo() and host != null and host.forward_platform_input(event):
+		get_viewport().set_input_as_handled()
+
+
+func _notification(what: int) -> void:
+	if what == NOTIFICATION_WM_WINDOW_FOCUS_OUT and host != null:
+		host.clear_platform_input()
 
 
 func _advance_line() -> void:
 	if host != null:
-		host.advance_ticks = 1
-		host.is_waiting_input = false
-		auto_timer = 0.0
+		runtime_kernel.advance(host)
 
 
-func _update_native_dialogue_transform() -> void:
-	if vm == null or vm.data_vars.size() <= 4 or dialogue_box == null:
-		return
-	var window = vm.data_vars[4].get("value", null)
-	if not window is CsxHostClass.HostWindow:
-		return
-	for sprite in window.root_sprites:
-		for child in sprite.children:
-			if child.message_style.get("id") == "ID_FONT_MESSAGE":
-				dialogue_box.pivot_offset = Vector2(sprite.rev_center)
-				dialogue_box.scale = sprite.magnification
-				dialogue_box.modulate.a = 1.0 - float(sprite.transparency) / 256.0
-				return
-
-
-func _update_bustups() -> void:
+func _update_bustups(project_sprite_views: bool = true) -> void:
 	if vm == null:
 		return
 	var adv = vm.globals_by_name.get("adv", null)
 	if not (adv is CsxVMReader.CsxInstance):
 		return
-	_sync_adv_temp_sprites(adv)
 	var base_sprite: Variant = adv.get_field("sprAdvBase")
 	_sync_adv_cg_sprite(adv.get_field("sprCg"))
-	var viewport_size := get_viewport_rect().size
-	var logical_scale := minf(viewport_size.x / 800.0, viewport_size.y / 600.0)
-	var canvas_origin := (viewport_size - Vector2(800, 600) * logical_scale) * 0.5
-	bustup_container.position = canvas_origin
-	bustup_container.scale = Vector2.ONE * logical_scale
-	if base_sprite is CsxHostClass.HostSprite:
-		bustup_container.position += Vector2(base_sprite.position - base_sprite.rev_center) * logical_scale
-		bustup_container.pivot_offset = Vector2(base_sprite.rev_center)
-		bustup_container.scale *= base_sprite.magnification
-		bustup_container.modulate.a = 1.0 - clampf(float(base_sprite.transparency) / 256.0, 0.0, 1.0)
+	# Adv/HostWindow share tone data. Synchronize this before HostWindow
+	# draws so the exact owner still receives the current material parameters.
 	var active_tone_filter: CsxHostClass.HostToneFilter = base_sprite.tone_filter if base_sprite is CsxHostClass.HostSprite else null
 	if tone_material != null and active_tone_filter != null:
 		tone_material.set_shader_parameter("tone_lut", active_tone_filter.get_tone_texture())
@@ -1116,32 +663,61 @@ func _update_bustups() -> void:
 	elif tone_material != null:
 		tone_material.set_shader_parameter("use_tone_lut", false)
 		tone_material.set_shader_parameter("tone_lut", null)
-	var bm = adv.get_field("bustupMan")
-	if not (bm is CsxVMReader.CsxInstance):
-		return
-	var sprs: Array = bm.get_field("spr")
-	for i in range(mini(sprs.size(), bustup_rects.size())):
-		var spr = sprs[i]
-		var b_rect: TextureRect = bustup_rects[i]
-		if spr is CsxHostClass.HostSprite and spr.is_visible and spr.texture != null:
-			if story_window_compositor_active and _host_window_contains_sprite(spr):
-				b_rect.visible = false
-				continue
-			b_rect.visible = true
-			if b_rect.texture != spr.texture:
-				b_rect.texture = spr.texture
-			var tex_w: int = spr.texture.get_width()
-			var tex_h: int = spr.texture.get_height()
-			b_rect.size = Vector2(tex_w, tex_h)
-			var ox: float = spr.rev_center.x if spr.rev_center != Vector2i.ZERO else (tex_w / 2.0)
-			var oy: float = spr.rev_center.y if spr.rev_center != Vector2i.ZERO else float(tex_h)
-			b_rect.position = Vector2(spr.position.x - ox, spr.position.y - oy)
-			b_rect.pivot_offset = Vector2(spr.rev_center)
-			b_rect.scale = spr.magnification
-			b_rect.rotation_degrees = spr.rotation_degrees
-			b_rect.modulate.a = 1.0 - (float(spr.transparency) / 256.0)
-		else:
-			b_rect.visible = false
+	if project_sprite_views:
+		_sync_bustup_sprite_views(adv)
+
+
+func _sync_bustup_sprite_views(adv: CsxVMReader.CsxInstance, projected_sprites: Variant = null) -> void:
+	var manager: Variant = adv.get_field("bustupMan") if adv != null else null
+	var sprites: Variant = manager.get_field("spr") if manager is CsxVMReader.CsxInstance else null
+	var viewport_applied := false
+	for i in bustup_rects.size():
+		var view: TextureRect = bustup_rects[i]
+		var source: Variant = sprites[i] if sprites is Array and i < sprites.size() else null
+		var needs_fallback := false
+		if source is CsxHostClass.HostSprite and source.is_visible and source.texture != null:
+			if projected_sprites is Dictionary:
+				needs_fallback = not projected_sprites.has(source.get_instance_id())
+			else:
+				needs_fallback = not (story_window_compositor_active and _host_window_contains_sprite(source))
+		if not needs_fallback:
+			if view.visible:
+				view.hide()
+			if view.texture != null:
+				view.texture = null
+			continue
+		if not viewport_applied:
+			_sync_bustup_container_transform(adv.get_field("sprAdvBase"))
+			viewport_applied = true
+		view.show()
+		if view.texture != source.texture:
+			view.texture = source.texture
+		var tex_w: int = source.texture.get_width()
+		var tex_h: int = source.texture.get_height()
+		view.size = Vector2(tex_w, tex_h)
+		var origin_x: float = source.rev_center.x if source.rev_center != Vector2i.ZERO else tex_w / 2.0
+		var origin_y: float = source.rev_center.y if source.rev_center != Vector2i.ZERO else float(tex_h)
+		view.position = Vector2(source.position.x - origin_x, source.position.y - origin_y)
+		view.pivot_offset = Vector2(source.rev_center)
+		view.scale = source.magnification
+		view.rotation_degrees = source.rotation_degrees
+		view.modulate.a = 1.0 - (float(source.transparency) / 256.0)
+
+
+func _sync_bustup_container_transform(base_sprite: Variant) -> void:
+	var viewport_size := get_viewport_rect().size
+	var layout := NativeCanvasLayout.fit(viewport_size)
+	var logical_scale := layout.x.x
+	bustup_container.position = layout.origin
+	bustup_container.scale = Vector2.ONE * logical_scale
+	if base_sprite is CsxHostClass.HostSprite:
+		bustup_container.position += Vector2(base_sprite.position - base_sprite.rev_center) * logical_scale
+		bustup_container.pivot_offset = Vector2(base_sprite.rev_center)
+		bustup_container.scale *= base_sprite.magnification
+		bustup_container.modulate.a = 1.0 - clampf(float(base_sprite.transparency) / 256.0, 0.0, 1.0)
+	else:
+		bustup_container.pivot_offset = Vector2.ZERO
+		bustup_container.modulate.a = 1.0
 
 
 func _host_window_contains_sprite(target: CsxHostClass.HostSprite) -> bool:
@@ -1165,15 +741,19 @@ func _host_tree_contains_sprite(sprite: CsxHostClass.HostSprite, target: CsxHost
 	return false
 
 
-func _sync_adv_temp_sprites(adv: CsxVMReader.CsxInstance) -> void:
+func _sync_adv_temp_sprites(adv: CsxVMReader.CsxInstance, projected_sprites: Variant = null) -> void:
 	if adv_temp_canvas == null:
 		return
 	adv_temp_layer.visible = not is_title_mode
-	var viewport_size := get_viewport_rect().size
-	var scale_factor := minf(viewport_size.x / 800.0, viewport_size.y / 600.0)
-	adv_temp_canvas.scale = Vector2.ONE * scale_factor
-	adv_temp_canvas.position = (viewport_size - Vector2(800, 600) * scale_factor) * 0.5
 	var temp_value: Variant = adv.get_field("sprTemp")
+	if not (temp_value is Dictionary) or temp_value.is_empty():
+		if not adv_temp_controls.is_empty() or not adv_temp_materials.is_empty():
+			_release_adv_temp_renderer_refs()
+		return
+	var viewport_size := get_viewport_rect().size
+	var layout := NativeCanvasLayout.fit(viewport_size)
+	adv_temp_canvas.scale = Vector2.ONE * layout.x.x
+	adv_temp_canvas.position = layout.origin
 	var seen: Dictionary = {}
 	if temp_value is Dictionary:
 		var sprites: Array[CsxHostClass.HostSprite] = []
@@ -1186,9 +766,11 @@ func _sync_adv_temp_sprites(adv: CsxVMReader.CsxInstance) -> void:
 			seen[id] = true
 			# HostWindow is the sole renderer when the original tree owns this
 			# sprite. Keep this fallback only for sprites outside that tree.
-			if not is_title_mode and _host_window_contains_sprite(sprite):
-				_release_adv_temp_renderer_entry(id)
-				continue
+			if not is_title_mode:
+				var owned_by_host_window: bool = projected_sprites.has(id) if projected_sprites is Dictionary else _host_window_contains_sprite(sprite)
+				if owned_by_host_window:
+					_release_adv_temp_renderer_entry(id)
+					continue
 			var node: TextureRect = adv_temp_controls.get(id, null)
 			if node == null or not is_instance_valid(node):
 				node = TextureRect.new()
@@ -1264,9 +846,9 @@ func _sync_adv_cg_sprite(sprite: Variant) -> void:
 	if adv_cg_layer == null or adv_cg_canvas == null or adv_cg_rect == null:
 		return
 	var viewport_size := get_viewport_rect().size
-	var scale_factor := minf(viewport_size.x / 800.0, viewport_size.y / 600.0)
-	adv_cg_canvas.scale = Vector2.ONE * scale_factor
-	adv_cg_canvas.position = (viewport_size - Vector2(800, 600) * scale_factor) * 0.5
+	var layout := NativeCanvasLayout.fit(viewport_size)
+	adv_cg_canvas.scale = Vector2.ONE * layout.x.x
+	adv_cg_canvas.position = layout.origin
 	var native_sprite: CsxHostClass.HostSprite = sprite as CsxHostClass.HostSprite
 	var visible_sprite: bool = native_sprite != null and native_sprite.is_visible and native_sprite.texture != null
 	if is_title_mode or not visible_sprite:
@@ -1295,7 +877,7 @@ func _sync_adv_cg_sprite(sprite: Variant) -> void:
 	if tone_material != null:
 		for parameter: String in ["filter_mode", "intensity", "use_tone_lut", "tone_flags"]:
 			adv_cg_material.set_shader_parameter(parameter, tone_material.get_shader_parameter(parameter))
-		var tone_lut: Variant = tone_material.get_shader_parameter("tone_lut") if bool(tone_material.get_shader_parameter("use_tone_lut")) else null
+		var tone_lut: Variant = tone_material.get_shader_parameter("tone_lut") if (tone_material.get_shader_parameter("use_tone_lut") == true) else null
 		adv_cg_material.set_shader_parameter("tone_lut", tone_lut)
 	var active_mask: bool = native_sprite.alpha_texture != null and native_sprite.alpha_range > 0 and native_sprite.alpha_range < 256
 	var tile_image := str(native_sprite.fields.get("effect_type", "")) == "TileImage"
@@ -1355,41 +937,9 @@ func _on_movie_requested(movie_file: String, play_mode: int = 0, rewind_frame: i
 	for mei_path: String in mei_candidates:
 		if FileAccess.file_exists(mei_path) and _start_native_mei_movie(mei_path, play_mode, rewind_frame, end_frame, repeat, movie_instance_id):
 			return
-	var candidates: Array[String] = [
-		game_dir.path_join(base_name + ".ogv"),
-		game_dir.path_join("movie").path_join(base_name + ".ogv"),
-		"user://video/".path_join(base_name + ".ogv"),
-		"res://video/".path_join(base_name + ".ogv")
-	]
-	var found_path := ""
-	for c in candidates:
-		if FileAccess.file_exists(c):
-			found_path = c
-			break
-
-	if not found_path.is_empty():
-		_close_native_mei_movie()
-		print("[AdvPlayer] Playing video fallback from: ", found_path)
-		var stream := VideoStreamTheora.new()
-		stream.file = found_path
-		video_player.stream = stream
-		video_player.visible = true
-		video_player.play()
-		if host != null:
-			host.is_movie_playing = true
-			host.active_movie_instance_id = movie_instance_id
-			host.movie_owner_instance_id = movie_instance_id
-			host.movie_opened = true
-			host.movie_total_frames = 0
-			host.movie_stored_frame_count = 0
-			host.movie_total_time_ms = 0
-			host.movie_current_frame = -1
-			host.movie_play_result = true
-	else:
-		print("[AdvPlayer] Proprietary MEI video '%s' requested, no OGV fallback found. Skipping movie safely." % movie_file)
-		if host != null:
-			host.is_movie_playing = false
-			host.movie_play_result = false
+	push_warning("MEI playback could not start: %s" % movie_file)
+	if host != null:
+		host.is_movie_playing = false
 
 
 func _on_movie_open_requested(movie_file: String) -> void:
@@ -1458,6 +1008,8 @@ func _open_native_mei_movie(path: String) -> bool:
 	mei_movie_anchor_rgba = first_reference_rgba
 	mei_movie_anchor_index = 0
 	mei_movie_queue.clear()
+	_mei_group_job = null
+	_mei_loop_seek_job = null
 	var frame_count := int(decoded.get("frame_count", frames.size()))
 	var duration_ms := int(decoded.get("duration_ms", 0))
 	mei_movie_frame_duration = float(duration_ms) / 1000.0 / maxf(1.0, float(frame_count)) if duration_ms > 0 else 1.0 / 30.0
@@ -1551,11 +1103,10 @@ func _start_native_mei_movie(path: String, play_mode: int = 0, rewind_frame: int
 	if resume_index < 0 and host != null:
 		resume_index = host.movie_current_frame
 	resume_index = clampi(resume_index, 0, maxi(0, mei_movie_frames.size() - 1))
-	if video_player != null:
-		video_player.stop()
-		video_player.visible = false
 	mei_movie_active = false
 	mei_movie_queue.clear()
+	_mei_group_job = null
+	_mei_loop_seek_job = null
 	mei_movie_elapsed = 0.0
 	mei_movie_play_flags = play_mode
 	mei_movie_instance_id = movie_instance_id
@@ -1658,40 +1209,44 @@ func _update_mei_audio_clock_frame(position_seconds: float) -> int:
 	return mei_movie_audio_clock_frame
 
 
-func _process_mei_movie(delta: float) -> void:
-	if not mei_movie_active:
-		return
-	var due_frames := 0
-	var audio_clock_active := (
+func _has_mei_audio_clock() -> bool:
+	return (
 		mei_movie_audio_clock_enabled
 		and mei_audio_player != null
 		and mei_audio_player.stream != null
 		and mei_audio_player.playing
 	)
+
+
+func _process_mei_movie(delta: float) -> void:
+	if not mei_movie_active:
+		return
+	if _mei_loop_seek_job != null:
+		_advance_mei_rewind(_new_mei_tick_budget())
+		return
+	var due_frames := 0
+	var audio_clock_active := _has_mei_audio_clock()
 	if audio_clock_active:
 		var audio_target_frame := _mei_audio_target_frame()
 		due_frames = maxi(0, audio_target_frame - mei_movie_displayed_index)
-		if mei_movie_no_skip_frame:
-			due_frames = mini(due_frames, 1)
-		else:
-			due_frames = mini(due_frames, mei_movie_frames.size())
-		if due_frames <= 0:
-			return
 	else:
-		mei_movie_elapsed += delta
-		if mei_movie_elapsed < mei_movie_frame_duration:
-			return
-		due_frames = maxi(1, int(floor(mei_movie_elapsed / mei_movie_frame_duration)))
-		if mei_movie_no_skip_frame:
-			due_frames = 1
-			mei_movie_elapsed -= mei_movie_frame_duration
-		else:
-			due_frames = mini(due_frames, mei_movie_frames.size())
-			mei_movie_elapsed = fposmod(mei_movie_elapsed, mei_movie_frame_duration)
+		mei_movie_elapsed += maxf(0.0, delta)
+		# Repeated subtraction across ticks may leave exact debt a few ulps
+		# short of a whole frame. Do not postpone that frame another tick.
+		due_frames = maxi(0, floori(mei_movie_elapsed / mei_movie_frame_duration + 1.0e-9))
+	# Keep overdue delta ticks until their frames are consumed. An audio target
+	# instead remains outstanding relative to the last presented frame.
+	var advance_limit := 1 if mei_movie_no_skip_frame else MEI_MAX_ADVANCES_PER_TICK
+	due_frames = mini(due_frames, advance_limit)
+	if due_frames <= 0:
+		return
+	var budget := _new_mei_tick_budget()
 	var frame_to_display: Dictionary = {}
 	for _step: int in range(due_frames):
 		if mei_movie_queue.is_empty():
-			var group_status := _prepare_next_mei_group()
+			var group_status := _prepare_next_mei_group(budget)
+			if group_status == MeiGroupDecoder.PENDING:
+				break
 			if group_status == MEI_GROUP_DECODE_ERROR:
 				if not mei_movie_last_decode_error.is_empty():
 					push_error("MEI playback halted: %s" % mei_movie_last_decode_error)
@@ -1699,13 +1254,8 @@ func _process_mei_movie(delta: float) -> void:
 				return
 			if group_status == MEI_GROUP_END_OF_STREAM:
 				if mei_movie_loop:
-					if not _on_movie_seek_requested(mei_movie_loop_start_frame):
-						_stop_mei_movie()
-						return
-					frame_to_display.clear()
-					# A seek resets both clocks. Discard overdue ticks from the old
-					# timeline instead of advancing the newly looped segment immediately.
-					break
+					_advance_mei_rewind(budget)
+					return
 				if not frame_to_display.is_empty():
 					mei_movie_displayed_index = int(frame_to_display["index"])
 					if host != null:
@@ -1718,11 +1268,8 @@ func _process_mei_movie(delta: float) -> void:
 		# exclusive loop/end boundary (including an I-frame at that position).
 		if int(mei_movie_queue.front().get("index", -1)) >= mei_movie_loop_end_frame:
 			if mei_movie_loop:
-				if not _on_movie_seek_requested(mei_movie_loop_start_frame):
-					_stop_mei_movie()
-					return
-				frame_to_display.clear()
-				break
+				_advance_mei_rewind(budget)
+				return
 			if not frame_to_display.is_empty():
 				_show_mei_frame(
 					frame_to_display["rgba"],
@@ -1733,6 +1280,8 @@ func _process_mei_movie(delta: float) -> void:
 			_finish_mei_movie()
 			return
 		frame_to_display = mei_movie_queue.pop_front()
+		if not audio_clock_active:
+			mei_movie_elapsed = maxf(0.0, mei_movie_elapsed - mei_movie_frame_duration)
 	if mei_movie_active and not frame_to_display.is_empty():
 		_show_mei_frame(
 			frame_to_display["rgba"],
@@ -1742,72 +1291,81 @@ func _process_mei_movie(delta: float) -> void:
 		)
 
 
+func _new_mei_tick_budget() -> MeiGroupDecoder.TickBudget:
+	return MeiGroupDecoder.TickBudget.new(MEI_MAX_DECODES_PER_TICK, MEI_MAX_INDEX_STEPS_PER_TICK, MEI_SOFT_TICK_BUDGET_USEC)
+
+
 func _on_movie_seek_requested(frame_index: int) -> bool:
-	if host != null and host.movie_owner_instance_id != -1 and host.movie_resource_request_instance_id != host.movie_owner_instance_id:
+	if not _mei_seek_owner_matches():
 		return false
 	if host != null:
 		host.movie_seek_result = false
+	var seek := _new_mei_seek(frame_index)
+	if seek == null:
+		return false
+	var status := seek.step(mei_movie_codec, mei_movie_bytes, mei_movie_frames, mei_movie_decode_flags)
+	if status != MEI_GROUP_READY:
+		push_error("MEI seek failed: %s" % seek.error)
+		return false
+	return _commit_mei_seek(seek)
+
+
+func _mei_seek_owner_matches() -> bool:
+	return host == null or host.movie_owner_instance_id == -1 or host.movie_resource_request_instance_id == host.movie_owner_instance_id
+
+
+func _new_mei_seek(frame_index: int) -> MeiSeekDecoder:
 	if mei_movie_open_path.is_empty() or mei_movie_codec == null or frame_index < 0 or mei_movie_frames.is_empty():
-		return false
-	var was_playing := mei_movie_active
-	# FileHdr.dwFrameCount can be one larger than the number of stored frame
-	# records; the SDK reports the header count, while its decoder clamps the
-	# terminal seek to the final available image record.
+		return null
+	# FileHdr.dwFrameCount may include the first index past the last image.
 	var target_index := mini(frame_index, mei_movie_frames.size() - 1)
-	if target_index < 0:
-		return false
-	var preceding_i := -1
-	for index: int in range(target_index, -1, -1):
-		if str(mei_movie_frames[index].get("picture_type", "")) == "I":
-			preceding_i = index
-			break
-	if preceding_i < 0:
-		return false
-	var result: Variant = mei_movie_codec.call("decode_mei_i_frame", mei_movie_bytes, preceding_i, mei_movie_decode_flags)
-	if not _is_valid_mei_frame_result(result, mei_movie_width, mei_movie_height, true):
-		push_error("MEI seek I-frame %d failed: %s" % [preceding_i, result.get("error", "invalid result") if result is Dictionary else "invalid result"])
-		return false
-	var candidate_anchor_index := preceding_i
-	var candidate_anchor_rgba: PackedByteArray = result.get("reference_rgba", result.get("rgba", PackedByteArray()))
-	var candidate_queue: Array[Dictionary] = []
-	var selected_frame: Dictionary = {
-		"rgba": result["rgba"],
-		"width": mei_movie_width,
-		"height": mei_movie_height,
-		"index": target_index
-	}
-	if target_index == preceding_i:
-		pass
-	else:
-		var target_found := false
-		while candidate_anchor_index < target_index:
-			var group: Dictionary = _decode_next_mei_group(candidate_anchor_index, candidate_anchor_rgba)
-			var group_status := int(group.get("status", MEI_GROUP_DECODE_ERROR))
-			if group_status != MEI_GROUP_READY:
-				push_error("MEI seek could not decode display frame %d: %s" % [target_index, group.get("error", "unexpected end of stream")])
-				return false
-			candidate_anchor_index = int(group["anchor_index"])
-			candidate_anchor_rgba = group["anchor_rgba"]
-			var group_frames: Array = group["frames"]
-			for queue_index: int in group_frames.size():
-				if int(group_frames[queue_index].get("index", -1)) == target_index:
-					selected_frame = group_frames[queue_index]
-					for remaining_index: int in range(queue_index + 1, group_frames.size()):
-						candidate_queue.append(group_frames[remaining_index])
-					target_found = true
-					break
-			if target_found:
-				break
-		if not target_found:
-			return false
-	mei_movie_queue = candidate_queue
-	mei_movie_anchor_index = candidate_anchor_index
-	mei_movie_anchor_rgba = candidate_anchor_rgba
+	return MeiSeekDecoder.new(target_index, mei_movie_width, mei_movie_height, MAX_MEI_GOP_BUFFER_BYTES)
+
+
+func _advance_mei_rewind(budget: MeiGroupDecoder.TickBudget) -> void:
+	if not mei_movie_loop:
+		_finish_mei_movie()
+		return
+	if _mei_loop_seek_job == null or _mei_loop_seek_job.target_index != mei_movie_loop_start_frame:
+		mei_movie_queue.clear()
+		_mei_group_job = null
+		mei_movie_elapsed = 0.0
+		if not _mei_seek_owner_matches():
+			_stop_mei_movie()
+			return
+		if host != null:
+			host.movie_seek_result = false
+		_mei_loop_seek_job = _new_mei_seek(mei_movie_loop_start_frame)
+		if _mei_loop_seek_job == null:
+			_stop_mei_movie()
+			return
+	var status := _mei_loop_seek_job.step(mei_movie_codec, mei_movie_bytes, mei_movie_frames, mei_movie_decode_flags, budget)
+	if status == MeiGroupDecoder.PENDING:
+		# Don't let the old audio timeline play while the new image is pending.
+		if mei_audio_player != null and mei_audio_player.playing:
+			mei_audio_player.stop()
+		return
+	if status != MEI_GROUP_READY:
+		push_error("MEI rewind failed: %s" % _mei_loop_seek_job.error)
+		_stop_mei_movie()
+		return
+	if not _commit_mei_seek(_mei_loop_seek_job):
+		_stop_mei_movie()
+
+
+func _commit_mei_seek(seek: MeiSeekDecoder) -> bool:
+	var selected := seek.selected
+	var target_index := seek.target_index
+	_mei_group_job = null
+	_mei_loop_seek_job = null
+	mei_movie_queue = seek.queue
+	mei_movie_anchor_index = seek.anchor_index
+	mei_movie_anchor_rgba = seek.anchor_rgba
 	mei_movie_elapsed = 0.0
-	_show_mei_frame(selected_frame["rgba"], int(selected_frame["width"]), int(selected_frame["height"]), target_index)
+	_show_mei_frame(selected["rgba"], int(selected["width"]), int(selected["height"]), target_index)
 	if mei_movie_displayed_index != target_index:
 		return false
-	if was_playing and mei_audio_player != null and mei_audio_player.stream != null:
+	if mei_movie_active and mei_audio_player != null and mei_audio_player.stream != null:
 		mei_audio_player.stop()
 		mei_audio_player.play(_mei_frame_position_seconds(target_index))
 		mei_movie_audio_clock_frame = target_index
@@ -1816,84 +1374,21 @@ func _on_movie_seek_requested(frame_index: int) -> bool:
 	return true
 
 
-func _prepare_next_mei_group() -> int:
+func _prepare_next_mei_group(budget: MeiGroupDecoder.TickBudget = null) -> int:
 	mei_movie_last_decode_error = ""
-	var group: Dictionary = _decode_next_mei_group(mei_movie_anchor_index, mei_movie_anchor_rgba)
-	var status := int(group.get("status", MEI_GROUP_DECODE_ERROR))
+	if _mei_group_job == null or _mei_group_job.previous_index != mei_movie_anchor_index:
+		_mei_group_job = MeiGroupDecoder.new(mei_movie_anchor_index, mei_movie_anchor_rgba, MAX_MEI_GOP_BUFFER_BYTES)
+	var status := _mei_group_job.step(mei_movie_codec, mei_movie_bytes, mei_movie_frames, mei_movie_decode_flags, budget)
+	if status == MeiGroupDecoder.PENDING:
+		return status
 	if status == MEI_GROUP_DECODE_ERROR:
-		mei_movie_last_decode_error = str(group.get("error", "invalid frame group"))
-		return status
-	if status == MEI_GROUP_END_OF_STREAM:
-		return status
-	mei_movie_queue.append_array(group["frames"])
-	mei_movie_anchor_index = int(group["anchor_index"])
-	mei_movie_anchor_rgba = group["anchor_rgba"]
-	return MEI_GROUP_READY
-
-
-func _decode_next_mei_group(anchor_index: int, anchor_rgba: PackedByteArray) -> Dictionary:
-	if mei_movie_codec == null or mei_movie_frames.is_empty():
-		return {"status": MEI_GROUP_DECODE_ERROR, "error": "decoder or frame index is unavailable"}
-	var next_anchor_index := -1
-	var b_indices: Array[int] = []
-	for index: int in range(anchor_index + 1, mei_movie_frames.size()):
-		var kind := str(mei_movie_frames[index].get("picture_type", ""))
-		if kind == "B":
-			b_indices.append(index)
-		else:
-			next_anchor_index = index
-			break
-	if next_anchor_index < 0:
-		if not b_indices.is_empty():
-			return {"status": MEI_GROUP_DECODE_ERROR, "error": "orphan B-frames without a following reference frame"}
-		return {"status": MEI_GROUP_END_OF_STREAM}
-	var kind := str(mei_movie_frames[next_anchor_index].get("picture_type", ""))
-	var anchor_result: Variant
-	if kind == "I":
-		anchor_result = mei_movie_codec.call("decode_mei_i_frame", mei_movie_bytes, next_anchor_index, mei_movie_decode_flags)
-	elif kind == "P":
-		anchor_result = mei_movie_codec.call("decode_mei_p_frame", mei_movie_bytes, next_anchor_index, anchor_rgba, mei_movie_decode_flags)
-	else:
-		return {"status": MEI_GROUP_DECODE_ERROR, "error": "unsupported reference frame type '%s' at %d" % [kind, next_anchor_index]}
-	if not anchor_result is Dictionary or not anchor_result.get("ok", false):
-		return {"status": MEI_GROUP_DECODE_ERROR, "error": "reference frame %d failed: %s" % [next_anchor_index, anchor_result.get("error", "invalid result") if anchor_result is Dictionary else "invalid result"]}
-	var width := int(anchor_result.get("width", 0))
-	var height := int(anchor_result.get("height", 0))
-	if not _is_valid_mei_frame_result(anchor_result, width, height, kind == "I"):
-		return {"status": MEI_GROUP_DECODE_ERROR, "error": "reference frame %d failed: %s" % [next_anchor_index, anchor_result.get("error", "invalid pixel data") if anchor_result is Dictionary else "invalid result"]}
-	var frame_buffer_bytes := int(width) * int(height) * 4 * (b_indices.size() + 1)
-	if frame_buffer_bytes > MAX_MEI_GOP_BUFFER_BYTES:
-		return {"status": MEI_GROUP_DECODE_ERROR, "error": "reference group would exceed the %d MiB frame queue budget" % (MAX_MEI_GOP_BUFFER_BYTES / (1024 * 1024))}
-	var next_rgba: PackedByteArray = anchor_result["rgba"]
-	var next_reference_rgba: PackedByteArray = anchor_result.get("reference_rgba", next_rgba)
-	if next_reference_rgba.is_empty():
-		next_reference_rgba = next_rgba
-	var decoded_frames: Array[Dictionary] = []
-	for b_index: int in b_indices:
-		var b_result: Variant = mei_movie_codec.call("decode_mei_b_frame", mei_movie_bytes, b_index, anchor_rgba, next_reference_rgba, mei_movie_decode_flags)
-		if not _is_valid_mei_frame_result(b_result, width, height):
-			return {"status": MEI_GROUP_DECODE_ERROR, "error": "B-frame %d failed: %s" % [b_index, b_result.get("error", "invalid pixel data") if b_result is Dictionary else "invalid result"]}
-		decoded_frames.append({"rgba": b_result["rgba"], "width": width, "height": height, "index": b_index})
-	decoded_frames.append({"rgba": next_rgba, "width": width, "height": height, "index": next_anchor_index})
-	return {
-		"status": MEI_GROUP_READY,
-		"anchor_index": next_anchor_index,
-		"anchor_rgba": next_reference_rgba,
-		"frames": decoded_frames
-	}
-
-
-func _is_valid_mei_frame_result(result: Variant, width: int, height: int, require_reference: bool = false) -> bool:
-	if not result is Dictionary or not result.get("ok", false) or width <= 0 or height <= 0:
-		return false
-	var rgba: Variant = result.get("rgba", PackedByteArray())
-	if not rgba is PackedByteArray or rgba.size() != width * height * 4:
-		return false
-	if require_reference:
-		var reference_rgba: Variant = result.get("reference_rgba", rgba)
-		if not reference_rgba is PackedByteArray or (not reference_rgba.is_empty() and reference_rgba.size() != width * height * 4):
-			return false
-	return true
+		mei_movie_last_decode_error = _mei_group_job.error
+	elif status == MEI_GROUP_READY:
+		mei_movie_queue.append_array(_mei_group_job.frames)
+		mei_movie_anchor_index = _mei_group_job.next_anchor_index
+		mei_movie_anchor_rgba = _mei_group_job.next_reference_rgba
+	_mei_group_job = null
+	return status
 
 
 func _show_mei_frame(rgba: PackedByteArray, width: int, height: int, frame_index: int) -> void:
@@ -1914,6 +1409,8 @@ func _show_mei_frame(rgba: PackedByteArray, width: int, height: int, frame_index
 func _stop_mei_movie() -> void:
 	mei_movie_active = false
 	mei_movie_queue.clear()
+	_mei_group_job = null
+	_mei_loop_seek_job = null
 	mei_movie_loop = false
 	mei_movie_no_skip_frame = false
 	if mei_audio_player != null:
@@ -1944,6 +1441,8 @@ func _close_native_mei_movie() -> void:
 	mei_movie_bytes = PackedByteArray()
 	mei_movie_frames.clear()
 	mei_movie_queue.clear()
+	_mei_group_job = null
+	_mei_loop_seek_job = null
 	mei_movie_anchor_rgba = PackedByteArray()
 	mei_movie_first_rgba = PackedByteArray()
 	mei_movie_first_reference_rgba = PackedByteArray()
@@ -1969,6 +1468,8 @@ func _finish_mei_movie() -> void:
 
 func _restart_mei_movie() -> void:
 	mei_movie_queue.clear()
+	_mei_group_job = null
+	_mei_loop_seek_job = null
 	mei_movie_anchor_index = 0
 	mei_movie_anchor_rgba = mei_movie_first_reference_rgba
 	mei_movie_elapsed = 0.0
@@ -1978,21 +1479,10 @@ func _restart_mei_movie() -> void:
 		mei_audio_player.play()
 
 
-func _on_video_finished() -> void:
-	video_player.stop()
-	video_player.visible = false
-	if host != null:
-		host.is_movie_playing = false
-	print("[AdvPlayer] Video playback finished.")
-
-
 func _on_movie_stop_requested() -> void:
 	if host != null and host.movie_owner_instance_id != -1 and host.movie_resource_request_instance_id != host.movie_owner_instance_id:
 		return
 	_stop_mei_movie()
-	if video_player != null:
-		video_player.stop()
-		video_player.visible = false
 	if host != null:
 		host.is_movie_playing = false
 
@@ -2001,51 +1491,6 @@ func _on_movie_close_requested() -> void:
 	if host != null and host.movie_owner_instance_id != -1 and host.movie_resource_request_instance_id != host.movie_owner_instance_id:
 		return
 	_close_native_mei_movie()
-
-
-func _on_dialogue_updated(entry: Dictionary) -> void:
-	var voc: String = entry.get("voice", "")
-	voice_button.visible = not voc.is_empty()
-	auto_timer = 0.0
-
-	# Check background texture
-	if host != null and host.current_bg_texture != null and bg_rect.texture != host.current_bg_texture:
-		bg_rect.texture = host.current_bg_texture
-
-
-func _on_message_output(sprite: CsxHostClass.HostSprite) -> void:
-	if not is_initialized or is_title_mode:
-		return
-	if sprite.message_style.get("id") == "ID_FONT_NAME":
-		speaker_label.position = Vector2(sprite.position - sprite.rev_center)
-		var speaker_style_state := {"style": sprite.message_style, "border": sprite.font_bordering}
-		if speaker_label.get_meta("message_style_state", {}) != speaker_style_state:
-			_apply_native_text_style(speaker_label, sprite.message_style, sprite.font_bordering)
-			speaker_label.set_meta("message_style_state", speaker_style_state)
-		speaker_label.text = sprite.display_text()
-		return
-	if sprite.message_style.get("id") != "ID_FONT_MESSAGE":
-		return
-	message_label.position = Vector2(sprite.position - sprite.rev_center)
-	if sprite.size.x > 0 and sprite.size.y > 0:
-		message_label.size = Vector2(sprite.size)
-	var message_style_state := {"style": sprite.message_style, "border": sprite.font_bordering}
-	if message_label.get_meta("message_style_state", {}) != message_style_state:
-		_apply_native_text_style(message_label, sprite.message_style, sprite.font_bordering)
-		message_label.set_meta("message_style_state", message_style_state)
-	message_label.text = _format_native_message(sprite)
-	message_label.visible_characters = sprite.message_visible_count
-	if not sprite.message_pending:
-		_clear_native_message_fade_effect()
-
-
-func _on_message_progress(sprite: CsxHostClass.HostSprite) -> void:
-	if sprite.message_style.get("id") == "ID_FONT_MESSAGE":
-		if not sprite.message_pending:
-			message_label.text = _format_native_message(sprite)
-		message_label.visible_characters = sprite.message_visible_count
-		if not sprite.message_pending:
-			_clear_native_message_fade_effect()
 
 
 func _escape_native_message_brackets(text: String) -> String:
@@ -2060,146 +1505,11 @@ func _escape_native_message_brackets(text: String) -> String:
 	return "".join(parts)
 
 
-func _format_native_message(sprite: CsxHostClass.HostSprite) -> String:
-	var text := _escape_native_message_brackets(sprite.display_text())
-	if not sprite.message_pending or sprite.message_fade_ms <= 0:
-		return text
-	if message_label.custom_effects.is_empty():
-		message_label.install_effect(NativeMessageFadeEffect.new())
-	return "[native_fade interval_ms=%d fade_ms=%d]%s[/native_fade]" % [sprite.message_char_speed_ms, sprite.message_fade_ms, text]
-
-
-func _clear_native_message_fade_effect() -> void:
-	if not message_label.custom_effects.is_empty():
-		message_label.custom_effects = []
-		message_label.reload_effects()
-
-
 func _on_bg_updated(bg_name: String, texture: Texture2D) -> void:
 	if texture != null:
 		bg_rect.texture = texture
 		print("[AdvPlayer] Background updated to: ", bg_name)
 
-
-func _toggle_auto() -> void:
-	auto_mode = not auto_mode
-	if auto_button is Button:
-		(auto_button as Button).text = "自动: 开" if auto_mode else "自动: 关"
-	elif auto_button is TextureButton:
-		(auto_button as TextureButton).modulate = Color(1.3, 1.3, 1.3, 1.0) if auto_mode else Color(1.0, 1.0, 1.0, 1.0)
-	auto_timer = 0.0
-
-
-func _toggle_skip() -> void:
-	skip_mode = not skip_mode
-	if skip_button is Button:
-		(skip_button as Button).text = "快进: 开" if skip_mode else "快进: 关"
-	elif skip_button is TextureButton:
-		(skip_button as TextureButton).modulate = Color(1.3, 1.3, 1.3, 1.0) if skip_mode else Color(1.0, 1.0, 1.0, 1.0)
-
-
-func _hide_dialogue_box() -> void:
-	if dialogue_box != null:
-		dialogue_box.visible = false
-
-
-func _show_dialogue_box() -> void:
-	if dialogue_box != null:
-		dialogue_box.visible = true
-
-
-func _replay_voice() -> void:
-	if host != null and not host.current_voice.is_empty():
-		host.play_voice(host.current_voice)
-
-
-func _toggle_backlog() -> void:
-	is_backlog_open = not is_backlog_open
-	backlog_panel.visible = is_backlog_open
-	if is_backlog_open:
-		_populate_backlog()
-		call_deferred("_scroll_backlog_to_bottom")
-
-
-func _scroll_backlog_to_bottom() -> void:
-	if backlog_scroll != null:
-		var v_bar := backlog_scroll.get_v_scroll_bar()
-		if v_bar != null:
-			backlog_scroll.scroll_vertical = int(v_bar.max_value)
-
-
-func _populate_backlog() -> void:
-	for c in backlog_vbox.get_children():
-		backlog_vbox.remove_child(c)
-		c.queue_free()
-
-	if host == null or host.text_history.is_empty():
-		var empty_lbl := Label.new()
-		empty_lbl.text = "暂无剧情历史记录。"
-		empty_lbl.add_theme_color_override("font_color", Color("#7f848e"))
-		backlog_vbox.add_child(empty_lbl)
-		return
-
-	for entry in host.text_history:
-		var spk: String = entry.get("speaker", "")
-		var txt: String = entry.get("text", "")
-		var voc: String = entry.get("voice", "")
-
-		var item_panel := PanelContainer.new()
-		var item_style := StyleBoxFlat.new()
-		item_style.bg_color = Color(0.08, 0.10, 0.15, 0.8)
-		item_style.set_corner_radius_all(6)
-		item_panel.add_theme_stylebox_override("panel", item_style)
-
-		var imargin := MarginContainer.new()
-		imargin.add_theme_constant_override("margin_left", 14)
-		imargin.add_theme_constant_override("margin_right", 14)
-		imargin.add_theme_constant_override("margin_top", 10)
-		imargin.add_theme_constant_override("margin_bottom", 10)
-		item_panel.add_child(imargin)
-
-		var ivbox := VBoxContainer.new()
-		ivbox.add_theme_constant_override("separation", 6)
-		imargin.add_child(ivbox)
-
-		var top_row := HBoxContainer.new()
-		ivbox.add_child(top_row)
-
-		var spk_lbl := Label.new()
-		spk_lbl.text = spk if not spk.is_empty() else "（旁白）"
-		spk_lbl.add_theme_font_size_override("font_size", 16)
-		spk_lbl.add_theme_color_override("font_color", Color("#e5c07b") if not spk.is_empty() else Color("#98c379"))
-		spk_lbl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-		top_row.add_child(spk_lbl)
-
-		if not voc.is_empty():
-			var v_btn := Button.new()
-			v_btn.text = "🔊 重听"
-			v_btn.add_theme_font_size_override("font_size", 13)
-			v_btn.pressed.connect(func(): if host != null: host.play_voice(voc))
-			top_row.add_child(v_btn)
-
-		var msg_lbl := Label.new()
-		msg_lbl.text = txt
-		msg_lbl.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-		msg_lbl.add_theme_font_size_override("font_size", 16)
-		msg_lbl.add_theme_color_override("font_color", Color("#dedede"))
-		ivbox.add_child(msg_lbl)
-
-		backlog_vbox.add_child(item_panel)
-
-
-func _on_quick_save() -> void:
-	save_to_slot(0)
-
-
-func _on_quick_load() -> void:
-	load_from_slot(0)
-
-
-# ==============================================================================
-# Tone Filter Shader Setup
-# ==============================================================================
 
 const TONE_SHADER_CODE = """
 shader_type canvas_item;
@@ -2307,172 +1617,8 @@ func _on_tone_filter_updated(filter_type: String) -> void:
 	print("[AdvPlayer] Tone filter set to: %s (mode %d)" % [filter_type, mode])
 
 
-# ==============================================================================
-# Confirmation Dialog
-# ==============================================================================
-
-func _build_confirm_dialog() -> void:
-	confirm_panel = PanelContainer.new()
-	confirm_panel.name = "ConfirmModal"
-	confirm_panel.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
-	confirm_panel.visible = false
-	confirm_panel.mouse_filter = Control.MOUSE_FILTER_STOP
-
-	var backdrop_style := StyleBoxFlat.new()
-	backdrop_style.bg_color = Color(0.0, 0.0, 0.0, 0.7)
-	confirm_panel.add_theme_stylebox_override("panel", backdrop_style)
-	add_child(confirm_panel)
-
-	var center := Control.new()
-	center.name = "ConfirmCenterRoot"
-	center.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
-	center.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	confirm_panel.add_child(center)
-
-	var dialog_box := Control.new()
-	dialog_box.name = "ConfirmWindowBox"
-	dialog_box.anchor_left = 0.5
-	dialog_box.anchor_right = 0.5
-	dialog_box.anchor_top = 0.5
-	dialog_box.anchor_bottom = 0.5
-	dialog_box.offset_left = -400.0
-	dialog_box.offset_right = 400.0
-	dialog_box.offset_top = -60.0
-	dialog_box.offset_bottom = 60.0
-	dialog_box.custom_minimum_size = Vector2(800, 120)
-	dialog_box.size = Vector2(800, 120)
-	center.add_child(dialog_box)
-
-	var bg_rect := TextureRect.new()
-	bg_rect.name = "ConfirmBg"
-	bg_rect.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
-	bg_rect.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
-	bg_rect.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
-	bg_rect.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	dialog_box.add_child(bg_rect)
-
-	confirm_label = Label.new()
-	confirm_label.text = "确定要执行此操作吗？"
-	confirm_label.position = Vector2(50, 20)
-	confirm_label.size = Vector2(700, 36)
-	confirm_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-	confirm_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-	confirm_label.add_theme_font_size_override("font_size", 18)
-	confirm_label.add_theme_color_override("font_color", Color("#eeeeee"))
-	dialog_box.add_child(confirm_label)
-
-	var ok_btn := TextureButton.new()
-	ok_btn.name = "ID_YES"
-	ok_btn.position = Vector2(286, 75)
-	ok_btn.size = Vector2(82, 25)
-	ok_btn.pressed.connect(_on_confirm_dialog_ok)
-	dialog_box.add_child(ok_btn)
-	var ok_label := Label.new()
-	ok_label.name = "ID_YES_LABEL"
-	ok_label.text = "确定"
-	ok_label.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
-	ok_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-	ok_label.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
-	ok_label.add_theme_color_override("font_color", Color("#eeeeee"))
-	ok_label.add_theme_color_override("font_outline_color", Color.BLACK)
-	ok_label.add_theme_constant_override("outline_size", 2)
-	ok_label.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	ok_btn.add_child(ok_label)
-
-	var cancel_btn := TextureButton.new()
-	cancel_btn.name = "ID_NO"
-	cancel_btn.position = Vector2(447, 75)
-	cancel_btn.size = Vector2(82, 25)
-	cancel_btn.pressed.connect(_close_confirm_dialog)
-	dialog_box.add_child(cancel_btn)
-	var cancel_label := Label.new()
-	cancel_label.name = "ID_NO_LABEL"
-	cancel_label.text = "取消"
-	cancel_label.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
-	cancel_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-	cancel_label.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
-	cancel_label.add_theme_color_override("font_color", Color("#eeeeee"))
-	cancel_label.add_theme_color_override("font_outline_color", Color.BLACK)
-	cancel_label.add_theme_constant_override("outline_size", 2)
-	cancel_label.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	cancel_btn.add_child(cancel_label)
-
-
-func _show_confirm_dialog(prompt: String, callback: Callable) -> void:
-	confirm_callback = callback
-	confirm_panel.z_index = 4096 if is_title_mode else 0
-	confirm_label.text = prompt
-	confirm_panel.visible = true
-
-
-func _close_confirm_dialog() -> void:
-	confirm_panel.visible = false
-	if host != null:
-		host.resolve_confirmation(0)
-	confirm_callback = Callable()
-
-
-func _on_confirm_dialog_ok() -> void:
-	confirm_panel.visible = false
-	var callback := confirm_callback
-	confirm_callback = Callable()
-	if host != null and host.resolve_confirmation(-1):
-		return
-	if callback.is_valid():
-		callback.call()
-
-
-func _on_host_confirmation_requested(prompt: String) -> void:
-	if confirm_panel == null or confirm_panel.visible:
-		if host != null:
-			host.resolve_confirmation(0)
-		return
-	_show_confirm_dialog(prompt, Callable())
-
-
-func _apply_confirm_skin() -> void:
-	if host == null or confirm_panel == null:
-		return
-	var res_mgr := CsxHostClass.HostResourceManager.new(host)
-	if res_mgr.load_resource("frame.noa") != 1:
-		return
-
-	var win_box: Control = confirm_panel.find_child("ConfirmWindowBox", true, false)
-	if win_box == null:
-		return
-
-	var bg_rect: TextureRect = win_box.find_child("ConfirmBg", true, false)
-	var bg_res := host.load_image("FRM_0401.eri", res_mgr.loaded_archive_name)
-	if bg_res.get("ok", false) and bg_res.get("texture") != null and bg_rect != null:
-		bg_rect.texture = bg_res["texture"]
-
-	var yes_btn: TextureButton = win_box.find_child("ID_YES", true, false)
-	if yes_btn != null:
-		var st: Dictionary = res_mgr.skin_styles.get("ID_BTN_CONFIRM_YES", {})
-		var normal_info := res_mgr._resolve_skin_image(st.get("normal", ""))
-		var focus_info := res_mgr._resolve_skin_image(st.get("focus", ""))
-		var pushed_info := res_mgr._resolve_skin_image(st.get("pushed", ""))
-		if normal_info.has("texture"): yes_btn.texture_normal = normal_info["texture"]
-		if focus_info.has("texture"): yes_btn.texture_hover = focus_info["texture"]
-		if pushed_info.has("texture"): yes_btn.texture_pressed = pushed_info["texture"]
-		elif focus_info.has("texture"): yes_btn.texture_pressed = focus_info["texture"]
-
-	var no_btn: TextureButton = win_box.find_child("ID_NO", true, false)
-	if no_btn != null:
-		var st: Dictionary = res_mgr.skin_styles.get("ID_BTN_CONFIRM_NO", {})
-		var normal_info := res_mgr._resolve_skin_image(st.get("normal", ""))
-		var focus_info := res_mgr._resolve_skin_image(st.get("focus", ""))
-		var pushed_info := res_mgr._resolve_skin_image(st.get("pushed", ""))
-		if normal_info.has("texture"): no_btn.texture_normal = normal_info["texture"]
-		if focus_info.has("texture"): no_btn.texture_hover = focus_info["texture"]
-		if pushed_info.has("texture"): no_btn.texture_pressed = pushed_info["texture"]
-		elif focus_info.has("texture"): no_btn.texture_pressed = focus_info["texture"]
-
-
-# ==============================================================================
-# Title Screen UI & Logic
-# ==============================================================================
-
+## Reject calls from retiring project UI; never run an action that lacked
+## a user answer. Authored Confirm remains an ordinary CSX function.
 func _build_title_screen_ui() -> void:
 	title_panel = PanelContainer.new()
 	title_panel.name = "TitlePanel"
@@ -2485,96 +1631,7 @@ func _build_title_screen_ui() -> void:
 	title_panel.add_theme_stylebox_override("panel", style)
 	add_child(title_panel)
 
-	# Title background
-	title_bg = TextureRect.new()
-	title_bg.name = "TitleBg"
-	title_bg.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
-	title_bg.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
-	title_bg.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_COVERED
-	title_bg.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	title_panel.add_child(title_bg)
-
-	# Title Logo
-	title_logo = TextureRect.new()
-	title_logo.name = "TitleLogo"
-	title_logo.position = Vector2(223, 95)
-	title_logo.size = Vector2(354, 75)
-	title_logo.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
-	title_logo.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
-	title_logo.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	title_panel.add_child(title_logo)
-
-	# Title Sublogo
-	title_sublogo = TextureRect.new()
-	title_sublogo.name = "TitleSublogo"
-	title_sublogo.position = Vector2(511, 171)
-	title_sublogo.size = Vector2(68, 25)
-	title_sublogo.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
-	title_sublogo.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
-	title_sublogo.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	title_panel.add_child(title_sublogo)
-
-	# Button menu container
-	var menu_box := VBoxContainer.new()
-	menu_box.name = "TitleMenu"
-	menu_box.anchor_left = 0.58
-	menu_box.anchor_right = 0.92
-	menu_box.anchor_top = 0.55
-	menu_box.anchor_bottom = 0.90
-	menu_box.add_theme_constant_override("separation", 12)
-	menu_box.alignment = BoxContainer.ALIGNMENT_CENTER
-	title_panel.add_child(menu_box)
-
-	var start_btn := Button.new()
-	start_btn.name = "TitleStartBtn"
-	start_btn.text = "▶ 开始新游戏 (Start Game)"
-	start_btn.custom_minimum_size = Vector2(0, 42)
-	start_btn.add_theme_font_size_override("font_size", 17)
-	start_btn.pressed.connect(_on_title_start_game)
-	menu_box.add_child(start_btn)
-
-	var continue_btn := Button.new()
-	continue_btn.name = "TitleContinueBtn"
-	continue_btn.text = "📂 读取存档 (Continue)"
-	continue_btn.custom_minimum_size = Vector2(0, 42)
-	continue_btn.add_theme_font_size_override("font_size", 17)
-	continue_btn.pressed.connect(func(): _open_save_load_modal("load"))
-	menu_box.add_child(continue_btn)
-
-	var config_btn := Button.new()
-	config_btn.name = "TitleConfigBtn"
-	config_btn.text = "⚙ 选项设置 (Config)"
-	config_btn.custom_minimum_size = Vector2(0, 42)
-	config_btn.add_theme_font_size_override("font_size", 17)
-	config_btn.pressed.connect(_open_config_modal)
-	menu_box.add_child(config_btn)
-
-	var qload_btn := Button.new()
-	qload_btn.name = "TitleQloadBtn"
-	qload_btn.text = "⚡ 快速读取 (Quick Load)"
-	qload_btn.custom_minimum_size = Vector2(0, 42)
-	qload_btn.add_theme_font_size_override("font_size", 17)
-	qload_btn.pressed.connect(_on_quick_load)
-	menu_box.add_child(qload_btn)
-
-	var gallery_btn := Button.new()
-	gallery_btn.name = "TitleGalleryBtn"
-	gallery_btn.text = "🎨 鉴赏与回想 (Extra / Gallery)"
-	gallery_btn.custom_minimum_size = Vector2(0, 42)
-	gallery_btn.add_theme_font_size_override("font_size", 17)
-	gallery_btn.pressed.connect(_open_appreciation_modal)
-	menu_box.add_child(gallery_btn)
-
-	var quit_btn := Button.new()
-	quit_btn.name = "TitleQuitBtn"
-	quit_btn.text = "✕ 退出游戏 (Exit)"
-	quit_btn.custom_minimum_size = Vector2(0, 42)
-	quit_btn.add_theme_font_size_override("font_size", 17)
-	quit_btn.pressed.connect(func(): get_tree().quit(0))
-	menu_box.add_child(quit_btn)
-
-	# The original CSX Title() function owns the title-window tree. Render that
-	# HostWindow separately from the legacy fallback menu above.
+	# Authored Title() is the only source of title controls and artwork.
 	host_window_layer = Control.new()
 	host_window_layer.name = "HostWindowLayer"
 	host_window_layer.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
@@ -2591,312 +1648,196 @@ func _build_title_screen_ui() -> void:
 	host_window_layer.add_child(host_window_canvas)
 
 
-func _load_title_assets() -> void:
-	if host == null:
-		return
-	var bg_res := host.load_image("FRM_0611.eri", "title.noa")
-	if bg_res.get("ok", false) and bg_res.get("texture") != null:
-		title_bg.texture = bg_res["texture"]
-	var logo_res := host.load_image("FRM_0612.eri", "title.noa")
-	if logo_res.get("ok", false) and logo_res.get("texture") != null:
-		title_logo.texture = logo_res["texture"]
-	var sublogo_res := host.load_image("FRM_0613.eri", "title.noa")
-	if sublogo_res.get("ok", false) and sublogo_res.get("texture") != null:
-		title_sublogo.texture = sublogo_res["texture"]
-
-	_apply_native_title_skin()
-
-	# Play title theme
-	host.play_bgm("BGM07.mio")
-
-
-func _apply_native_title_skin() -> void:
-	if host == null or title_panel == null:
-		return
-	var res_mgr := CsxHostClass.HostResourceManager.new(host)
-	if res_mgr.load_resource("title.noa") != 1:
-		return
-	var page_spr := CsxHostClass.HostSprite.new(0, host)
-	if res_mgr.create_form_page(page_spr, "ID_PAGE_MENU_FULL") != 1:
-		return
-
-	var menu_box: Control = title_panel.find_child("TitleMenu", true, false)
-	if menu_box != null:
-		menu_box.set_anchors_preset(Control.PRESET_TOP_LEFT)
-		menu_box.position = Vector2(338, 324)
-		menu_box.size = Vector2(127, 155)
-		if menu_box is VBoxContainer:
-			(menu_box as VBoxContainer).add_theme_constant_override("separation", 7)
-
-	var qload_btn: Control = title_panel.find_child("TitleQloadBtn", true, false)
-	if qload_btn != null:
-		qload_btn.visible = false
-
-	var btn_map := {
-		"ID_START": title_panel.find_child("TitleStartBtn", true, false),
-		"ID_CONTINUE": title_panel.find_child("TitleContinueBtn", true, false),
-		"ID_CONFIG": title_panel.find_child("TitleConfigBtn", true, false),
-		"ID_APPRECIATION": title_panel.find_child("TitleGalleryBtn", true, false),
-		"ID_EXITGAME": title_panel.find_child("TitleQuitBtn", true, false),
-	}
-
-	for child in page_spr.children:
-		var btn: Button = btn_map.get(child.btn_id, null)
-		if btn != null:
-			btn.text = ""
-			btn.icon = child.btn_normal_tex
-			btn.flat = true
-			btn.custom_minimum_size = Vector2(127, 24)
-			var empty_style := StyleBoxEmpty.new()
-			btn.add_theme_stylebox_override("normal", empty_style)
-			btn.add_theme_stylebox_override("hover", empty_style)
-			btn.add_theme_stylebox_override("pressed", empty_style)
-			btn.add_theme_stylebox_override("focus", empty_style)
-
-			var normal_tex: Texture2D = child.btn_normal_tex
-			var focus_tex: Texture2D = child.btn_focus_tex
-			var pushed_tex: Texture2D = child.btn_pushed_tex if child.btn_pushed_tex else focus_tex
-			btn.mouse_entered.connect(func(): if focus_tex: btn.icon = focus_tex)
-			btn.mouse_exited.connect(func(): if normal_tex: btn.icon = normal_tex)
-			btn.button_down.connect(func(): if pushed_tex: btn.icon = pushed_tex)
-			btn.button_up.connect(func(): if btn.is_hovered() and focus_tex: btn.icon = focus_tex else: if normal_tex: btn.icon = normal_tex)
-
-	if not title_panel.has_node("TitleVersionLabel"):
-		var ver_label := Label.new()
-		ver_label.name = "TitleVersionLabel"
-		ver_label.text = "Ver 1.01"
-		ver_label.position = Vector2(730, 575)
-		ver_label.add_theme_font_size_override("font_size", 13)
-		ver_label.add_theme_color_override("font_color", Color(1, 1, 1, 0.8))
-		title_panel.add_child(ver_label)
+## Change VM and input scope together. A host-owned confirmation cannot outlive
+## the suspended frame that requested it.
+func _activate_runtime_entry(function_name: String, args: Array, context_id: String) -> bool:
+	if runtime_shutdown or host == null or vm == null:
+		return false
+	return runtime_kernel.begin_entry(vm, host, function_name, args, context_id)
 
 
 func _reset_story_interaction_state(context_id: String = "story-transition") -> void:
-	auto_mode = false
-	skip_mode = false
-	auto_timer = 0.0
-	if auto_button is TextureButton:
-		auto_button.modulate = Color.WHITE
-	if skip_button is TextureButton:
-		skip_button.modulate = Color.WHITE
-	if host == null:
-		return
-	host.advance_requested = false
-	host.advance_ticks = 0
-	host.skip_input_pending = false
-	host.advance_query_count = 0
-	host.is_waiting_input = false
-	host.yield_for_sprite_activation = false
-	host.begin_command_scope(context_id)
-	if host.active_input_filter_ref != null:
-		var active_filter: Variant = host.active_input_filter_ref.get_ref()
-		if active_filter != null and active_filter.has_method("close_filter"):
-			active_filter.close_filter()
-		host.active_input_filter_ref = null
+	runtime_kernel.reset_interaction(host, context_id)
 
 
-func _show_title_screen() -> void:
-	if title_bg != null: title_bg.visible = false
-	if title_logo != null: title_logo.visible = false
-	if title_sublogo != null: title_sublogo.visible = false
-	var old_menu := title_panel.find_child("TitleMenu", true, false) if title_panel != null else null
-	if old_menu is Control: old_menu.visible = false
-	var old_version := title_panel.find_child("TitleVersionLabel", true, false) if title_panel != null else null
-	if old_version is Control: old_version.visible = false
-	title_panel.visible = true
-	if not _start_native_title_script():
-		_reset_story_interaction_state("title-fallback")
-		# Keep a visible fallback if this CSX build has no native Title function.
-		_load_title_assets()
-		if title_bg != null: title_bg.visible = true
-		if title_logo != null: title_logo.visible = true
-		if title_sublogo != null: title_sublogo.visible = true
-		if old_menu is Control: old_menu.visible = true
-		return
-	print("[AdvPlayer] Switched to original CSX Title() screen.")
+# An explicit developer launch of a scenario can hand the initialized VM
+# back to its application loop. A normal game stays inside main throughout.
+func _show_title_screen() -> bool:
+	return _begin_native_application("Starting", "native-application-resume")
 
 
-func _start_native_title_script() -> bool:
-	if vm == null or host == null or not vm.functions.has("Title"):
+func _begin_native_application(entry: String, context: String) -> bool:
+	if not _activate_runtime_entry(entry, [], context):
+		_native_application_running = false
+		is_running = false
+		is_title_mode = false
+		if message_label != null:
+			message_label.show()
+			message_label.text = "Entis 兼容性错误：无法启动原版入口 %s。" % entry
 		return false
-	_reset_story_interaction_state("native-title")
-	if host_window_layer != null:
-		host_window_layer.visible = true
-	if host_window_canvas != null:
-		for old_child in host_window_canvas.get_children():
-			host_window_canvas.remove_child(old_child)
-			old_child.queue_free()
-	host_sprite_controls.clear()
-	native_appreciation_mode = false
+	_native_application_running = true
+	is_running = true
+	_update_native_application_presentation()
+	return true
+
+
+func _update_native_application_presentation() -> void:
+	if not _native_application_running or vm == null:
+		return
+	# These flags select existing renderer and input adapters only. No
+	# function calls, return values or control flow are chosen here.
+	is_title_mode = not _native_stack_contains("ScenarioLoop")
+	native_appreciation_mode = is_title_mode and _native_stack_contains("Appreciation")
 	if title_panel != null:
-		title_panel.visible = true
-	vm.ip = vm.functions["Title"]
-	vm.is_halted = false
-	vm.pending_call_args.clear()
-	vm.pending_return_ip = -1
-	vm.call_stack.clear()
-	vm.eval_stack.clear()
-	vm.last_return_value = null
-	vm.last_error = ""
-	native_title_result_handled = false
-	native_title_load_pending = false
-	is_title_mode = true
-	is_running = true
-	return true
+		title_panel.visible = is_title_mode
+	if is_title_mode and host_window_layer != null:
+		host_window_layer.show()
 
 
-func _start_native_appreciation_script() -> bool:
-	if vm == null or host == null or not vm.functions.has("Appreciation"):
-		return false
-	_reset_story_interaction_state("native-appreciation")
-	if host_window_layer != null:
-		host_window_layer.visible = true
-	if host_window_canvas != null:
-		for old_child in host_window_canvas.get_children():
-			host_window_canvas.remove_child(old_child)
-			old_child.queue_free()
-	host_sprite_controls.clear()
-	vm.ip = vm.functions["Appreciation"]
-	vm.is_halted = false
-	vm.pending_call_args.clear()
-	vm.pending_return_ip = -1
-	vm.call_stack.clear()
-	vm.eval_stack.clear()
-	vm.last_return_value = null
-	vm.last_error = ""
-	native_title_result_handled = false
-	native_appreciation_mode = true
-	is_title_mode = true
-	is_running = true
-	print("[AdvPlayer] Switched to original CSX Appreciation() screen.")
-	return true
-
-
-func _close_native_appreciation() -> void:
-	if not native_appreciation_mode:
+func _finish_native_application() -> void:
+	is_running = false
+	if not vm.last_error.is_empty():
 		return
-	_start_native_title_script()
+	# The original application completed normally; it has already run
+	# its cleanup when launched at main.
+	get_tree().quit(0)
 
 
-func _process_native_title() -> void:
+func _process_native_application_menu(now_usec: int) -> void:
 	if vm == null or host == null:
 		return
-	_sync_host_window_canvas()
-	vm.refresh_cooperative_sleep()
-	if _try_resume_native_title_load():
+	if _pending_scroll_projection() == null:
+		_sync_host_window_canvas()
+	var slice := runtime_kernel.run_slice(vm, host, now_usec, NATIVE_TITLE_STEPS_PER_FRAME, false)
+	if slice.reason == NativeRuntimeKernel.Stop.ERROR:
+		is_running = false
+		message_label.show()
+		message_label.text = "[color=#e06c75]原版入口执行中断: %s[/color]" % vm.last_error
+		var frames: Array[String] = []
+		for frame: Variant in vm.call_stack:
+			frames.append(str(frame.name))
+		push_error("[AdvPlayer] Native application stopped at 0x%X (%s): %s" % [vm.ip, " > ".join(frames), vm.last_error])
 		return
 	if vm.is_halted:
-		if native_appreciation_mode:
-			_start_native_title_script()
-		else:
-			_handle_native_title_return()
+		_finish_native_application()
 		return
-	var executed := 0
-	host.yield_for_sprite_activation = false
-	while executed < NATIVE_TITLE_STEPS_PER_FRAME and not vm.is_halted and not host.yield_for_sprite_activation and not vm.cooperative_yield_requested:
-		if not vm.step():
-			is_running = false
-			message_label.text = "[color=#e06c75]标题脚本执行中断: %s[/color]" % vm.last_error
-			var frames: Array[String] = []
-			for frame: Variant in vm.call_stack:
-				frames.append(str(frame.name))
-			push_error("[AdvPlayer] Native screen stopped at 0x%X (%s): %s" % [vm.ip, " > ".join(frames), vm.last_error])
-			return
-		executed += 1
-		if _try_resume_native_title_load():
-			return
-	_sync_host_window_canvas()
-	if vm.is_halted:
-		if native_appreciation_mode:
-			_start_native_title_script()
-		else:
-			_handle_native_title_return()
-
-
-func _try_resume_native_title_load() -> bool:
-	if not is_title_mode or native_appreciation_mode or vm == null:
-		native_title_load_pending = false
-		return false
-	if not native_title_load_pending and not _native_stack_contains("EnterLoad"):
-		return false
-	var sc_obj: Variant = vm.globals_by_name.get("scObj", null)
-	if not sc_obj is CsxVMReader.CsxInstance:
-		return false
-	var is_load: Variant = sc_obj.get_field("isLoad")
-	if is_load != -1:
-		native_title_load_pending = false
-		return false
-	native_title_load_pending = true
-	for active_load_frame in ["EnterLoad", "Load", "NormalLoad", "QuickLoad", "LoadSaveWindow::loadsave", "LoadSaveWindow::run", "Confirm"]:
-		if _native_stack_contains(active_load_frame):
-			return false
-	native_title_load_pending = false
-	_resume_loaded_scenario_from_current_state("native-title-load")
-	return true
-
-
-func _handle_native_title_return() -> void:
-	if native_title_result_handled:
-		return
-	native_title_result_handled = true
-	var result := int(vm.last_return_value) if vm.last_return_value is int or vm.last_return_value is float else 0
-	match result:
-		1:
-			_on_title_start_game()
-		3:
-			if not _start_native_appreciation_script():
-				_start_native_title_script()
-		_:
-			# A zero result is used by native sub-flows such as cancel/back.
-			# Re-enter Title() to return to its original command loop.
-			_start_native_title_script()
+	_update_native_application_presentation()
+	var publish := _can_publish_after_slice(slice.reason)
+	if publish and slice.steps > 0:
+		_sync_host_window_canvas()
 
 
 func _sync_host_window_canvas() -> bool:
 	if host_window_canvas == null or vm == null or vm.data_vars.size() <= 4:
 		_set_story_window_compositor_active(false)
 		_remove_stale_host_sprite_wrappers({})
-		_sync_current_adv_cg_sprite()
+		_sync_current_adv_surfaces({})
 		_sync_story_background_visibility()
 		return false
 	var viewport_size := get_viewport_rect().size
 	if viewport_size != host_window_last_viewport_size:
 		host_window_last_viewport_size = viewport_size
-		var scale_factor := minf(viewport_size.x / 800.0, viewport_size.y / 600.0)
-		host_window_canvas.scale = Vector2.ONE * scale_factor
-		host_window_canvas.position = (viewport_size - Vector2(800, 600) * scale_factor) * 0.5
-		host_window_canvas.size = Vector2(800, 600)
+		var layout := NativeCanvasLayout.fit(viewport_size)
+		host_window_canvas.scale = Vector2.ONE * layout.x.x
+		host_window_canvas.position = layout.origin
+		host_window_canvas.size = NativeCanvasLayout.LOGICAL_SIZE
 	var window_value: Variant = vm.data_vars[4].get("value", null)
 	if not (window_value is CsxHostClass.HostWindow):
 		_set_story_window_compositor_active(false)
 		_remove_stale_host_sprite_wrappers({})
-		_sync_current_adv_cg_sprite()
+		_sync_current_adv_surfaces({})
 		_sync_story_background_visibility()
 		return false
 	var window: CsxHostClass.HostWindow = window_value as CsxHostClass.HostWindow
-	var filter_title_depth := is_title_mode and not native_appreciation_mode
+	var redraw_host := host.runtime_redraw_revision if host != null else -1
+	var window_id := window.get_instance_id()
+	if window_id != _projected_redraw_window_id or window.redraw_revision != _projected_redraw_window_revision or redraw_host != _projected_redraw_host_revision:
+		_projected_redraw_window_id = window_id
+		_projected_redraw_window_revision = window.redraw_revision
+		_projected_redraw_host_revision = redraw_host
+		for wrapper in host_sprite_controls.values():
+			if is_instance_valid(wrapper) and wrapper.has_meta("native_simple_projection"):
+				wrapper.remove_meta("native_simple_projection")
+	var filter_title_depth := false
 	var seen: Dictionary = {}
-	_sync_host_sprite_children(window.root_sprites, host_window_canvas, seen, filter_title_depth)
+	var modal_frames: Array = vm.native_modal_frames()
+	var restore_focus := _track_native_modal_focus(window, modal_frames)
+	var native_surface_has_input := _native_window_ready_for_input(window)
+	var front_modal: Variant = modal_frames.back() if not modal_frames.is_empty() else null
+	_sync_host_sprite_children(window.root_sprites, host_window_canvas, seen, filter_title_depth, native_surface_has_input, vm.native_modal_surfaces(front_modal), false, native_surface_has_input, front_modal)
 	var has_story_tree := not is_title_mode and not window.root_sprites.is_empty()
 	_set_story_window_compositor_active(has_story_tree)
 	if not is_title_mode:
 		host_window_layer.visible = has_story_tree
-	if window.focused_sprite != null:
-		var focused_wrapper: Control = host_sprite_controls.get(window.focused_sprite.get_instance_id(), null)
-		if focused_wrapper != null:
-			var focused_button: TextureButton = focused_wrapper.get_node_or_null("NativeButton")
-			if focused_button != null and focused_button.is_visible_in_tree() and not focused_button.disabled and not focused_button.has_focus():
-				focused_button.grab_focus()
-	else:
-		var current_focus := get_viewport().gui_get_focus_owner()
-		if current_focus != null and host_window_canvas.is_ancestor_of(current_focus):
-			current_focus.release_focus()
+	_sync_host_window_focus(window, seen, restore_focus)
 	_remove_stale_host_sprite_wrappers(seen)
-	# Both owner candidates are reconciled after the HostWindow projection and
-	# stale-wrapper retirement, so a tree attach/detach is atomic for this frame.
-	_sync_current_adv_cg_sprite()
+	# Reconcile fallback owners against this projection, including mutations
+	# made during a VM batch. Outgoing wrappers have already retired.
+	_sync_current_adv_surfaces(seen)
 	_sync_story_background_visibility()
 	return true
+
+
+# A parent focus bookmark is only a fallback when CSX did not choose an
+# eligible destination. Weak references never keep retired controls alive.
+func _track_native_modal_focus(window: CsxHostClass.HostWindow, frames: Array) -> CsxHostClass.HostSprite:
+	if window.get_instance_id() != _modal_focus_window_id:
+		_modal_focus_window_id = window.get_instance_id()
+		_modal_focus_stack.clear()
+		_last_projected_native_focus = null
+	var common := 0
+	while common < mini(_modal_focus_stack.size(), frames.size()):
+		var saved_frame: WeakRef = _modal_focus_stack[common]["frame"]
+		if saved_frame.get_ref() != frames[common]:
+			break
+		common += 1
+	var restore_ref: WeakRef
+	while _modal_focus_stack.size() > common:
+		restore_ref = _modal_focus_stack.pop_back()["previous"]
+	var new_scope := common < frames.size()
+	for index in range(common, frames.size()):
+		var previous := _last_projected_native_focus if index == common else null
+		_modal_focus_stack.append({"frame": weakref(frames[index]), "previous": previous})
+	return restore_ref.get_ref() as CsxHostClass.HostSprite if not new_scope and restore_ref != null else null
+
+
+func _projected_native_focus_control(sprite: CsxHostClass.HostSprite, seen: Dictionary) -> Control:
+	if sprite == null:
+		return null
+	var id := sprite.get_instance_id()
+	var wrapper: Control = host_sprite_controls.get(id, null) if seen.has(id) else null
+	if wrapper == null:
+		return null
+	var candidate: Control = wrapper.get_node_or_null("NativeButton")
+	if candidate == null:
+		candidate = wrapper.get_node_or_null("NativeScroll")
+	var accepts_focus: bool = (
+		(candidate is TextureButton and not (candidate as TextureButton).disabled)
+		or (candidate is Slider and (candidate as Slider).editable)
+	)
+	if accepts_focus and candidate.focus_mode != Control.FOCUS_NONE and candidate.is_visible_in_tree():
+		return candidate
+	return null
+
+
+func _sync_host_window_focus(window: CsxHostClass.HostWindow, seen: Dictionary, restore: CsxHostClass.HostSprite = null) -> void:
+	var target := window.focused_sprite
+	var focus_target := _projected_native_focus_control(target, seen)
+	if focus_target == null and restore != null:
+		focus_target = _projected_native_focus_control(restore, seen)
+		if focus_target != null:
+			window.focus_sprite(restore)
+			target = restore
+	# Script-selected, visible and enabled focus always takes precedence.
+	if focus_target != null:
+		_last_projected_native_focus = weakref(target)
+		if not focus_target.has_focus():
+			focus_target.grab_focus()
+		return
+	_last_projected_native_focus = null
+	var current_focus := get_viewport().gui_get_focus_owner()
+	if current_focus != null and host_window_canvas.is_ancestor_of(current_focus):
+		current_focus.release_focus()
 
 
 func _remove_stale_host_sprite_wrappers(seen: Dictionary) -> void:
@@ -2916,6 +1857,8 @@ func _remove_stale_host_sprite_wrappers(seen: Dictionary) -> void:
 
 
 func _release_host_sprite_renderer_refs(node: Node) -> void:
+	if node is CanvasItem and node.has_meta(NativeGroupMask.MATERIAL_KEY):
+		NativeGroupMask.apply(node as CanvasItem, null, Vector2.ZERO, 256, 0)
 	if node is TextureRect and node.name == "NativeTexture":
 		var native_texture := node as TextureRect
 		native_texture.visible = false
@@ -2936,8 +1879,34 @@ func _release_host_sprite_renderer_refs(node: Node) -> void:
 		native_button.texture_hover = null
 		native_button.texture_disabled = null
 		native_button.texture_focused = null
+		_disconnect_projection_input(native_button.pressed)
+		_disconnect_projection_input(native_button.focus_entered)
+	elif node is NativeScrollView:
+		node.release_art()
+	elif node is Slider and node.name == "NativeScroll":
+		var native_scroll := node as Slider
+		native_scroll.visible = false
+		native_scroll.editable = false
+		_disconnect_projection_input(native_scroll.value_changed)
+		_disconnect_projection_input(native_scroll.focus_entered)
+		_disconnect_projection_input(native_scroll.drag_started)
+		_disconnect_projection_input(native_scroll.drag_ended)
+		for icon_name in ["grabber", "grabber_highlight", "grabber_pressed", "grabber_disabled"]:
+			if native_scroll.has_theme_icon_override(icon_name):
+				native_scroll.remove_theme_icon_override(icon_name)
+		if native_scroll.has_theme_stylebox_override("slider"):
+			native_scroll.remove_theme_stylebox_override("slider")
+		if native_scroll.has_meta("native_scroll_track"):
+			native_scroll.remove_meta("native_scroll_track")
 	for child: Node in node.get_children():
 		_release_host_sprite_renderer_refs(child)
+
+
+func _disconnect_projection_input(source: Signal) -> void:
+	# A queued-for-deletion visual may still be referenced during this frame.
+	# Disconnect immediately so its old binding cannot enqueue a new command.
+	for connection: Dictionary in source.get_connections():
+		source.disconnect(connection["callable"])
 
 
 func _clear_shader_material_texture_refs(material: ShaderMaterial) -> void:
@@ -3005,8 +1974,9 @@ func _sync_host_native_cg_tone_material(native_texture: TextureRect) -> void:
 	if tone_material == null or tone_material.shader == null:
 		_clear_host_native_cg_tone_material(native_texture)
 		return
-	var use_tone_lut := bool(tone_material.get_shader_parameter("use_tone_lut"))
-	var filter_mode := int(tone_material.get_shader_parameter("filter_mode"))
+	var use_tone_lut: bool = (tone_material.get_shader_parameter("use_tone_lut") == true)
+	var raw_mode: Variant = tone_material.get_shader_parameter("filter_mode")
+	var filter_mode := int(raw_mode) if raw_mode is int or raw_mode is float else 0
 	if not use_tone_lut and filter_mode == 0:
 		_clear_host_native_cg_tone_material(native_texture)
 		return
@@ -3050,40 +2020,28 @@ func _host_window_wrapper_renders_sprite(sprite: CsxHostClass.HostSprite) -> boo
 	return false
 
 
-func _sync_current_adv_cg_sprite() -> void:
-	if vm == null:
-		if adv_cg_layer != null:
-			adv_cg_layer.visible = false
-		_release_adv_cg_renderer_refs()
-		return
-	var adv: Variant = vm.globals_by_name.get("adv", null)
+func _sync_current_adv_surfaces(projected_sprites: Dictionary) -> void:
+	var adv: Variant = vm.globals_by_name.get("adv", null) if vm != null else null
 	if adv is CsxVMReader.CsxInstance:
+		if not is_title_mode:
+			_sync_adv_temp_sprites(adv, projected_sprites)
+			_sync_bustup_sprite_views(adv, projected_sprites)
+		else:
+			if adv_temp_layer != null:
+				adv_temp_layer.hide()
+			_sync_bustup_sprite_views(null)
 		_sync_adv_cg_sprite(adv.get_field("sprCg"))
 	else:
+		_sync_bustup_sprite_views(null)
+		if not adv_temp_controls.is_empty() or not adv_temp_materials.is_empty():
+			_release_adv_temp_renderer_refs()
 		if adv_cg_layer != null:
 			adv_cg_layer.visible = false
 		_release_adv_cg_renderer_refs()
 
 
 func _set_story_window_compositor_active(active: bool) -> void:
-	var was_active := story_window_compositor_active
 	story_window_compositor_active = active
-	if active:
-		# Original CSX Story surfaces are rendered by the same HostWindow tree
-		# used for Title, Config, Save/Load and appreciation windows.
-		if dialogue_box != null:
-			dialogue_box.hide()
-		if indicator != null:
-			indicator.hide()
-		return
-	if not was_active or is_title_mode:
-		return
-	if host_window_layer != null:
-		host_window_layer.hide()
-	if dialogue_box != null:
-		dialogue_box.show()
-	if indicator != null:
-		indicator.hide()
 
 
 func _sync_story_background_visibility() -> void:
@@ -3149,6 +2107,11 @@ func _host_sprite_covers_viewport(
 	var wrapper_valid := wrapper != null and is_instance_valid(wrapper)
 	var visible_in_tree := parent_visible and sprite.is_visible and wrapper_valid and wrapper.visible
 	var opacity := parent_opacity * (1.0 - clampf(float(sprite.transparency) / 256.0, 0.0, 1.0))
+	if wrapper_valid and wrapper.clip_contents:
+		# No child can cover what its ancestor has already clipped away.
+		var clip_to_canvas := canvas_inverse * wrapper.get_global_transform_with_canvas()
+		if not _transformed_rect_covers_rect(clip_to_canvas, Rect2(Vector2.ZERO, wrapper.size), viewport_rect):
+			return false
 	if visible_in_tree and opacity >= 0.9999 and sprite.blending == 0:
 		var local_rect := Rect2(Vector2.ZERO, wrapper.size)
 		var local_to_canvas := canvas_inverse * wrapper.get_global_transform_with_canvas()
@@ -3162,6 +2125,10 @@ func _host_sprite_covers_viewport(
 
 
 func _host_sprite_has_opaque_surface(sprite: CsxHostClass.HostSprite) -> bool:
+	# These effects change the drawn geometry/sampling; an opaque source and
+	# a full rectangular wrapper no longer prove opaque viewport coverage.
+	if sprite.fields.get("effect_type", "") in ["MeshWarp", "RasterScroll", "WaveCircle"]:
+		return false
 	if sprite.transparency != 0 or (sprite.alpha_texture != null and sprite.alpha_range > 0 and sprite.alpha_range < 256):
 		return false
 	if sprite.is_button:
@@ -3171,29 +2138,50 @@ func _host_sprite_has_opaque_surface(sprite: CsxHostClass.HostSprite) -> bool:
 			sprite.btn_pushed_tex,
 			sprite.btn_disabled_tex,
 		]
+		for art in sprite.button_extra_textures.values():
+			if art is Texture2D:
+				button_textures.append(art)
 		for texture: Texture2D in button_textures:
 			if texture == null or not _texture_is_opaque(texture):
 				return false
 		return true
 	if sprite.texture != null:
+		# Updates to an attached resource can reach image pixels before
+		# rendering-server readback. Prefer the exact host source when known.
+		var resource := sprite.attached_resource
+		if resource != null and resource.texture == sprite.texture and resource.image == sprite.image:
+			return _texture_is_opaque(sprite.texture, resource.image)
 		return _texture_is_opaque(sprite.texture)
-	return sprite.fill_back_color and not sprite.children.is_empty()
+	return sprite.has_visible_back_fill()
 
 
-func _texture_is_opaque(texture: Texture2D) -> bool:
+func _texture_is_opaque(texture: Texture2D, source_image: Image = null) -> bool:
 	var texture_id := texture.get_instance_id()
 	var cached: Dictionary = host_texture_opacity_cache.get(texture_id, {})
 	var cached_ref: Variant = cached.get("texture_ref", null)
+	var image_ref: Variant = cached.get("image_ref", null)
 	if cached_ref is WeakRef and cached_ref.get_ref() == texture:
-		return bool(cached.get("opaque", false))
+		if source_image == null or (image_ref is WeakRef and image_ref.get_ref() == source_image):
+			return bool(cached.get("opaque", false))
 	host_texture_opacity_cache_sweep_ticks += 1
 	if host_texture_opacity_cache_sweep_ticks >= 64:
 		host_texture_opacity_cache_sweep_ticks = 0
 		_prune_host_texture_opacity_cache()
-	var image := texture.get_image()
+	var image := source_image if source_image != null else texture.get_image()
 	var opaque := image != null and not image.is_empty() and image.detect_alpha() == Image.ALPHA_NONE
-	host_texture_opacity_cache[texture_id] = {"texture_ref": weakref(texture), "opaque": opaque}
+	host_texture_opacity_cache[texture_id] = {
+		"texture_ref": weakref(texture),
+		"image_ref": weakref(source_image) if source_image != null else null,
+		"opaque": opaque,
+	}
+	var invalidate := _invalidate_host_texture_opacity.bind(texture_id)
+	if not texture.changed.is_connected(invalidate):
+		texture.changed.connect(invalidate, CONNECT_ONE_SHOT)
 	return opaque
+
+
+func _invalidate_host_texture_opacity(texture_id: int) -> void:
+	host_texture_opacity_cache.erase(texture_id)
 
 
 func _prune_host_texture_opacity_cache() -> void:
@@ -3229,34 +2217,57 @@ static func _transformed_rect_covers_rect(
 	return true
 
 
+var _mouse_mode_before_native_window := -1
+var _native_cursor_mouse_mode := -1
+
+
+func _sync_native_cursor_visibility() -> void:
+	var cursor_window := vm.native_ui_host_window() if vm != null and not runtime_shutdown else null
+	var requested_mode := -1
+	if cursor_window != null and cursor_window.host == host:
+		requested_mode = Input.MOUSE_MODE_VISIBLE if cursor_window.cursor_visible else Input.MOUSE_MODE_HIDDEN
+	if requested_mode == _native_cursor_mouse_mode:
+		return
+	_native_cursor_mouse_mode = requested_mode
+	if DisplayServer.get_name() == "headless":
+		return
+	if requested_mode < 0:
+		if _mouse_mode_before_native_window >= 0:
+			Input.mouse_mode = _mouse_mode_before_native_window as Input.MouseMode
+			_mouse_mode_before_native_window = -1
+		return
+	if _mouse_mode_before_native_window < 0:
+		_mouse_mode_before_native_window = Input.mouse_mode
+	Input.mouse_mode = requested_mode as Input.MouseMode
+
+
 func _get_host_cursor_position() -> Vector2i:
-	var viewport_size := get_viewport_rect().size
-	var scale_factor := minf(viewport_size.x / 800.0, viewport_size.y / 600.0)
-	if scale_factor <= 0.0:
-		return Vector2i.ZERO
-	var canvas_origin := (viewport_size - Vector2(800.0, 600.0) * scale_factor) * 0.5
-	var logical_position := (get_global_mouse_position() - canvas_origin) / scale_factor
-	return Vector2i(roundi(logical_position.x), roundi(logical_position.y))
+	return NativeCanvasLayout.logical_cursor(get_viewport_rect().size, get_global_mouse_position())
 
 
-func _sync_host_sprite_children(sprites: Array, parent: Control, seen: Dictionary, filter_title_depth: bool) -> void:
+func _sync_host_sprite_children(sprites: Array, parent: Control, seen: Dictionary, filter_title_depth: bool, ancestors_enabled: bool = true, modal_surfaces: Array[CsxHostClass.HostSprite] = [], inside_modal: bool = false, native_surface_has_input: bool = true, front_window_modal: Variant = null) -> void:
 	# Keep painting and mouse hit order consistent with the source depth.
-	var ordered := sprites.duplicate()
-	ordered.sort_custom(func(a: CsxHostClass.HostSprite, b: CsxHostClass.HostSprite): return a.z_order > b.z_order)
+	var ordered := NativeBitmapCompositor.ordered_for_paint(sprites)
 	var next_index := parent.get_child_count()
 	for child in parent.get_children():
 		if child.has_meta("native_sprite_id"):
 			next_index = child.get_index()
 			break
 	for sprite: CsxHostClass.HostSprite in ordered:
-		_sync_host_sprite(sprite, parent, seen, filter_title_depth)
+		_sync_host_sprite(sprite, parent, seen, filter_title_depth, ancestors_enabled, modal_surfaces, inside_modal, native_surface_has_input)
 		var wrapper: Control = host_sprite_controls[sprite.get_instance_id()]
 		if wrapper.get_index() != next_index:
 			parent.move_child(wrapper, next_index)
 		next_index += 1
 
 
-func _sync_host_sprite(sprite: CsxHostClass.HostSprite, parent: Control, seen: Dictionary, filter_title_depth: bool) -> void:
+func _sync_host_sprite(sprite: CsxHostClass.HostSprite, parent: Control, seen: Dictionary, filter_title_depth: bool, ancestors_enabled: bool = true, modal_surfaces: Array[CsxHostClass.HostSprite] = [], inside_modal: bool = false, native_surface_has_input: bool = true) -> void:
+	var enters_modal := not inside_modal and modal_surfaces.has(sprite)
+	var tree_enabled := ancestors_enabled and sprite.is_locally_input_enabled()
+	if enters_modal:
+		tree_enabled = native_surface_has_input and NativeUiModal.accepts_input(sprite, sprite)
+	var modal_allows := modal_surfaces.is_empty() or inside_modal or enters_modal
+	var input_enabled := tree_enabled and modal_allows
 	var instance_id := sprite.get_instance_id()
 	seen[instance_id] = true
 	var wrapper: Control = host_sprite_controls.get(instance_id, null)
@@ -3272,37 +2283,8 @@ func _sync_host_sprite(sprite: CsxHostClass.HostSprite, parent: Control, seen: D
 		back_color_rect.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 		back_color_rect.mouse_filter = Control.MOUSE_FILTER_IGNORE
 		wrapper.add_child(back_color_rect)
-		if sprite.is_button:
-			var button := TextureButton.new()
-			button.name = "NativeButton"
-			button.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
-			button.ignore_texture_size = true
-			button.stretch_mode = TextureButton.STRETCH_SCALE
-			button.focus_mode = Control.FOCUS_ALL
-			button.mouse_default_cursor_shape = Control.CURSOR_POINTING_HAND
-			button.pressed.connect(_on_host_sprite_button_pressed.bind(sprite))
-			button.focus_entered.connect(_on_host_sprite_focus_entered.bind(sprite))
-			wrapper.add_child(button)
-		elif sprite.fields.get("control_type", "") == "scroll_bar":
-			var scroll_control: Range = VSlider.new() if str(sprite.fields.get("scroll_axis", "horz")) == "vert" else HSlider.new()
-			scroll_control.name = "NativeScroll"
-			scroll_control.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
-			scroll_control.step = 1.0
-			scroll_control.focus_mode = Control.FOCUS_ALL
-			scroll_control.mouse_filter = Control.MOUSE_FILTER_STOP
-			scroll_control.value_changed.connect(_on_native_scroll_changed.bind(sprite))
-			wrapper.add_child(scroll_control)
-		else:
-			var texture_rect := TextureRect.new()
-			texture_rect.name = "NativeTexture"
-			texture_rect.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
-			texture_rect.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
-			texture_rect.stretch_mode = TextureRect.STRETCH_SCALE
-			texture_rect.mouse_filter = Control.MOUSE_FILTER_IGNORE
-			wrapper.add_child(texture_rect)
 		var label := RichTextLabel.new()
 		label.name = "NativeText"
-		label.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 		label.add_theme_font_size_override("font_size", 13)
 		label.add_theme_font_size_override("normal_font_size", 13)
 		label.add_theme_color_override("default_color", Color(1, 1, 1, 0.86))
@@ -3310,20 +2292,69 @@ func _sync_host_sprite(sprite: CsxHostClass.HostSprite, parent: Control, seen: D
 		label.scroll_active = false
 		label.fit_content = false
 		label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+		label.visible_characters_behavior = TextServer.VC_CHARS_AFTER_SHAPING
 		label.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
 		label.mouse_filter = Control.MOUSE_FILTER_IGNORE
 		wrapper.add_child(label)
 		parent.add_child(wrapper)
-		if filter_title_depth and sprite.fields.get("form_page_id") == "ID_PAGE_MENU":
-			var gallery := Button.new()
-			gallery.name = "NativeTitleGalleryEntry"
-			gallery.text = "鉴赏与回想"
-			gallery.position = Vector2(25, 126)
-			gallery.size = Vector2(127, 24)
-			gallery.pressed.connect(_start_native_appreciation_script)
-			wrapper.add_child(gallery)
+
 	elif wrapper.get_parent() != parent:
 		wrapper.reparent(parent)
+		wrapper.remove_meta("native_simple_projection")
+	if not _simple_story_projection_unchanged(wrapper, sprite, filter_title_depth, input_enabled):
+		_apply_host_sprite_projection(wrapper, sprite, parent == host_window_canvas, filter_title_depth, input_enabled)
+	# Topology/order and picked-surface ownership must still be reconciled when
+	# a local view is unchanged: source arrays can mutate in place during a load.
+	if not sprite.children.is_empty():
+		_sync_host_sprite_children(sprite.children, wrapper, seen, filter_title_depth, tree_enabled, modal_surfaces, modal_allows, native_surface_has_input)
+
+
+func _simple_story_projection_unchanged(wrapper: Control, sprite: CsxHostClass.HostSprite, filter_title_depth: bool, input_enabled: bool) -> bool:
+	# These paths can depend on nested mutable shader/skin metadata, global
+	# tone, active animation, or Story/Title stack context. Keep them live.
+	if (wrapper.has_meta(NativeGroupMask.MATERIAL_KEY)
+		or is_title_mode or native_appreciation_mode or filter_title_depth
+		or not str(sprite.fields.get("effect_type", "")).is_empty()
+		or sprite.alpha_texture != null
+		or (sprite.message_pending and sprite.message_fade_ms > 0)
+		or sprite.fields.get("control_type", "") == "scroll_bar"
+		or _is_current_adv_cg_sprite(sprite)):
+		wrapper.remove_meta("native_simple_projection")
+		return false
+	# Compare values rather than a hash/dirty flag: public HostSprite members
+	# and nested message_style may change through a direct save restore.
+	# Take texture IDs, not references, so retired controls retain no assets.
+	var key := [
+		sprite.position, sprite.rev_center, sprite.magnification, sprite.rotation_degrees, sprite.size,
+		sprite.is_visible, sprite.transparency, sprite.has_visible_back_fill(), sprite.back_color,
+		sprite.text_content, sprite.is_message_sprite, sprite.font_bordering, _projection_texture_id(sprite.texture),
+		sprite.is_button,
+	]
+	if sprite.is_message_sprite:
+		key.append_array([sprite.message_visible_count, sprite.message_paint_revision])
+	if sprite.is_button:
+		key.append_array([
+			input_enabled, sprite.btn_state, sprite.has_window_focus, sprite.is_button_checked(), last_host_input_was_pointer,
+			_projection_texture_id(sprite.btn_normal_tex), _projection_texture_id(sprite.btn_focus_tex),
+			_projection_texture_id(sprite.btn_pushed_tex), _projection_texture_id(sprite.btn_disabled_tex),
+			_projection_texture_id(sprite.button_extra_textures.get("pushed_focus")),
+			_projection_texture_id(sprite.button_extra_textures.get("push_disabled")),
+			_projection_texture_id(sprite.button_extra_textures.get("active_pushed")),
+			sprite.is_enabled,
+		])
+	var previous: Array = wrapper.get_meta("native_simple_projection", [])
+	if previous.size() == 2 and previous[0] == key and previous[1] == sprite.message_style:
+		return true
+	wrapper.set_meta("native_simple_projection", [key, sprite.message_style.duplicate(true)])
+	return false
+
+
+static func _projection_texture_id(texture: Texture2D) -> int:
+	return texture.get_instance_id() if texture != null else 0
+
+
+func _apply_host_sprite_projection(wrapper: Control, sprite: CsxHostClass.HostSprite, _is_root: bool, _filter_title_depth: bool, input_enabled: bool) -> void:
+	_sync_host_sprite_surface(wrapper, sprite)
 	wrapper.position = Vector2(sprite.position - sprite.rev_center)
 	wrapper.pivot_offset = Vector2(sprite.rev_center)
 	wrapper.scale = sprite.magnification
@@ -3342,42 +2373,19 @@ func _sync_host_sprite(sprite: CsxHostClass.HostSprite, parent: Control, seen: D
 	if raster_width > 0:
 		wrapper.position.x -= raster_width
 		wrapper.size.x += raster_width * 2
-	if sprite.fields.get("control_type", "") == "scroll_bar" and sprite.size.x > 0:
-		if sprite.size.y <= 0:
-			wrapper.size.y = 18
+	if sprite.fields.get("control_type", "") == "scroll_bar":
+		wrapper.size = NativeScrollView.form_size(sprite)
 	var native_back_color: ColorRect = wrapper.get_node_or_null("NativeBackColor")
 	if native_back_color != null:
-		native_back_color.visible = sprite.fill_back_color and not sprite.children.is_empty()
-		native_back_color.color = Color(float((sprite.back_color >> 16) & 0xff) / 255.0, float((sprite.back_color >> 8) & 0xff) / 255.0, float(sprite.back_color & 0xff) / 255.0, 1.0)
-	var form_page_id := str(sprite.fields.get("form_page_id", ""))
-	var is_native_form_page := form_page_id.begins_with("ID_PAGE_")
-	var is_native_confirm_window := _native_sprite_contains_button(sprite, "ID_YES") and _native_sprite_contains_button(sprite, "ID_NO")
-	var is_native_save_load_window := (
-		_native_stack_contains("LoadSaveWindow::run")
-		and sprite.size.x >= 600 and sprite.size.x <= 800
-		and sprite.size.y >= 500 and sprite.size.y <= 600
-		and _native_sprite_contains_button(sprite, "ID_QSAVE")
-	)
-	if parent == host_window_canvas and ((filter_title_depth and sprite.z_order < 52000 and not is_native_form_page and not is_native_confirm_window and not is_native_save_load_window)
-			or (native_appreciation_mode and sprite.z_order >= 52000)):
-		wrapper.visible = false
-	else:
-		wrapper.visible = sprite.is_visible
-	wrapper.modulate.a = 1.0 - clampf(float(sprite.transparency) / 256.0, 0.0, 1.0)
+		native_back_color.visible = sprite.has_visible_back_fill()
+		native_back_color.color = NativeBitmapCompositor.packed_rgb(sprite.back_color)
+	wrapper.visible = sprite.is_visible
+	wrapper.modulate.a = NativeBitmapCompositor.opacity_for_transparency(sprite.transparency)
+	var group_mask := not sprite.children.is_empty() and sprite.alpha_texture != null and sprite.alpha_range > 0 and sprite.alpha_range < 256
+	NativeGroupMask.apply(wrapper, sprite.alpha_texture if group_mask else null, wrapper.size, sprite.alpha_range, sprite.blending)
 	var native_button: TextureButton = wrapper.get_node_or_null("NativeButton")
 	if native_button != null:
-		if sprite.btn_state == "pushed" and sprite.btn_pushed_tex != null:
-			native_button.texture_normal = sprite.btn_pushed_tex
-		elif (sprite.has_window_focus or sprite.btn_state == "focus") and sprite.btn_focus_tex != null:
-			native_button.texture_normal = sprite.btn_focus_tex
-		else:
-			native_button.texture_normal = sprite.btn_normal_tex if sprite.btn_normal_tex != null else sprite.texture
-		native_button.texture_hover = sprite.btn_focus_tex
-		native_button.texture_pressed = sprite.btn_pushed_tex if sprite.btn_pushed_tex != null else sprite.btn_focus_tex
-		native_button.texture_disabled = sprite.btn_disabled_tex
-		native_button.disabled = not sprite.is_enabled or sprite.btn_state == "disabled"
-		native_button.mouse_filter = Control.MOUSE_FILTER_IGNORE if sprite.transparency >= 256 or native_button.disabled else Control.MOUSE_FILTER_STOP
-		native_button.focus_mode = Control.FOCUS_NONE if sprite.transparency >= 256 or native_button.disabled else Control.FOCUS_ALL
+		NativeButtonView.apply(native_button, sprite, input_enabled, last_host_input_was_pointer)
 	var native_texture: TextureRect = wrapper.get_node_or_null("NativeTexture")
 	if native_texture != null:
 		native_texture.texture = sprite.texture
@@ -3401,7 +2409,7 @@ func _sync_host_sprite(sprite: CsxHostClass.HostSprite, parent: Control, seen: D
 			native_mesh.visible = false
 		var effect_type := str(sprite.fields.get("effect_type", ""))
 		var effect_mode: int = int({"TileImage": 1, "FilterWhite": 2, "FilterLight": 3, "FilterBlack": 4, "FilterDark": 5, "RasterScroll": 6, "WaveCircle": 7, "ShadingOff": 8, "ShadingLight": 9}.get(effect_type, 0))
-		var alpha_mask_active := sprite.alpha_texture != null and sprite.alpha_range > 0 and sprite.alpha_range < 256 and sprite.texture != null
+		var alpha_mask_active := not group_mask and sprite.alpha_texture != null and sprite.alpha_range > 0 and sprite.alpha_range < 256 and sprite.texture != null
 		if (effect_mode > 0 or alpha_mask_active) and sprite.texture != null:
 			var effect_material: ShaderMaterial = native_texture.get_meta("native_effect_material") as ShaderMaterial if native_texture.has_meta("native_effect_material") else null
 			if effect_material == null:
@@ -3569,69 +2577,161 @@ func _sync_host_sprite(sprite: CsxHostClass.HostSprite, parent: Control, seen: D
 			_sync_host_native_cg_tone_material(native_texture)
 		else:
 			_clear_host_native_cg_tone_material(native_texture)
-	var native_scroll: Range = wrapper.get_node_or_null("NativeScroll")
-	if native_scroll != null:
-		var axis := str(sprite.fields.get("scroll_axis", "horz"))
-		var item_id := str(sprite.fields.get("form_item_id", ""))
-		var range_key := "scroll_%s_range" % axis
-		var pos_key := "scroll_%s_pos" % axis
-		native_scroll.min_value = 0.0
-		native_scroll.max_value = float(maxi(0, int(sprite.fields.get(range_key, 256))))
-		native_scroll.set_value_no_signal(float(clampi(int(sprite.fields.get(pos_key, 0)), 0, int(native_scroll.max_value))))
-		native_scroll.editable = sprite.is_visible and sprite.transparency < 256
-		for state_name in ["normal", "focus", "tracking", "disabled"]:
-			var bar_texture := sprite.fields.get("scroll_%s_bar" % state_name) as Texture2D
-			if bar_texture != null:
-				var icon_name := "grabber" if state_name == "normal" else "grabber_highlight" if state_name == "focus" else "grabber_pressed" if state_name == "tracking" else "grabber_disabled"
-				native_scroll.add_theme_icon_override(icon_name, bar_texture)
-		var column_texture := sprite.fields.get("scroll_normal_column") as Texture2D
-		if column_texture != null and (not native_scroll.has_meta("native_scroll_track") or native_scroll.get_meta("native_scroll_track") != column_texture):
-			var track := StyleBoxTexture.new()
-			track.texture = column_texture
-			track.texture_margin_left = 2.0
-			track.texture_margin_right = 2.0
-			track.texture_margin_top = 2.0
-			track.texture_margin_bottom = 2.0
-			native_scroll.add_theme_stylebox_override("slider", track)
-			native_scroll.set_meta("native_scroll_track", column_texture)
+	var native_scroll := wrapper.get_node_or_null("NativeScroll") as Slider
+	var scroll_art := wrapper.get_node_or_null("NativeScrollArt") as NativeScrollView
+	if native_scroll != null and scroll_art != null:
+		scroll_art.apply(native_scroll, sprite, input_enabled, last_host_input_was_pointer,
+			_native_scroll_retiring(sprite))
 	var native_label: RichTextLabel = wrapper.get_node_or_null("NativeText")
 	if native_label != null:
+		_sync_retained_message_runs(wrapper, sprite, native_label)
 		if sprite.is_message_sprite:
+			native_label.position = Vector2(sprite.message_origin)
+			native_label.size = (wrapper.size - native_label.position).max(Vector2.ONE)
 			native_label.bbcode_enabled = true
 			native_label.text = _format_host_message(sprite, native_label)
 			native_label.visible_characters = sprite.message_visible_count
 		else:
+			native_label.position = Vector2.ZERO
+			native_label.size = wrapper.size
 			native_label.bbcode_enabled = false
 			native_label.text = display_text
 			native_label.visible_characters = -1
 		native_label.visible = not display_text.is_empty()
-		var native_style_state := {"style": sprite.message_style, "border": sprite.font_bordering}
+		var displayed_style := sprite.display_message_style()
+		var native_style_state := {"style": displayed_style, "border": sprite.font_bordering}
 		if native_label.get_meta("message_style_state", {}) != native_style_state:
-			_apply_native_text_style(native_label, sprite.message_style, sprite.font_bordering)
-			native_label.set_meta("message_style_state", {"style": sprite.message_style.duplicate(true), "border": sprite.font_bordering})
-	if not sprite.children.is_empty():
-		_sync_host_sprite_children(sprite.children, wrapper, seen, filter_title_depth)
+			NativeTextStyle.apply(native_label, displayed_style, sprite.font_bordering)
+			native_label.set_meta("message_style_state", {"style": displayed_style.duplicate(true), "border": sprite.font_bordering})
+
+
+
+func _native_scroll_retiring(sprite: CsxHostClass.HostSprite) -> bool:
+	var frame = _native_cancel_visual_frame.get_ref() if _native_cancel_visual_frame != null else null
+	if frame != null and vm != null and frame == vm.front_native_modal_frame():
+		return true
+	var ancestor := sprite
+	while ancestor != null:
+		if ancestor.has_window_exit_input_guard() or (ancestor.is_activating and ancestor.activation_fade_enabled
+			and ancestor.activation_action_type == 0 and ancestor.activation_end_alpha >= 256):
+			return true
+		ancestor = ancestor.parent_sprite
+	return false
+
+
+func _sync_retained_message_runs(wrapper: Control, sprite: CsxHostClass.HostSprite, current: RichTextLabel) -> void:
+	var group := wrapper.get_node_or_null("NativeTextRuns") as Control
+	if not sprite.is_message_sprite or sprite.message_retained_runs.is_empty():
+		if group != null:
+			wrapper.remove_child(group)
+			group.queue_free()
+		return
+	var layout_key := [sprite.message_paint_revision, wrapper.size]
+	if group != null and group.get_meta("layout_key", []) == layout_key:
+		return
+	if group == null:
+		group = Control.new()
+		group.name = "NativeTextRuns"
+		group.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		wrapper.add_child(group)
+		wrapper.move_child(group, current.get_index())
+	else:
+		for retired in group.get_children():
+			group.remove_child(retired)
+			retired.queue_free()
+	group.set_meta("layout_key", layout_key)
+	for run: Dictionary in sprite.message_retained_runs:
+		var label := RichTextLabel.new()
+		label.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		label.scroll_active = false
+		label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+		label.position = Vector2(run.origin)
+		label.size = (wrapper.size - label.position).max(Vector2.ONE)
+		NativeTextStyle.apply(label, run.style, run.border)
+		label.text = str(run.content)
+		group.add_child(label)
+
+
+
+## Change the owned input/visual control, not the sprite wrapper or its
+## subtree. A staged restore may change kind while retaining HostSprite ID.
+func _sync_host_sprite_surface(wrapper: Control, sprite: CsxHostClass.HostSprite) -> void:
+	var kind: StringName = &"texture"
+	if sprite.is_button:
+		kind = &"button"
+	elif sprite.fields.get("control_type", "") == "scroll_bar":
+		kind = &"scroll_vert" if str(sprite.fields.get("scroll_axis", "horz")) == "vert" else &"scroll_horz"
+	if wrapper.get_meta("native_projection_kind", &"") == kind:
+		return
+	for node_name in ["NativeTexture", "NativeMeshWarp", "NativeButton", "NativeScroll", "NativeScrollArt"]:
+		var previous := wrapper.get_node_or_null(node_name)
+		if previous != null:
+			_release_host_sprite_renderer_refs(previous)
+			wrapper.remove_child(previous)
+			previous.queue_free()
+	var surface: Control
+	match kind:
+		&"button":
+			var button := NativeSpriteButton.new()
+			button.sprite_ref = weakref(sprite)
+			button.name = "NativeButton"
+			button.ignore_texture_size = true
+			button.stretch_mode = TextureButton.STRETCH_SCALE
+			button.focus_mode = Control.FOCUS_ALL
+			button.mouse_default_cursor_shape = Control.CURSOR_POINTING_HAND
+			button.pressed.connect(_on_host_sprite_button_pressed.bind(sprite))
+			button.focus_entered.connect(_on_host_sprite_focus_entered.bind(sprite))
+			surface = button
+		&"scroll_horz", &"scroll_vert":
+			var scroll: Slider = VSlider.new() if kind == &"scroll_vert" else HSlider.new()
+			scroll.name = "NativeScroll"
+			scroll.step = 1.0
+			scroll.focus_mode = Control.FOCUS_ALL
+			scroll.mouse_filter = Control.MOUSE_FILTER_STOP
+			scroll.value_changed.connect(_on_native_scroll_changed.bind(sprite))
+			scroll.focus_entered.connect(_on_host_sprite_focus_entered.bind(sprite))
+			scroll.drag_started.connect(func(): scroll.set_meta("native_drag_active", true))
+			scroll.drag_ended.connect(func(_changed: bool): scroll.set_meta("native_drag_active", false))
+			var scroll_art := NativeScrollView.new()
+			scroll_art.name = "NativeScrollArt"
+			scroll_art.mouse_filter = Control.MOUSE_FILTER_IGNORE
+			scroll_art.apply_input_skin(scroll)
+			wrapper.add_child(scroll_art)
+			wrapper.move_child(scroll_art, 1)
+			surface = scroll
+		_:
+			var texture_rect := TextureRect.new()
+			texture_rect.name = "NativeTexture"
+			texture_rect.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
+			texture_rect.stretch_mode = TextureRect.STRETCH_SCALE
+			texture_rect.mouse_filter = Control.MOUSE_FILTER_IGNORE
+			surface = texture_rect
+	# Preserve painting/mouse ordering around the background, label and all
+	# subsequent child wrappers. Their geometry/ownership is unchanged.
+	if not surface is Slider:
+		surface.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	wrapper.add_child(surface)
+	wrapper.move_child(surface, 1)
+	wrapper.set_meta("native_projection_kind", kind)
 
 
 func _format_host_message(sprite: CsxHostClass.HostSprite, label: RichTextLabel) -> String:
 	var content := _escape_native_message_brackets(sprite.display_text())
 	if sprite.message_pending and sprite.message_fade_ms > 0:
-		if label.custom_effects.is_empty():
-			label.install_effect(NativeMessageFadeEffect.new())
+		var fade_effect: NativeMessageFadeEffect
+		for effect: RichTextEffect in label.custom_effects:
+			if effect is NativeMessageFadeEffect:
+				fade_effect = effect
+				break
+		if fade_effect == null:
+			fade_effect = NativeMessageFadeEffect.new()
+			label.install_effect(fade_effect)
+		fade_effect.follow_host_message(sprite)
 		return "[native_fade interval_ms=%d fade_ms=%d]%s[/native_fade]" % [sprite.message_char_speed_ms, sprite.message_fade_ms, content]
 	if not label.custom_effects.is_empty():
 		label.custom_effects = []
 		label.reload_effects()
 	return content
-
-
-func _native_sprite_contains_button(sprite: CsxHostClass.HostSprite, button_id: String) -> bool:
-	if sprite.btn_id == button_id:
-		return true
-	for child: CsxHostClass.HostSprite in sprite.children:
-		if _native_sprite_contains_button(child, button_id):
-			return true
-	return false
 
 
 func _native_stack_contains(function_name: String) -> bool:
@@ -3696,114 +2796,71 @@ func _build_native_mesh_warp(sprite: CsxHostClass.HostSprite) -> ArrayMesh:
 
 
 func _on_native_scroll_changed(value: float, sprite: CsxHostClass.HostSprite) -> void:
+	if not _can_deliver_native_sprite_input(sprite) or _native_scroll_retiring(sprite):
+		return
 	var axis := str(sprite.fields.get("scroll_axis", "horz"))
-	sprite.fields["scroll_%s_pos" % axis] = int(round(value))
+	var maximum := maxi(0, int(sprite.fields.get("scroll_%s_range" % axis, 256)))
+	var position := NativeScrollView.flip_vertical_value(int(round(value)), maximum, axis == "vert")
+	sprite.fields["scroll_%s_pos" % axis] = position
 	var id := str(sprite.fields.get("form_item_id", ""))
 	if host != null and not id.is_empty():
-		host.push_command(
-			id,
+		var accepted := runtime_kernel.submit_command(
+			host, id,
 			id,
 			4,
-			int(round(value)),
+			position,
 			null,
 			sprite.get_root_window(),
 			host.current_command_scope(),
 			"scroll:%s:%s" % [id, axis],
 			sprite
 		)
-
-
-func _apply_native_text_style(label: Control, style: Dictionary, font_bordering: bool = false) -> void:
-	var font: Dictionary = style.get("font", {})
-	var arrange: Dictionary = style.get("arrange", {})
-	var text: Dictionary = style.get("text", {})
-	var shadow: Dictionary = style.get("shadow", {})
-	var rich := label is RichTextLabel
-	var font_key := "normal_font" if rich else "font"
-	var font_size_key := "normal_font_size" if rich else "font_size"
-	var color_key := "default_color" if rich else "font_color"
-	var spacing_key := "line_separation" if rich else "line_spacing"
-	var face := str(font.get("face", ""))
-	if not face.is_empty():
-		var system_font := SystemFont.new()
-		system_font.font_names = PackedStringArray([face])
-		system_font.font_weight = 700 if font.get("bold") == "true" else 400
-		system_font.font_italic = font.get("italic") == "true"
-		label.add_theme_font_override(font_key, system_font)
-	else:
-		label.remove_theme_font_override(font_key)
-	var font_size := maxi(1, int(font.get("size", 13)))
-	label.add_theme_font_size_override(font_size_key, font_size)
-	label.add_theme_color_override(color_key, _native_text_color(text))
-	label.add_theme_color_override("font_shadow_color", _native_text_color(shadow) if not shadow.is_empty() else Color.TRANSPARENT)
-	label.add_theme_constant_override("shadow_offset_x", int(shadow.get("x", 0)))
-	label.add_theme_constant_override("shadow_offset_y", int(shadow.get("y", 0)))
-	label.add_theme_constant_override("outline_size", 2 if font_bordering else 0)
-	label.add_theme_color_override("font_outline_color", _native_text_color(shadow) if font_bordering and not shadow.is_empty() else Color.TRANSPARENT)
-	label.vertical_alignment = VERTICAL_ALIGNMENT_TOP
-	match arrange.get("align", "left"):
-		"center": label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-		"right": label.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
-		_: label.horizontal_alignment = HORIZONTAL_ALIGNMENT_LEFT
-	if arrange.has("line_height"):
-		var metrics := label.get_theme_font(font_key).get_height(font_size)
-		label.add_theme_constant_override(spacing_key, int(arrange["line_height"]) - roundi(metrics))
-	else:
-		label.add_theme_constant_override(spacing_key, 0)
-
-
-func _native_text_color(attributes: Dictionary) -> Color:
-	var value := str(attributes.get("color", "00FFFFFFH")).to_upper().trim_suffix("H")
-	var color := Color.hex(((value.hex_to_int() & 0xffffff) << 8) | 0xff)
-	color.a = 1.0 - clampf(float(attributes.get("transparency", 0)) / 256.0, 0.0, 1.0)
-	return color
+		if accepted and axis == "vert":
+			_scroll_projection_source = weakref(sprite)
+			_scroll_projection_scope = host.current_command_scope()
 
 
 func _on_host_sprite_focus_entered(sprite: CsxHostClass.HostSprite) -> void:
-	if vm == null or vm.data_vars.size() <= 4:
+	if vm == null or not _can_deliver_native_sprite_input(sprite):
 		return
-	var window: Variant = vm.data_vars[4].get("value", null)
-	if window is CsxHostClass.HostWindow:
+	var window := vm.native_ui_host_window() as CsxHostClass.HostWindow
+	if window != null and sprite.get_root_window() == window:
 		window.focus_sprite(sprite)
 
 
 func _on_host_sprite_button_pressed(sprite: CsxHostClass.HostSprite) -> void:
-	if not sprite.is_enabled:
+	if not _can_deliver_native_sprite_input(sprite) or sprite.btn_state == "disabled":
 		return
-	if is_config_open or is_save_load_open or is_appreciation_open or confirm_panel.visible:
-		return
-	if native_appreciation_mode and sprite.btn_id == "ID_CLOSE":
-		_close_native_appreciation()
-		return
-	if is_title_mode and not native_appreciation_mode:
-		match sprite.btn_id:
-			"ID_APPRECIATION", "ID_APPLICIATION":
-				_start_native_appreciation_script()
-				return
-			"ID_EXITGAME":
-				get_tree().quit(0)
-				return
 	if host != null and not sprite.btn_id.is_empty():
-		# Native radio/check buttons retain their selected state so the CSX
-		# IsButtonChecked() branches and pushed artwork stay in sync.
-		if not sprite.full_btn_id.is_empty() or sprite.btn_id in ["ID_REC", "ID_PAGE1", "ID_PAGE2", "ID_TAG"]:
-			sprite.set_button_state("pushed")
 		var cursor_position := _host_sprite_logical_center(sprite)
 		if last_host_input_was_pointer:
 			# Read the physical pointer directly. CsxHost.get_cursor_position()
 			# may still hold a one-shot point from the previous CSX GetCommand.
 			cursor_position = _get_host_cursor_position()
-		host.push_command(
-			sprite.btn_id,
-			sprite.full_btn_id,
-			0,
-			0,
-			cursor_position,
-			sprite.get_root_window(),
-			host.current_command_scope(),
-			"",
-			sprite
-		)
+		_queue_host_sprite_command(sprite, cursor_position)
+
+
+func _queue_host_sprite_command(sprite: CsxHostClass.HostSprite, cursor: Vector2i) -> bool:
+	# During a batched page update, the visible card still belongs to the
+	# previous committed page. A click must not select its new backing slot.
+	var scrolling := _pending_scroll_projection()
+	if scrolling != null and scrolling.parent_sprite != null:
+		var ancestor := sprite
+		while ancestor != null:
+			if ancestor == scrolling.parent_sprite:
+				return false
+			ancestor = ancestor.parent_sprite
+	if host == null or not _can_deliver_native_sprite_input(sprite):
+		return false
+	var queued := runtime_kernel.submit_command(
+		host, sprite.btn_id, sprite.full_btn_id, 0, 0, cursor,
+		sprite.get_root_window(), host.current_command_scope(), "", sprite
+	)
+	if queued and not sprite.apply_form_button_activation():
+		# Preserve programmatic selection for older pages without checked groups.
+		if not sprite.full_btn_id.is_empty() or sprite.btn_id in ["ID_REC", "ID_PAGE1", "ID_PAGE2", "ID_TAG"]:
+			sprite.set_button_state("pushed")
+	return queued
 
 
 func _host_sprite_logical_center(sprite: CsxHostClass.HostSprite) -> Vector2i:
@@ -3819,358 +2876,26 @@ func _host_sprite_logical_center(sprite: CsxHostClass.HostSprite) -> Vector2i:
 	return Vector2i(roundi(logical_center.x), roundi(logical_center.y))
 
 
-func _apply_dialogue_skin() -> void:
-	if host == null or dialogue_box == null:
-		return
-	var res_mgr := CsxHostClass.HostResourceManager.new(host)
-	if res_mgr.load_resource("frame.noa") != 1:
-		return
-
-	# 1. Dialogue box background (FRM_0101.eri: 750x152)
-	var dlg_bg: TextureRect = dialogue_box.find_child("DialogueBackground", true, false)
-	var frame_res := host.load_image("FRM_0101.eri", res_mgr.loaded_archive_name)
-	if frame_res.get("ok", false) and frame_res.get("texture") != null:
-		if dlg_bg != null:
-			dlg_bg.texture = frame_res["texture"]
-		else:
-			var style_tex := StyleBoxTexture.new()
-			style_tex.texture = frame_res["texture"]
-			dialogue_box.add_theme_stylebox_override("panel", style_tex)
-
-	# 2. Voice button skin (ID_PAGE_ADV_VOICE -> ID_BTN_ADV_VOICE -> FRM_0105.eri)
-	var v_page := CsxHostClass.HostSprite.new(0, host)
-	if res_mgr.create_form_page(v_page, "ID_PAGE_ADV_VOICE") == 1 and not v_page.children.is_empty():
-		var child = v_page.children[0]
-		if voice_button is TextureButton:
-			var tb := voice_button as TextureButton
-			tb.texture_normal = child.btn_normal_tex
-			tb.texture_hover = child.btn_focus_tex
-			tb.texture_pressed = child.btn_pushed_tex if child.btn_pushed_tex else child.btn_focus_tex
-
-	# 3. Close dialogue frame button (ID_PAGE_ADV_CLOSE -> ID_BTN_ADV_CLOSE -> FRM_0119.eri)
-	var c_page := CsxHostClass.HostSprite.new(0, host)
-	if res_mgr.create_form_page(c_page, "ID_PAGE_ADV_CLOSE") == 1 and not c_page.children.is_empty():
-		var child = c_page.children[0]
-		if close_button is TextureButton:
-			var tb := close_button as TextureButton
-			tb.texture_normal = child.btn_normal_tex
-			tb.texture_hover = child.btn_focus_tex
-			tb.texture_pressed = child.btn_pushed_tex if child.btn_pushed_tex else child.btn_focus_tex
-
-	# 4. In-game menu buttons (ID_PAGE_ADV_MENU -> 8 buttons)
-	var m_page := CsxHostClass.HostSprite.new(0, host)
-	if res_mgr.create_form_page(m_page, "ID_PAGE_ADV_MENU") == 1:
-		var btn_map := {
-			"ID_QSAVE": qsave_button,
-			"ID_QLOAD": qload_button,
-			"ID_SAVE": save_button,
-			"ID_LOAD": load_button,
-			"ID_CONFIG": config_button,
-			"ID_AUTO": auto_button,
-			"ID_SKIP": skip_button,
-			"ID_HISTORY": history_button,
-		}
-		for child in m_page.children:
-			var btn: BaseButton = btn_map.get(child.btn_id, null)
-			if btn is TextureButton:
-				var tb := btn as TextureButton
-				tb.texture_normal = child.btn_normal_tex
-				tb.texture_hover = child.btn_focus_tex
-				tb.texture_pressed = child.btn_pushed_tex if child.btn_pushed_tex else child.btn_focus_tex
-				tb.texture_disabled = child.btn_disabled_tex
+func _native_audio_config(channel: String) -> CsxVMReader.CsxInstance:
+	if vm == null or not NATIVE_CONFIG_AUDIO.has(channel) or not vm.has_function("SaveConfigData"):
+		return null
+	var names: Array = NATIVE_CONFIG_AUDIO[channel]
+	if not vm.has_function(names[1]):
+		return null
+	var config: Variant = vm.globals_by_name.get("cnfObj")
+	if not config is CsxVMReader.CsxInstance:
+		return null
+	var v: Variant = config.get_field(names[0])
+	if not (v is int or v is float) or not is_finite(float(v)) or float(v) < 0.0 or float(v) > 1.0:
+		return null
+	return config
 
 
-func _apply_backlog_skin() -> void:
-	if host == null or backlog_panel == null:
-		return
-	var win_box: Control = backlog_panel.find_child("BacklogWindowBox", true, false)
-	if win_box == null:
-		return
-	var bg_rect: TextureRect = win_box.find_child("BacklogBg", true, false)
-	var bg_res := host.load_image("FRM_0301.eri", "frame.noa")
-	if bg_res.get("ok", false) and bg_res.get("texture") != null and bg_rect != null:
-		bg_rect.texture = bg_res["texture"]
-
-
-func _build_config_ui() -> void:
-	config_panel = PanelContainer.new()
-	config_panel.name = "ConfigModal"
-	# Draw above the native title sprites, including the frontmost depth.
-	config_panel.z_index = 4096
-	config_panel.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
-	config_panel.visible = false
-	config_panel.mouse_filter = Control.MOUSE_FILTER_STOP
-
-	var backdrop_style := StyleBoxFlat.new()
-	backdrop_style.bg_color = Color(0.02, 0.03, 0.05, 0.82)
-	config_panel.add_theme_stylebox_override("panel", backdrop_style)
-	add_child(config_panel)
-
-	var center_root := Control.new()
-	center_root.name = "ConfigCenterRoot"
-	center_root.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
-	center_root.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	config_panel.add_child(center_root)
-
-	var win_box := Control.new()
-	win_box.name = "ConfigWindowBox"
-	win_box.anchor_left = 0.5
-	win_box.anchor_right = 0.5
-	win_box.anchor_top = 0.5
-	win_box.anchor_bottom = 0.5
-	win_box.offset_left = -266.0
-	win_box.offset_right = 266.0
-	win_box.offset_top = -276.0
-	win_box.offset_bottom = 276.0
-	win_box.custom_minimum_size = Vector2(532, 552)
-	win_box.size = Vector2(532, 552)
-	center_root.add_child(win_box)
-
-	var bg_rect := TextureRect.new()
-	bg_rect.name = "ConfigBg"
-	bg_rect.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
-	bg_rect.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
-	bg_rect.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
-	bg_rect.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	win_box.add_child(bg_rect)
-
-	# Screen mode buttons
-	cfg_btn_window = TextureButton.new()
-	cfg_btn_window.name = "ID_WINDOW"
-	cfg_btn_window.position = Vector2(216, 25)
-	cfg_btn_window.size = Vector2(106, 23)
-	cfg_btn_window.pressed.connect(func(): DisplayServer.window_set_mode(DisplayServer.WINDOW_MODE_WINDOWED))
-	win_box.add_child(cfg_btn_window)
-
-	cfg_btn_fullscreen = TextureButton.new()
-	cfg_btn_fullscreen.name = "ID_FULLSCREEN"
-	cfg_btn_fullscreen.position = Vector2(382, 26)
-	cfg_btn_fullscreen.size = Vector2(106, 23)
-	cfg_btn_fullscreen.pressed.connect(func(): DisplayServer.window_set_mode(DisplayServer.WINDOW_MODE_FULLSCREEN))
-	win_box.add_child(cfg_btn_fullscreen)
-
-	# Sound mute toggles
-	cfg_check_bgm = TextureButton.new()
-	cfg_check_bgm.name = "ID_CHECK_BGM"
-	cfg_check_bgm.position = Vector2(191, 76)
-	cfg_check_bgm.size = Vector2(37, 27)
-	cfg_check_bgm.pressed.connect(_toggle_bgm_mute)
-	win_box.add_child(cfg_check_bgm)
-
-	cfg_check_se = TextureButton.new()
-	cfg_check_se.name = "ID_CHECK_SE"
-	cfg_check_se.position = Vector2(191, 103)
-	cfg_check_se.size = Vector2(37, 27)
-	cfg_check_se.pressed.connect(_toggle_se_mute)
-	win_box.add_child(cfg_check_se)
-
-	cfg_check_system = TextureButton.new()
-	cfg_check_system.name = "ID_CHECK_SYSTEM"
-	cfg_check_system.position = Vector2(191, 130)
-	cfg_check_system.size = Vector2(37, 27)
-	cfg_check_system.pressed.connect(_toggle_system_mute)
-	win_box.add_child(cfg_check_system)
-
-	cfg_check_voice = TextureButton.new()
-	cfg_check_voice.name = "ID_CHECK_VOICE"
-	cfg_check_voice.position = Vector2(191, 157)
-	cfg_check_voice.size = Vector2(37, 27)
-	cfg_check_voice.pressed.connect(_toggle_voice_mute)
-	win_box.add_child(cfg_check_voice)
-
-	# Volume sliders
-	cfg_slider_bgm = HSlider.new()
-	cfg_slider_bgm.name = "ID_VOL_BGM"
-	cfg_slider_bgm.position = Vector2(256, 83)
-	cfg_slider_bgm.size = Vector2(218, 16)
-	cfg_slider_bgm.min_value = 0.0
-	cfg_slider_bgm.max_value = 1.0
-	cfg_slider_bgm.step = 0.02
-	cfg_slider_bgm.value = settings_state.audio_volume("bgm")
-	cfg_slider_bgm.value_changed.connect(_on_cfg_bgm_vol_changed)
-	win_box.add_child(cfg_slider_bgm)
-
-	cfg_slider_se = HSlider.new()
-	cfg_slider_se.name = "ID_VOL_SE"
-	cfg_slider_se.position = Vector2(256, 110)
-	cfg_slider_se.size = Vector2(218, 16)
-	cfg_slider_se.min_value = 0.0
-	cfg_slider_se.max_value = 1.0
-	cfg_slider_se.step = 0.02
-	cfg_slider_se.value = settings_state.audio_volume("se")
-	cfg_slider_se.value_changed.connect(_on_cfg_se_vol_changed)
-	win_box.add_child(cfg_slider_se)
-
-	cfg_slider_system = HSlider.new()
-	cfg_slider_system.name = "ID_VOL_SYSTEM"
-	cfg_slider_system.position = Vector2(256, 137)
-	cfg_slider_system.size = Vector2(218, 16)
-	cfg_slider_system.min_value = 0.0
-	cfg_slider_system.max_value = 1.0
-	cfg_slider_system.step = 0.02
-	cfg_slider_system.value = settings_state.audio_volume("system")
-	cfg_slider_system.value_changed.connect(_on_cfg_system_vol_changed)
-	win_box.add_child(cfg_slider_system)
-
-	cfg_slider_voice = HSlider.new()
-	cfg_slider_voice.name = "ID_VOL_VOICE"
-	cfg_slider_voice.position = Vector2(256, 164)
-	cfg_slider_voice.size = Vector2(218, 16)
-	cfg_slider_voice.min_value = 0.0
-	cfg_slider_voice.max_value = 1.0
-	cfg_slider_voice.step = 0.02
-	cfg_slider_voice.value = settings_state.audio_volume("voice")
-	cfg_slider_voice.value_changed.connect(_on_cfg_voice_vol_changed)
-	win_box.add_child(cfg_slider_voice)
-
-	cfg_btn_voice_details = TextureButton.new()
-	cfg_btn_voice_details.name = "ID_VOICE_DETAILS"
-	cfg_btn_voice_details.position = Vector2(374, 179)
-	cfg_btn_voice_details.size = Vector2(129, 26)
-	cfg_btn_voice_details.pressed.connect(_open_voice_details_modal)
-	win_box.add_child(cfg_btn_voice_details)
-
-	cfg_slider_speed = HSlider.new()
-	cfg_slider_speed.name = "ID_MESSAGE_SPEED"
-	cfg_slider_speed.position = Vector2(250, 312)
-	cfg_slider_speed.size = Vector2(218, 16)
-	cfg_slider_speed.min_value = 500.0
-	cfg_slider_speed.max_value = 10000.0
-	cfg_slider_speed.step = 250.0
-	cfg_slider_speed.value = float(settings_state.message_speed())
-	cfg_slider_speed.value_changed.connect(_on_cfg_message_speed_changed)
-	win_box.add_child(cfg_slider_speed)
-
-	cfg_slider_auto_speed = HSlider.new()
-	cfg_slider_auto_speed.name = "ID_AUTOMODE_SPEED"
-	cfg_slider_auto_speed.position = Vector2(250, 467)
-	cfg_slider_auto_speed.size = Vector2(218, 16)
-	cfg_slider_auto_speed.min_value = 1.0
-	cfg_slider_auto_speed.max_value = 5.0
-	cfg_slider_auto_speed.step = 0.2
-	cfg_slider_auto_speed.value = settings_state.auto_delay_seconds()
-	cfg_slider_auto_speed.value_changed.connect(_on_cfg_auto_delay_changed)
-	win_box.add_child(cfg_slider_auto_speed)
-
-	# Bottom action buttons
-	var btn_default := TextureButton.new()
-	btn_default.name = "ID_DEFAULT"
-	btn_default.position = Vector2(30, 512)
-	btn_default.size = Vector2(129, 26)
-	btn_default.pressed.connect(_on_config_default_pressed)
-	win_box.add_child(btn_default)
-
-	var btn_title := TextureButton.new()
-	btn_title.name = "ID_TITLE"
-	btn_title.position = Vector2(245, 511)
-	btn_title.size = Vector2(129, 26)
-	btn_title.pressed.connect(func():
-		_close_config_modal()
-		if not is_title_mode:
-			_on_home_button_pressed()
-	)
-	win_box.add_child(btn_title)
-
-	var btn_end := TextureButton.new()
-	btn_end.name = "ID_END"
-	btn_end.position = Vector2(374, 511)
-	btn_end.size = Vector2(129, 26)
-	btn_end.pressed.connect(func():
-		_close_config_modal()
-		if is_title_mode:
-			get_tree().quit(0)
-	)
-	win_box.add_child(btn_end)
-
-
-func _apply_config_skin() -> void:
-	if host == null or config_panel == null:
-		return
-	var res_mgr := CsxHostClass.HostResourceManager.new(host)
-	if res_mgr.load_resource("frame.noa") != 1:
-		return
-
-	var win_box: Control = config_panel.find_child("ConfigWindowBox", true, false)
-	if win_box == null:
-		return
-
-	# Background FRM_0201.eri
-	var bg_rect: TextureRect = win_box.find_child("ConfigBg", true, false)
-	var bg_res := host.load_image("FRM_0201.eri", res_mgr.loaded_archive_name)
-	if bg_res.get("ok", false) and bg_res.get("texture") != null and bg_rect != null:
-		bg_rect.texture = bg_res["texture"]
-
-	# Slider style overrides
-	var track_info := res_mgr._resolve_skin_image("ID_FRM_0221")
-	var knob_info := res_mgr._resolve_skin_image("ID_FRM_0222:RECT(0,0,13,13)")
-	var knob_focus := res_mgr._resolve_skin_image("ID_FRM_0222:RECT(13,0,13,13)")
-
-	var sliders: Array[HSlider] = [
-		cfg_slider_bgm, cfg_slider_se, cfg_slider_system,
-		cfg_slider_voice, cfg_slider_speed, cfg_slider_auto_speed
-	]
-	for sl in sliders:
-		if sl == null:
-			continue
-		if knob_info.has("texture"):
-			sl.add_theme_icon_override("grabber", knob_info["texture"])
-		if knob_focus.has("texture"):
-			sl.add_theme_icon_override("grabber_highlight", knob_focus["texture"])
-		if track_info.has("texture"):
-			var style_track := StyleBoxTexture.new()
-			style_track.texture = track_info["texture"]
-			sl.add_theme_stylebox_override("slider", style_track)
-
-	# Skin buttons defined in ID_PAGE_CONFIG
-	var page_cfg: Dictionary = res_mgr.skin_pages.get("ID_PAGE_CONFIG", {})
-	for btn_def in page_cfg.get("buttons", []):
-		var bid: String = btn_def.get("id", "")
-		var target_btn: Control = win_box.find_child(bid, true, false)
-		if target_btn is TextureButton:
-			var tb := target_btn as TextureButton
-			var st_id: String = btn_def.get("style", "")
-			var st: Dictionary = res_mgr.skin_styles.get(st_id, {})
-			var normal_info := res_mgr._resolve_skin_image(st.get("normal", ""))
-			var focus_info := res_mgr._resolve_skin_image(st.get("focus", ""))
-			var pushed_info := res_mgr._resolve_skin_image(st.get("pushed", ""))
-			if normal_info.has("texture"):
-				tb.texture_normal = normal_info["texture"]
-			if focus_info.has("texture"):
-				tb.texture_hover = focus_info["texture"]
-			if pushed_info.has("texture"):
-				tb.texture_pressed = pushed_info["texture"]
-			elif focus_info.has("texture"):
-				tb.texture_pressed = focus_info["texture"]
-
-
-func _on_cfg_bgm_vol_changed(val: float) -> void:
-	settings_state.set_audio_volume("bgm", val)
-	_apply_audio_channel("BGM", bgm_player)
-
-
-func _on_cfg_se_vol_changed(val: float) -> void:
-	settings_state.set_audio_volume("se", val)
-	_apply_audio_channel("SE", se_player)
-
-
-func _on_cfg_system_vol_changed(val: float) -> void:
-	settings_state.set_audio_volume("system", val)
-	_apply_audio_channel("SYSTEM", system_player)
-
-
-func _on_cfg_voice_vol_changed(val: float) -> void:
-	settings_state.set_audio_volume("voice", val)
-	_apply_audio_channel("VOICE", voice_player)
-
-
-func _on_cfg_message_speed_changed(val: float) -> void:
-	settings_state.set_message_speed(int(val))
-	steps_per_frame = settings_state.message_speed()
-
-
-func _on_cfg_auto_delay_changed(val: float) -> void:
-	settings_state.set_auto_delay_seconds(val)
-	auto_timer = 0.0
+func _sync_fallback_audio_from_native() -> void:
+	for channel: String in NATIVE_CONFIG_AUDIO:
+		var config := _native_audio_config(channel)
+		if config != null:
+			settings_state.set_audio_volume(channel, float(config.get_field(NATIVE_CONFIG_AUDIO[channel][0])))
 
 
 func _apply_audio_channel(channel: String, fallback_player: AudioStreamPlayer) -> void:
@@ -4180,6 +2905,9 @@ func _apply_audio_channel(channel: String, fallback_player: AudioStreamPlayer) -
 	if host != null and host.has_method("set_audio_total_volume"):
 		var effective_volume := 0.0 if muted else volume
 		var play_type := int({"BGM": CsxHostClass.AUDIO_PLAY_TYPE_MUSIC, "SE": CsxHostClass.AUDIO_PLAY_TYPE_SOUND, "VOICE": CsxHostClass.AUDIO_PLAY_TYPE_VOICE, "SYSTEM": CsxHostClass.AUDIO_PLAY_TYPE_SYSTEM}.get(channel.to_upper(), CsxHostClass.AUDIO_PLAY_TYPE_NONE))
+		if _native_audio_config(channel.to_lower()) != null:
+			host.set_project_audio_muted(play_type, muted)
+			return
 		handled_by_host = bool(host.call("set_audio_total_volume", play_type, effective_volume))
 	if handled_by_host:
 		return
@@ -4190,65 +2918,13 @@ func _apply_audio_channel(channel: String, fallback_player: AudioStreamPlayer) -
 		env_se_player.volume_db = volume_db
 
 
-func _apply_config_state() -> void:
+func _apply_config_state(apply_audio: bool = true) -> void:
 	steps_per_frame = settings_state.message_speed()
-	if cfg_slider_bgm != null:
-		cfg_slider_bgm.set_value_no_signal(settings_state.audio_volume("bgm"))
-	if cfg_slider_se != null:
-		cfg_slider_se.set_value_no_signal(settings_state.audio_volume("se"))
-	if cfg_slider_system != null:
-		cfg_slider_system.set_value_no_signal(settings_state.audio_volume("system"))
-	if cfg_slider_voice != null:
-		cfg_slider_voice.set_value_no_signal(settings_state.audio_volume("voice"))
-	if cfg_slider_speed != null:
-		cfg_slider_speed.set_value_no_signal(float(settings_state.message_speed()))
-	if cfg_slider_auto_speed != null:
-		cfg_slider_auto_speed.set_value_no_signal(settings_state.auto_delay_seconds())
-	_apply_audio_channel("BGM", bgm_player)
-	_apply_audio_channel("SE", se_player)
-	_apply_audio_channel("SYSTEM", system_player)
-	_apply_audio_channel("VOICE", voice_player)
-	_refresh_mute_indicators()
-
-
-func _refresh_mute_indicators() -> void:
-	if cfg_check_bgm != null:
-		cfg_check_bgm.modulate = Color(0.5, 0.5, 0.5, 1.0) if settings_state.is_muted("bgm") else Color.WHITE
-	if cfg_check_se != null:
-		cfg_check_se.modulate = Color(0.5, 0.5, 0.5, 1.0) if settings_state.is_muted("se") else Color.WHITE
-	if cfg_check_system != null:
-		cfg_check_system.modulate = Color(0.5, 0.5, 0.5, 1.0) if settings_state.is_muted("system") else Color.WHITE
-	if cfg_check_voice != null:
-		cfg_check_voice.modulate = Color(0.5, 0.5, 0.5, 1.0) if settings_state.is_muted("voice") else Color.WHITE
-
-
-func _toggle_bgm_mute() -> void:
-	settings_state.set_muted("bgm", not settings_state.is_muted("bgm"))
-	_apply_audio_channel("BGM", bgm_player)
-	_refresh_mute_indicators()
-
-
-func _toggle_se_mute() -> void:
-	settings_state.set_muted("se", not settings_state.is_muted("se"))
-	_apply_audio_channel("SE", se_player)
-	_refresh_mute_indicators()
-
-
-func _toggle_system_mute() -> void:
-	settings_state.set_muted("system", not settings_state.is_muted("system"))
-	_apply_audio_channel("SYSTEM", system_player)
-	_refresh_mute_indicators()
-
-
-func _toggle_voice_mute() -> void:
-	settings_state.set_muted("voice", not settings_state.is_muted("voice"))
-	_apply_audio_channel("VOICE", voice_player)
-	_refresh_mute_indicators()
-
-
-func _on_config_default_pressed() -> void:
-	settings_state.reset_defaults()
-	_apply_config_state()
+	if apply_audio:
+		_apply_audio_channel("BGM", bgm_player)
+		_apply_audio_channel("SE", se_player)
+		_apply_audio_channel("SYSTEM", system_player)
+		_apply_audio_channel("VOICE", voice_player)
 
 
 func _restore_player_settings() -> void:
@@ -4257,24 +2933,12 @@ func _restore_player_settings() -> void:
 	settings_state.restore(values)
 	var character_mutes: Variant = values.get("voice_char_mutes")
 	if character_mutes is Dictionary:
-		for char_id in voice_char_buttons:
+		# Preserve existing player audio preferences without constructing UI.
+		for char_id in voice_char_mutes:
 			var muted: Variant = character_mutes.get(char_id)
 			if muted is bool:
 				voice_char_mutes[char_id] = muted
 				host.voice_char_mutes[char_id] = muted
-
-
-func _persist_player_settings() -> void:
-	if host == null:
-		return
-	var values := settings_state.to_dictionary()
-	values["voice_char_mutes"] = voice_char_mutes
-	host.write_save_atomically(host.get_save_path("player-settings.json"), JSON.stringify(values))
-
-
-func _notification(what: int) -> void:
-	if what == NOTIFICATION_WM_CLOSE_REQUEST and is_config_open:
-		_persist_player_settings()
 
 
 func _exit_tree() -> void:
@@ -4285,6 +2949,7 @@ func _shutdown_runtime_session() -> void:
 	if runtime_shutdown:
 		return
 	runtime_shutdown = true
+	_sync_native_cursor_visibility()
 	# This player owns a terminal runtime session. Stop the scheduler before
 	# releasing the host graph so no queued input or deferred frame can resume it.
 	is_running = false
@@ -4297,15 +2962,8 @@ func _shutdown_runtime_session() -> void:
 		host.skip_input_pending = false
 	if not mei_movie_open_path.is_empty() or mei_movie_codec != null:
 		_close_native_mei_movie()
-	if video_player != null and is_instance_valid(video_player):
-		video_player.stop()
-		video_player.visible = false
-		video_player.stream = null
 	if host != null:
 		host.cursor_position_provider = Callable()
-		_disconnect_host_callback("dialogue_updated", "_on_dialogue_updated")
-		_disconnect_host_callback("message_output", "_on_message_output")
-		_disconnect_host_callback("message_progress", "_on_message_progress")
 		_disconnect_host_callback("bg_updated", "_on_bg_updated")
 		_disconnect_host_callback("movie_requested", "_on_movie_requested")
 		_disconnect_host_callback("movie_loop_portion_requested", "_on_movie_loop_portion_requested")
@@ -4358,25 +3016,7 @@ func _disconnect_host_callback(signal_name: String, method_name: String) -> void
 		source_signal.disconnect(callback)
 
 
-func _open_config_modal() -> void:
-	if config_panel == null:
-		return
-	is_config_open = true
-	config_panel.visible = true
-	print("[AdvPlayer] Opened project-owned Config fallback modal.")
-
-
-func _close_config_modal() -> void:
-	if config_panel == null:
-		return
-	_persist_player_settings()
-	is_config_open = false
-	config_panel.visible = false
-	print("[AdvPlayer] Closed project-owned Config fallback modal.")
-
-
 func _exit_title_to_game() -> void:
-	native_title_load_pending = false
 	is_title_mode = false
 	title_panel.visible = false
 	if host_window_layer != null:
@@ -4389,6 +3029,7 @@ func _resume_loaded_scenario_from_current_state(context_id: String) -> bool:
 		var error_text := "读档后未找到 ScenarioLoop，无法恢复剧情。"
 		push_error("[AdvPlayer] " + error_text)
 		if message_label != null:
+			message_label.show()
 			message_label.text = "[color=#e06c75]%s[/color]" % error_text
 		is_running = false
 		return false
@@ -4399,511 +3040,29 @@ func _resume_loaded_scenario_from_current_state(context_id: String) -> bool:
 		var error_text := "读档未恢复有效的 scObj.scenarioCall，无法继续原存档剧情。"
 		push_error("[AdvPlayer] " + error_text)
 		if message_label != null:
+			message_label.show()
 			message_label.text = "[color=#e06c75]%s[/color]" % error_text
 		is_running = false
 		return false
 	var current_sc: String = saved_scenario_call
+	_native_application_running = false
+	if not _activate_runtime_entry("ScenarioLoop", [current_sc], context_id):
+		var error_text := "读档后无法启动 ScenarioLoop: %s" % vm.last_error
+		push_error("[AdvPlayer] " + error_text)
+		if message_label != null:
+			message_label.show()
+			message_label.text = "[color=#e06c75]%s[/color]" % error_text
+		is_running = false
+		return false
 	if is_title_mode:
 		_exit_title_to_game()
-	_reset_story_interaction_state(context_id)
-	vm.ip = vm.functions["ScenarioLoop"]
-	vm.is_halted = false
-	vm.pending_call_args = [current_sc]
-	vm.pending_return_ip = -1
-	vm.call_stack.clear()
-	vm.eval_stack.clear()
-	vm.last_return_value = null
-	vm.last_error = ""
 	is_running = true
 	if host.current_bg_texture != null and bg_rect != null:
 		bg_rect.texture = host.current_bg_texture
-	if speaker_label != null:
-		speaker_label.text = host.current_speaker
-	if message_label != null:
-		message_label.text = host.current_dialogue
 	print("[AdvPlayer] Resumed loaded scenario '%s' via ScenarioLoop (%s)." % [current_sc, context_id])
 	return true
 
 
-func _on_title_start_game() -> void:
-	_exit_title_to_game()
-	_reset_story_interaction_state("new-game")
-	if vm != null and vm.functions.has("ScenarioLoop"):
-		vm.ip = vm.functions["ScenarioLoop"]
-		vm.is_halted = false
-		vm.pending_call_args = [start_scenario]
-		vm.pending_return_ip = -1
-		vm.call_stack.clear()
-		vm.eval_stack.clear()
-		is_running = true
-		print("[AdvPlayer] Started new game with scenario '%s'." % start_scenario)
-
-
-func _on_home_button_pressed() -> void:
-	if is_recollect_mode:
-		_show_confirm_dialog("确定要退出场景回想吗？", _end_scene_recollection)
-	else:
-		_show_confirm_dialog("确定要返回标题画面吗？未保存的进度将会丢失。", _show_title_screen)
-
-
-# ==============================================================================
-# Voice Volume Details Sub-Window (ID_PAGE_VOICE_DETAILS)
-# ==============================================================================
-
-func _build_voice_details_ui() -> void:
-	voice_details_panel = PanelContainer.new()
-	voice_details_panel.name = "VoiceDetailsPanel"
-	voice_details_panel.z_index = config_panel.z_index
-	voice_details_panel.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
-	voice_details_panel.visible = false
-	voice_details_panel.mouse_filter = Control.MOUSE_FILTER_STOP
-
-	var overlay_style := StyleBoxFlat.new()
-	overlay_style.bg_color = Color(0, 0, 0, 0.45)
-	voice_details_panel.add_theme_stylebox_override("panel", overlay_style)
-	add_child(voice_details_panel)
-
-	# Container box 335 x 179 centered
-	var win_box := Control.new()
-	win_box.name = "VoiceDetailsBox"
-	win_box.anchor_left = 0.5
-	win_box.anchor_right = 0.5
-	win_box.anchor_top = 0.5
-	win_box.anchor_bottom = 0.5
-	win_box.offset_left = -167.0
-	win_box.offset_right = 168.0
-	win_box.offset_top = -89.0
-	win_box.offset_bottom = 90.0
-	voice_details_panel.add_child(win_box)
-
-	var bg_rect := TextureRect.new()
-	bg_rect.name = "VoiceDetailsBg"
-	bg_rect.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
-	bg_rect.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
-	win_box.add_child(bg_rect)
-
-	# Close button at top right
-	var close_btn := TextureButton.new()
-	close_btn.name = "ID_CLOSE"
-	close_btn.position = Vector2(310, 4)
-	close_btn.size = Vector2(16, 17)
-	close_btn.pressed.connect(_close_voice_details_modal)
-	win_box.add_child(close_btn)
-
-	var char_defs := [
-		{"id": "ID_SORA", "pos": Vector2(128, 13)},
-		{"id": "ID_AKIRA", "pos": Vector2(290, 13)},
-		{"id": "ID_NAO", "pos": Vector2(128, 43)},
-		{"id": "ID_KAZUHA", "pos": Vector2(290, 43)},
-		{"id": "ID_MOTOKA", "pos": Vector2(128, 73)},
-		{"id": "ID_KOZUE", "pos": Vector2(290, 73)},
-		{"id": "ID_YAHIRO", "pos": Vector2(128, 103)},
-		{"id": "ID_RYOUHEI", "pos": Vector2(290, 103)},
-		{"id": "ID_OTHER", "pos": Vector2(128, 133)},
-	]
-	voice_char_buttons.clear()
-	for cd in char_defs:
-		var btn := TextureButton.new()
-		btn.name = cd["id"]
-		btn.position = cd["pos"]
-		btn.size = Vector2(37, 27)
-		btn.pressed.connect(_toggle_character_voice.bind(cd["id"]))
-		win_box.add_child(btn)
-		voice_char_buttons[cd["id"]] = btn
-
-
-func _apply_voice_details_skin() -> void:
-	if host == null or voice_details_panel == null:
-		return
-	var res_mgr := CsxHostClass.HostResourceManager.new(host)
-	if res_mgr.load_resource("frame.noa") != 1:
-		return
-
-	var win_box: Control = voice_details_panel.find_child("VoiceDetailsBox", true, false)
-	if win_box == null:
-		return
-
-	var bg_rect: TextureRect = win_box.find_child("VoiceDetailsBg", true, false)
-	var bg_res := host.load_image("FRM_0231.eri", res_mgr.loaded_archive_name)
-	if bg_res.get("ok", false) and bg_res.get("texture") != null and bg_rect != null:
-		bg_rect.texture = bg_res["texture"]
-
-	var close_btn: TextureButton = win_box.find_child("ID_CLOSE", true, false)
-	if close_btn != null:
-		var st_close: Dictionary = res_mgr.skin_styles.get("ID_BTN_ADV_CLOSE", {})
-		var n_c := res_mgr._resolve_skin_image(st_close.get("normal", ""))
-		var f_c := res_mgr._resolve_skin_image(st_close.get("focus", ""))
-		if n_c.has("texture"): close_btn.texture_normal = n_c["texture"]
-		if f_c.has("texture"): close_btn.texture_hover = f_c["texture"]
-
-	var st_snd: Dictionary = res_mgr.skin_styles.get("ID_BTN_CONFIG_SOUND_ON", {})
-	var snd_normal := res_mgr._resolve_skin_image(st_snd.get("normal", ""))
-	var snd_focus := res_mgr._resolve_skin_image(st_snd.get("focus", ""))
-	var snd_pushed := res_mgr._resolve_skin_image(st_snd.get("pushed", ""))
-	if snd_normal.has("texture"): tex_sound_on_normal = snd_normal["texture"]
-	if snd_focus.has("texture"): tex_sound_on_focus = snd_focus["texture"]
-	if snd_pushed.has("texture"): tex_sound_on_checked = snd_pushed["texture"]
-
-	for char_id in voice_char_buttons:
-		var btn: TextureButton = voice_char_buttons[char_id]
-		if btn != null:
-			if tex_sound_on_normal != null: btn.texture_normal = tex_sound_on_normal
-			if tex_sound_on_focus != null: btn.texture_hover = tex_sound_on_focus
-			if tex_sound_on_checked != null: btn.texture_pressed = tex_sound_on_checked
-			_update_voice_char_button_visual(char_id)
-
-
-func _open_voice_details_modal() -> void:
-	if voice_details_panel == null:
-		return
-	is_voice_details_open = true
-	voice_details_panel.visible = true
-	for char_id in voice_char_buttons:
-		_update_voice_char_button_visual(char_id)
-	print("[AdvPlayer] Opened native Voice Details Window.")
-
-
-func _close_voice_details_modal() -> void:
-	if voice_details_panel == null:
-		return
-	is_voice_details_open = false
-	voice_details_panel.visible = false
-	print("[AdvPlayer] Closed native Voice Details Window.")
-
-
-func _toggle_character_voice(char_id: String) -> void:
-	var cur_val: bool = voice_char_mutes.get(char_id, false)
-	voice_char_mutes[char_id] = not cur_val
-	if host != null:
-		host.voice_char_mutes[char_id] = not cur_val
-	_update_voice_char_button_visual(char_id)
-	print("[AdvPlayer] Voice for %s set to %s" % [char_id, "MUTED" if voice_char_mutes[char_id] else "ACTIVE"])
-
-
-func _update_voice_char_button_visual(char_id: String) -> void:
-	var btn: TextureButton = voice_char_buttons.get(char_id, null)
-	if btn == null:
-		return
-	var is_muted: bool = voice_char_mutes.get(char_id, false)
-	if is_muted:
-		btn.modulate = Color(0.35, 0.35, 0.35, 0.8)
-	else:
-		btn.modulate = Color(1.0, 1.0, 1.0, 1.0)
-
-
-# ==============================================================================
-# Save / Load Modal UI & Slot Logic (方案 B: 原生皮肤与视口规格)
-# ==============================================================================
-
-func _build_save_load_ui() -> void:
-	save_load_panel = PanelContainer.new()
-	save_load_panel.name = "SaveLoadPanel"
-	save_load_panel.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
-	save_load_panel.visible = false
-	save_load_panel.mouse_filter = Control.MOUSE_FILTER_STOP
-
-	var style := StyleBoxFlat.new()
-	style.bg_color = Color(0.02, 0.03, 0.05, 0.88)
-	save_load_panel.add_theme_stylebox_override("panel", style)
-	add_child(save_load_panel)
-
-	var center := Control.new()
-	center.name = "SaveLoadCenterRoot"
-	center.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
-	center.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	save_load_panel.add_child(center)
-
-	# Authentic 690 x 574 window box centered
-	save_load_box = Control.new()
-	save_load_box.name = "SaveLoadWindowBox"
-	save_load_box.anchor_left = 0.5
-	save_load_box.anchor_right = 0.5
-	save_load_box.anchor_top = 0.5
-	save_load_box.anchor_bottom = 0.5
-	save_load_box.offset_left = -345.0
-	save_load_box.offset_right = 345.0
-	save_load_box.offset_top = -287.0
-	save_load_box.offset_bottom = 287.0
-	center.add_child(save_load_box)
-
-	# Header Title Image (FRM_0506 / FRM_0505 at 8, 0, size 131x27)
-	save_load_title_img = TextureRect.new()
-	save_load_title_img.name = "SaveLoadTitleImg"
-	save_load_title_img.position = Vector2(8, 0)
-	save_load_title_img.size = Vector2(131, 27)
-	save_load_box.add_child(save_load_title_img)
-
-	# Compatibility Title Label
-	save_load_title = Label.new()
-	save_load_title.name = "SaveLoadTitle"
-	save_load_title.text = "💾 游戏存档 / Save"
-	save_load_title.position = Vector2(148, 2)
-	save_load_title.add_theme_font_size_override("font_size", 16)
-	save_load_title.add_theme_color_override("font_color", Color("#abb2bf"))
-	save_load_box.add_child(save_load_title)
-
-	# Mode toggle buttons (Save / Load)
-	save_load_mode_btn_save = Button.new()
-	save_load_mode_btn_save.name = "BtnModeSave"
-	save_load_mode_btn_save.text = "💾 存档模式"
-	save_load_mode_btn_save.position = Vector2(340, 0)
-	save_load_mode_btn_save.size = Vector2(90, 26)
-	save_load_mode_btn_save.pressed.connect(func(): _switch_save_load_mode("save"))
-	save_load_box.add_child(save_load_mode_btn_save)
-
-	save_load_mode_btn_load = Button.new()
-	save_load_mode_btn_load.name = "BtnModeLoad"
-	save_load_mode_btn_load.text = "📂 读档模式"
-	save_load_mode_btn_load.position = Vector2(438, 0)
-	save_load_mode_btn_load.size = Vector2(90, 26)
-	save_load_mode_btn_load.pressed.connect(func(): _switch_save_load_mode("load"))
-	save_load_box.add_child(save_load_mode_btn_load)
-
-	# Close button at top right (pos 665, 4, size 16x17)
-	var close_btn := TextureButton.new()
-	close_btn.name = "ID_CLOSE"
-	close_btn.position = Vector2(665, 4)
-	close_btn.size = Vector2(16, 17)
-	close_btn.pressed.connect(_close_save_load_modal)
-	save_load_box.add_child(close_btn)
-
-	# Quick Load Button beside the page bar (ID_QSAVE)
-	btn_qload = TextureButton.new()
-	btn_qload.name = "ID_QSAVE"
-	btn_qload.position = Vector2(580, 547)
-	btn_qload.size = Vector2(84, 25)
-	btn_qload.pressed.connect(_on_quick_load_clicked)
-	save_load_box.add_child(btn_qload)
-
-	# ScrollBar at (671, 33), size 18x504
-	save_load_scroll = VScrollBar.new()
-	save_load_scroll.name = "ID_SCROLL"
-	save_load_scroll.position = Vector2(671, 33)
-	save_load_scroll.size = Vector2(18, 504)
-	save_load_scroll.min_value = 0.0
-	save_load_scroll.max_value = 5.0
-	save_load_scroll.step = 1.0
-	save_load_scroll.value = 0.0
-	save_load_scroll.value_changed.connect(func(v: float): _select_save_load_page(int(v) + 1))
-	save_load_box.add_child(save_load_scroll)
-
-	# Scroll Container & Grid Container for slots (668 x 508 at 0, 33)
-	var scroll := ScrollContainer.new()
-	scroll.name = "SaveSlotScroll"
-	scroll.position = Vector2(0, 33)
-	scroll.size = Vector2(668, 508)
-	scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
-	save_load_box.add_child(scroll)
-
-	save_load_grid = GridContainer.new()
-	save_load_grid.name = "SaveLoadGrid"
-	save_load_grid.columns = 3
-	save_load_grid.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	save_load_grid.add_theme_constant_override("h_separation", 4)
-	save_load_grid.add_theme_constant_override("v_separation", 4)
-	scroll.add_child(save_load_grid)
-
-	# Page buttons (0..6)
-	page_buttons.clear()
-	var page_labels: Array[String] = [
-		"⚡ 快存/快读", "第 1 页", "第 2 页", "第 3 页", "第 4 页", "第 5 页", "第 6 页"
-	]
-	var page_bar := HBoxContainer.new()
-	page_bar.name = "SavePageBar"
-	page_bar.position = Vector2(8, 547)
-	page_bar.add_theme_constant_override("separation", 6)
-	save_load_box.add_child(page_bar)
-
-	for p in range(page_labels.size()):
-		var p_btn := Button.new()
-		p_btn.name = "PageBtn_%d" % p
-		p_btn.text = page_labels[p]
-		p_btn.pressed.connect(_select_save_load_page.bind(p))
-		page_bar.add_child(p_btn)
-		page_buttons.append(p_btn)
-
-
-func _apply_save_load_skin() -> void:
-	if host == null or save_load_panel == null:
-		return
-	var res_mgr := CsxHostClass.HostResourceManager.new(host)
-	if res_mgr.load_resource("frame.noa") != 1:
-		return
-
-	# Load titles
-	var save_title_res := host.load_image("FRM_0506.eri", res_mgr.loaded_archive_name)
-	if save_title_res.get("ok", false) and save_title_res.get("texture") != null:
-		tex_save_title = save_title_res["texture"]
-
-	var load_title_res := host.load_image("FRM_0505.eri", res_mgr.loaded_archive_name)
-	if load_title_res.get("ok", false) and load_title_res.get("texture") != null:
-		tex_load_title = load_title_res["texture"]
-
-	# Slot backgrounds
-	var card_norm := res_mgr._resolve_skin_image("ID_FRM_0501:RECT(0,0,220,170)")
-	if card_norm.has("texture"): tex_slot_bg_normal = card_norm["texture"]
-	var card_foc := res_mgr._resolve_skin_image("ID_FRM_0501:RECT(220,0,220,170)")
-	if card_foc.has("texture"): tex_slot_bg_focus = card_foc["texture"]
-
-	# NEW badge
-	var badge_res := host.load_image("FRM_0502.eri", res_mgr.loaded_archive_name)
-	if badge_res.get("ok", false) and badge_res.get("texture") != null:
-		tex_badge_new = badge_res["texture"]
-
-	# QLoad button
-	var qload_st: Dictionary = res_mgr.skin_styles.get("ID_BTN_ADV_QLOAD", {})
-	var ql_norm := res_mgr._resolve_skin_image(qload_st.get("normal", ""))
-	var ql_foc := res_mgr._resolve_skin_image(qload_st.get("focus", ""))
-	if ql_norm.has("texture"): tex_qload_normal = ql_norm["texture"]
-	if ql_foc.has("texture"): tex_qload_focus = ql_foc["texture"]
-
-	if btn_qload != null:
-		if tex_qload_normal != null: btn_qload.texture_normal = tex_qload_normal
-		if tex_qload_focus != null: btn_qload.texture_hover = tex_qload_focus
-
-	# Close button
-	var close_st: Dictionary = res_mgr.skin_styles.get("ID_BTN_ADV_CLOSE", {})
-	var cl_norm := res_mgr._resolve_skin_image(close_st.get("normal", ""))
-	var cl_foc := res_mgr._resolve_skin_image(close_st.get("focus", ""))
-	if cl_norm.has("texture"): tex_save_close_normal = cl_norm["texture"]
-	if cl_foc.has("texture"): tex_save_close_focus = cl_foc["texture"]
-
-	var close_btn: TextureButton = save_load_box.find_child("ID_CLOSE", true, false)
-	if close_btn != null:
-		if tex_save_close_normal != null: close_btn.texture_normal = tex_save_close_normal
-		if tex_save_close_focus != null: close_btn.texture_hover = tex_save_close_focus
-
-	# Scrollbar
-	if save_load_scroll != null:
-		var scrl_st: Dictionary = res_mgr.skin_styles.get("ID_SCRL_HISTORY", {})
-		var col_img := host.load_image("FRM_0302.eri", res_mgr.loaded_archive_name)
-		var bar_norm := res_mgr._resolve_skin_image(scrl_st.get("normal_bar", ""))
-		var bar_foc := res_mgr._resolve_skin_image(scrl_st.get("focus_bar", ""))
-		if bar_norm.has("texture"):
-			save_load_scroll.add_theme_icon_override("grabber", bar_norm["texture"])
-		if bar_foc.has("texture"):
-			save_load_scroll.add_theme_icon_override("grabber_highlight", bar_foc["texture"])
-		if col_img.get("ok", false) and col_img.get("texture") != null:
-			var track_style := StyleBoxTexture.new()
-			track_style.texture = col_img["texture"]
-			save_load_scroll.add_theme_stylebox_override("scroll", track_style)
-
-	_update_save_load_mode_buttons()
-
-
-func _apply_appreciation_skin() -> void:
-	if host == null or appreciation_panel == null:
-		return
-	var res_mgr := CsxHostClass.HostResourceManager.new(host)
-	if res_mgr.load_resource("option.noa") != 1:
-		return
-
-	# Background FRM_0701.eri (800x600)
-	var bg_res := host.load_image("FRM_0701.eri", res_mgr.loaded_archive_name)
-	if bg_res.get("ok", false) and bg_res.get("texture") != null:
-		tex_app_bg = bg_res["texture"]
-		var panel_style := StyleBoxTexture.new()
-		panel_style.texture = tex_app_bg
-		appreciation_panel.add_theme_stylebox_override("panel", panel_style)
-
-	# Title image FRM_0702.eri (131x26)
-	var title_res := host.load_image("FRM_0702.eri", res_mgr.loaded_archive_name)
-	if title_res.get("ok", false) and title_res.get("texture") != null:
-		tex_app_title = title_res["texture"]
-
-	# Recollection Card Frames
-	var card_norm := res_mgr._resolve_skin_image("ID_FRM_0734:RECT(0,0,242,90)")
-	if card_norm.has("texture"): tex_rec_card_normal = card_norm["texture"]
-
-	var card_foc := res_mgr._resolve_skin_image("ID_FRM_0734:RECT(242,0,242,90)")
-	if card_foc.has("texture"): tex_rec_card_focus = card_foc["texture"]
-
-	# Locked Banner FRM_0735.eri (242x90)
-	var lock_res := host.load_image("FRM_0735.eri", res_mgr.loaded_archive_name)
-	if lock_res.get("ok", false) and lock_res.get("texture") != null:
-		tex_rec_locked = lock_res["texture"]
-
-	# Recollection Button FRM_0724.eri (41x28)
-	var rec_norm := res_mgr._resolve_skin_image("ID_FRM_0724:RECT(0,0,41,28)")
-	if rec_norm.has("texture"): tex_rec_btn_normal = rec_norm["texture"]
-
-	var rec_foc := res_mgr._resolve_skin_image("ID_FRM_0724:RECT(41,0,41,28)")
-	if rec_foc.has("texture"): tex_rec_btn_focus = rec_foc["texture"]
-
-	# Close Button FRM_0119.eri (16x17)
-	var close_norm := res_mgr._resolve_skin_image("ID_FRM_0119:RECT(0,0,16,17)")
-	if close_norm.has("texture"): tex_app_close_normal = close_norm["texture"]
-
-	var close_foc := res_mgr._resolve_skin_image("ID_FRM_0119:RECT(16,0,16,17)")
-	if close_foc.has("texture"): tex_app_close_focus = close_foc["texture"]
-
-	if app_close_btn != null and tex_app_close_normal != null:
-		app_close_btn.icon = tex_app_close_normal
-
-
-func _open_save_load_modal(mode: String = "load") -> void:
-	if is_title_mode and mode == "save":
-		mode = "load"
-	save_load_mode = mode
-	is_save_load_open = true
-	save_load_panel.z_index = 4096 if is_title_mode else 0
-	save_load_panel.visible = true
-	if save_load_mode_btn_save != null:
-		save_load_mode_btn_save.visible = not is_title_mode
-	_update_save_load_mode_buttons()
-	_populate_save_load_slots()
-	print("[AdvPlayer] Opened native Save/Load Modal (%s mode)." % mode)
-
-
-func _close_save_load_modal() -> void:
-	is_save_load_open = false
-	save_load_panel.visible = false
-	print("[AdvPlayer] Closed native Save/Load Modal.")
-
-
-func _switch_save_load_mode(mode: String) -> void:
-	save_load_mode = mode
-	_update_save_load_mode_buttons()
-	_populate_save_load_slots()
-
-
-func _update_save_load_mode_buttons() -> void:
-	if save_load_mode == "save":
-		if save_load_title != null: save_load_title.text = "💾 游戏存档 (Save)"
-		if save_load_title_img != null and tex_save_title != null:
-			save_load_title_img.texture = tex_save_title
-		if btn_qload != null:
-			btn_qload.visible = false
-		if save_load_mode_btn_save != null: save_load_mode_btn_save.modulate = Color("#98c379")
-		if save_load_mode_btn_load != null: save_load_mode_btn_load.modulate = Color("#ffffff")
-	else:
-		if save_load_title != null: save_load_title.text = "📂 读取存档 (Load)"
-		if save_load_title_img != null and tex_load_title != null:
-			save_load_title_img.texture = tex_load_title
-		if btn_qload != null:
-			btn_qload.visible = true
-		if save_load_mode_btn_load != null: save_load_mode_btn_load.modulate = Color("#61afef")
-		if save_load_mode_btn_save != null: save_load_mode_btn_save.modulate = Color("#ffffff")
-
-
-func _select_save_load_page(page: int) -> void:
-	save_load_page = page
-	for i in range(page_buttons.size()):
-		if i == page:
-			page_buttons[i].modulate = Color("#e5c07b")
-		else:
-			page_buttons[i].modulate = Color("#ffffff")
-	if save_load_scroll != null and page >= 1:
-		save_load_scroll.value = float(page - 1)
-	_populate_save_load_slots()
-
-
-func _on_quick_load_clicked() -> void:
-	var info := get_slot_info(0)
-	if info["exists"]:
-		_show_confirm_dialog("确定要读取快速存档 (QSave) 吗？未保存的进度将会丢失。", func(): load_from_slot(0))
-	else:
-		print("[AdvPlayer] Quick Save is empty, cannot load.")
 
 
 func get_slot_info(slot: int) -> Dictionary:
@@ -4945,125 +3104,6 @@ func get_slot_info(slot: int) -> Dictionary:
 	return info
 
 
-func _populate_save_load_slots() -> void:
-	for c in save_load_grid.get_children():
-		save_load_grid.remove_child(c)
-		c.queue_free()
-
-	# Find newest slot among all saves
-	var newest_slot: int = -1
-	var newest_time: int = -1
-	if host != null:
-		for slot in range(61):
-			var path := _readable_slot_path(slot)
-			if path.is_empty():
-				continue
-			var modified := FileAccess.get_modified_time(path)
-			if modified > newest_time:
-				newest_time = modified
-				newest_slot = slot
-
-	var slots_to_show: Array[int] = []
-	if save_load_page == 0:
-		slots_to_show.append(0)
-	else:
-		var start_slot: int = (save_load_page - 1) * 10 + 1
-		for s in range(start_slot, start_slot + 10):
-			if s <= 60:
-				slots_to_show.append(s)
-
-	for slot_idx in slots_to_show:
-		_add_slot_card(slot_idx, slot_idx == newest_slot)
-
-
-func _add_slot_card(slot_idx: int, is_newest: bool = false) -> void:
-	var info := get_slot_info(slot_idx)
-
-	var card_btn := TextureButton.new()
-	card_btn.name = "SlotCard_%02d" % slot_idx
-	card_btn.custom_minimum_size = Vector2(218, 166)
-	card_btn.size = Vector2(220, 170)
-	card_btn.ignore_texture_size = true
-	card_btn.stretch_mode = TextureButton.STRETCH_SCALE
-	if tex_slot_bg_normal != null:
-		card_btn.texture_normal = tex_slot_bg_normal
-	if tex_slot_bg_focus != null:
-		card_btn.texture_hover = tex_slot_bg_focus
-		card_btn.texture_pressed = tex_slot_bg_focus
-
-	# Thumbnail (sprThumb) at (95, 2), size 120x90
-	var thumb_rect := TextureRect.new()
-	thumb_rect.name = "ID_THUMBNAIL"
-	thumb_rect.position = Vector2(95, 2)
-	thumb_rect.size = Vector2(120, 90)
-	thumb_rect.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
-	thumb_rect.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_COVERED
-	thumb_rect.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	if info["thumbnail"] != null:
-		thumb_rect.texture = info["thumbnail"]
-	card_btn.add_child(thumb_rect)
-
-	# NEW badge (ID_NEW) at (8, 3), size 43x33
-	var new_badge := TextureRect.new()
-	new_badge.name = "ID_NEW"
-	new_badge.position = Vector2(8, 3)
-	new_badge.size = Vector2(43, 33)
-	new_badge.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	if tex_badge_new != null:
-		new_badge.texture = tex_badge_new
-	new_badge.visible = info["exists"] and is_newest
-	card_btn.add_child(new_badge)
-
-	# Slot Number (ID_NUMBER) at (15, 38)
-	var num_lbl := Label.new()
-	num_lbl.name = "ID_NUMBER"
-	num_lbl.position = Vector2(15, 38)
-	num_lbl.text = ("⚡ 快存" if slot_idx == 0 else "No. %02d" % slot_idx)
-	num_lbl.add_theme_font_size_override("font_size", 15)
-	num_lbl.add_theme_color_override("font_color", Color("#e5c07b"))
-	num_lbl.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	card_btn.add_child(num_lbl)
-
-	# Save Date/Time (ID_DATE) at (7, 100)
-	var time_lbl := Label.new()
-	time_lbl.name = "ID_DATE"
-	time_lbl.position = Vector2(7, 100)
-	time_lbl.text = info["timestamp"] if info["exists"] else "----/--/-- --:--:--"
-	time_lbl.add_theme_font_size_override("font_size", 12)
-	time_lbl.add_theme_color_override("font_color", Color("#abb2bf") if info["exists"] else Color("#5c6370"))
-	time_lbl.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	card_btn.add_child(time_lbl)
-
-	# Save Comment (ID_COMMENT) at (14, 121)
-	var comment_lbl := Label.new()
-	comment_lbl.name = "ID_COMMENT"
-	comment_lbl.position = Vector2(14, 121)
-	comment_lbl.size = Vector2(195, 42)
-	comment_lbl.text = info["comment"] if info["exists"] else "（无存档数据）"
-	comment_lbl.add_theme_font_size_override("font_size", 11)
-	comment_lbl.add_theme_color_override("font_color", Color("#98c379") if info["exists"] else Color("#5c6370"))
-	comment_lbl.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-	comment_lbl.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
-	comment_lbl.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	card_btn.add_child(comment_lbl)
-
-	card_btn.pressed.connect(_on_slot_clicked.bind(slot_idx, info))
-	save_load_grid.add_child(card_btn)
-
-
-func _on_slot_clicked(slot_idx: int, info: Dictionary) -> void:
-	if save_load_mode == "save":
-		if info["exists"]:
-			_show_confirm_dialog("确定要覆盖存档 Slot %02d 吗？" % slot_idx, func(): save_to_slot(slot_idx))
-		else:
-			save_to_slot(slot_idx)
-	else: # load
-		if info["exists"]:
-			_show_confirm_dialog("确定要读取存档 Slot %02d 吗？未保存的进度将会丢失。" % slot_idx, func(): load_from_slot(slot_idx))
-		else:
-			print("[AdvPlayer] Slot %02d is empty, cannot load." % slot_idx)
-
-
 func save_to_slot(slot: int) -> bool:
 	if vm == null or not is_running:
 		print("[AdvPlayer] Cannot save: engine not running.")
@@ -5081,14 +3121,13 @@ func save_to_slot(slot: int) -> bool:
 
 	if _is_csx_operation_success(res) and _is_valid_save_document(save_path):
 		print("[AdvPlayer] Successfully saved to Slot %02d" % slot)
-		message_label.text = "[color=#98c379]★ 存档成功 (Slot %02d)[/color]\n" % slot + host.current_dialogue
-		_populate_save_load_slots()
 		return true
 	else:
 		var error_text := _csx_operation_error(res)
 		if not _is_valid_save_document(save_path):
 			error_text = "目标存档不存在或内容无效" if error_text.is_empty() else error_text + "；目标存档不存在或内容无效"
 		print("[AdvPlayer] Save to Slot %02d failed: %s" % [slot, error_text])
+		message_label.show()
 		message_label.text = "[color=#e06c75]存档失败: %s[/color]" % error_text
 		return false
 
@@ -5099,8 +3138,9 @@ func load_from_slot(slot: int) -> bool:
 		return false
 	var save_path := _slot_save_path(slot)
 	if _readable_slot_path(slot).is_empty():
-		var error_text := "存档不存在或 JSON 内容无效: %s" % save_path
+		var error_text := "存档不存在或内容无效: %s" % save_path
 		print("[AdvPlayer] Load from Slot %02d failed: %s" % [slot, error_text])
+		message_label.show()
 		message_label.text = "[color=#e06c75]读档失败: %s[/color]" % error_text
 		return false
 
@@ -5113,15 +3153,13 @@ func load_from_slot(slot: int) -> bool:
 	if not _is_csx_operation_success(res):
 		var error_text := _csx_operation_error(res)
 		print("[AdvPlayer] Load from Slot %02d failed: %s" % [slot, error_text])
+		message_label.show()
 		message_label.text = "[color=#e06c75]读档失败: %s[/color]" % error_text
 		return false
 
 	print("[AdvPlayer] Successfully loaded from Slot %02d" % slot)
-	_close_save_load_modal()
 	if not _resume_loaded_scenario_from_current_state("load-slot:%d" % slot):
 		return false
-	if message_label != null:
-		message_label.text = "[color=#98c379]★ 已读取存档 (Slot %02d)[/color]\n" % slot + host.current_dialogue
 	return true
 
 
@@ -5156,986 +3194,9 @@ func _readable_slot_path(slot: int) -> String:
 
 
 func _is_valid_save_document(path: String) -> bool:
-	return not host.read_save_snapshot(path, false, true).is_empty()
+	return not host.read_save_snapshot(path, false, true, false).is_empty()
 
 
 # ==============================================================================
 # Appreciation / Gallery & Jukebox Methods
 # ==============================================================================
-
-func _init_cg_catalog() -> void:
-	cg_catalog.clear()
-	for cat in CG_CATEGORIES:
-		cg_catalog[cat["id"]] = []
-
-	if host == null:
-		return
-
-	var archive_sources: Array[Dictionary] = []
-	for archive_hint: String in ["data1.noa", "data2.noa"]:
-		var archive = host.get_or_open_archive(archive_hint)
-		if archive == null:
-			continue
-		for entry_index in range(archive.entries.size()):
-			archive_sources.append({
-				"entry": archive.entries[entry_index],
-				"archive_hint": archive_hint,
-				"entry_index": entry_index,
-			})
-
-	var grouped: Dictionary = {}
-	for cat in CG_CATEGORIES:
-		grouped[cat["id"]] = {}
-
-	for source: Dictionary in archive_sources:
-		var entry: Dictionary = source["entry"]
-		var name_str: String = str(entry["name"]).to_upper()
-		if name_str.ends_with(".ERI") and name_str.length() >= 5 and name_str.begins_with("E"):
-			var cat_id: String = name_str.substr(0, 2)
-			if grouped.has(cat_id):
-				var base_name: String = name_str.get_basename()
-				var i: int = 2
-				while i < base_name.length() and base_name[i].is_valid_int():
-					i += 1
-				var scene_id: String = base_name.substr(0, i)
-				if not grouped[cat_id].has(scene_id):
-					grouped[cat_id][scene_id] = []
-				grouped[cat_id][scene_id].append({
-					"name": str(entry["name"]),
-					"archive_hint": str(source["archive_hint"]),
-					"entry_index": int(source["entry_index"]),
-				})
-
-	for cat_id in grouped.keys():
-		var scene_ids: Array = grouped[cat_id].keys()
-		scene_ids.sort()
-		var scene_list: Array[Dictionary] = []
-		for s_id in scene_ids:
-			var file_refs: Array = grouped[cat_id][s_id]
-			file_refs.sort_custom(func(a: Dictionary, b: Dictionary) -> bool:
-				var a_name := str(a.get("name", "")).to_lower()
-				var b_name := str(b.get("name", "")).to_lower()
-				if a_name != b_name:
-					return a_name < b_name
-				var a_archive := str(a.get("archive_hint", "")).to_lower()
-				var b_archive := str(b.get("archive_hint", "")).to_lower()
-				if a_archive != b_archive:
-					return a_archive < b_archive
-				return int(a.get("entry_index", -1)) < int(b.get("entry_index", -1))
-			)
-			var files: Array[String] = []
-			for file_ref: Dictionary in file_refs:
-				files.append(str(file_ref.get("name", "")))
-			scene_list.append({
-				"scene_id": s_id,
-				"files": files,
-				"file_refs": file_refs,
-				"first_file": files[0] if files.size() > 0 else "",
-				"first_file_ref": file_refs[0] if file_refs.size() > 0 else {},
-			})
-		cg_catalog[cat_id] = scene_list
-
-	print("[AdvPlayer] CG Catalog initialized: %d categories loaded." % cg_catalog.size())
-
-
-func _build_appreciation_ui() -> void:
-	appreciation_panel = PanelContainer.new()
-	appreciation_panel.name = "AppreciationPanel"
-	appreciation_panel.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
-	appreciation_panel.visible = false
-	appreciation_panel.z_index = 25
-	appreciation_panel.mouse_filter = Control.MOUSE_FILTER_STOP
-
-	var panel_style := StyleBoxFlat.new()
-	panel_style.bg_color = Color(0.04, 0.05, 0.08, 0.97)
-	panel_style.border_color = Color(0.25, 0.35, 0.5, 0.8)
-	panel_style.set_border_width_all(2)
-	panel_style.set_corner_radius_all(8)
-	appreciation_panel.add_theme_stylebox_override("panel", panel_style)
-	add_child(appreciation_panel)
-
-	var margin := MarginContainer.new()
-	margin.add_theme_constant_override("margin_left", 24)
-	margin.add_theme_constant_override("margin_right", 24)
-	margin.add_theme_constant_override("margin_top", 16)
-	margin.add_theme_constant_override("margin_bottom", 16)
-	appreciation_panel.add_child(margin)
-
-	var main_vbox := VBoxContainer.new()
-	main_vbox.add_theme_constant_override("separation", 14)
-	margin.add_child(main_vbox)
-
-	# 1. Header with title, mode switcher, unlock toggle, close button
-	var header := HBoxContainer.new()
-	header.add_theme_constant_override("separation", 12)
-	main_vbox.add_child(header)
-
-	var title_lbl := Label.new()
-	title_lbl.text = "🎨 鉴赏与回想 (Extra Gallery & Jukebox)"
-	title_lbl.add_theme_font_size_override("font_size", 22)
-	title_lbl.add_theme_color_override("font_color", Color("#abb2bf"))
-	title_lbl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	header.add_child(title_lbl)
-	app_title_lbl = title_lbl
-
-	btn_app_cg = Button.new()
-	btn_app_cg.text = "🖼️ CG 鉴赏"
-	btn_app_cg.custom_minimum_size = Vector2(110, 36)
-	btn_app_cg.pressed.connect(func(): _switch_app_mode("cg"))
-	header.add_child(btn_app_cg)
-
-	btn_app_rec = Button.new()
-	btn_app_rec.text = "🎬 场景回想"
-	btn_app_rec.custom_minimum_size = Vector2(110, 36)
-	btn_app_rec.pressed.connect(func(): _switch_app_mode("rec"))
-	header.add_child(btn_app_rec)
-
-	btn_app_bgm = Button.new()
-	btn_app_bgm.text = "🎵 音乐回想"
-	btn_app_bgm.custom_minimum_size = Vector2(110, 36)
-	btn_app_bgm.pressed.connect(func(): _switch_app_mode("bgm"))
-	header.add_child(btn_app_bgm)
-
-	btn_unlock_toggle = Button.new()
-	btn_unlock_toggle.text = "🔓 全解锁: 开"
-	btn_unlock_toggle.custom_minimum_size = Vector2(110, 36)
-	btn_unlock_toggle.pressed.connect(_toggle_unlock_mode)
-	header.add_child(btn_unlock_toggle)
-
-	var close_btn := Button.new()
-	close_btn.text = "✕ 关闭 (ESC)"
-	close_btn.custom_minimum_size = Vector2(100, 36)
-	close_btn.pressed.connect(_close_appreciation_modal)
-	header.add_child(close_btn)
-	app_close_btn = close_btn
-
-	# 2. CG Gallery Sub-Container
-	cg_gallery_container = VBoxContainer.new()
-	cg_gallery_container.name = "CgGalleryContainer"
-	cg_gallery_container.size_flags_vertical = Control.SIZE_EXPAND_FILL
-	cg_gallery_container.add_theme_constant_override("separation", 12)
-	main_vbox.add_child(cg_gallery_container)
-
-	# Category Tabs
-	var cat_hbox := HBoxContainer.new()
-	cat_hbox.add_theme_constant_override("separation", 8)
-	cg_gallery_container.add_child(cat_hbox)
-
-	cg_category_buttons.clear()
-	for cat in CG_CATEGORIES:
-		var btn := Button.new()
-		btn.text = "%s (%s)" % [cat["name"], cat["id"]]
-		btn.custom_minimum_size = Vector2(115, 34)
-		var cat_id: String = cat["id"]
-		btn.pressed.connect(func(): _switch_cg_category(cat_id))
-		cat_hbox.add_child(btn)
-		cg_category_buttons.append(btn)
-
-	# CG Cards Scroll / Center Container
-	var scroll := ScrollContainer.new()
-	scroll.size_flags_vertical = Control.SIZE_EXPAND_FILL
-	scroll.follow_focus = true
-	cg_gallery_container.add_child(scroll)
-
-	var grid_center := CenterContainer.new()
-	grid_center.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	grid_center.size_flags_vertical = Control.SIZE_EXPAND_FILL
-	scroll.add_child(grid_center)
-
-	cg_grid = GridContainer.new()
-	cg_grid.columns = 4
-	cg_grid.add_theme_constant_override("h_separation", 18)
-	cg_grid.add_theme_constant_override("v_separation", 18)
-	grid_center.add_child(cg_grid)
-
-	# CG Pagination Bar
-	var cg_page_bar := HBoxContainer.new()
-	cg_page_bar.alignment = BoxContainer.ALIGNMENT_CENTER
-	cg_page_bar.add_theme_constant_override("separation", 16)
-	cg_gallery_container.add_child(cg_page_bar)
-
-	var btn_cg_prev := Button.new()
-	btn_cg_prev.text = "◀ 上一页"
-	btn_cg_prev.custom_minimum_size = Vector2(90, 32)
-	btn_cg_prev.pressed.connect(_prev_cg_page)
-	cg_page_bar.add_child(btn_cg_prev)
-
-	cg_page_label = Label.new()
-	cg_page_label.text = "第 1 / 1 页"
-	cg_page_label.add_theme_font_size_override("font_size", 15)
-	cg_page_bar.add_child(cg_page_label)
-
-	var btn_cg_next := Button.new()
-	btn_cg_next.text = "下一页 ▶"
-	btn_cg_next.custom_minimum_size = Vector2(90, 32)
-	btn_cg_next.pressed.connect(_next_cg_page)
-	cg_page_bar.add_child(btn_cg_next)
-
-	# 3. Scene Recollection Sub-Container
-	rec_container = VBoxContainer.new()
-	rec_container.name = "RecollectionContainer"
-	rec_container.size_flags_vertical = Control.SIZE_EXPAND_FILL
-	rec_container.visible = false
-	rec_container.add_theme_constant_override("separation", 14)
-	main_vbox.add_child(rec_container)
-
-	# Heroine Tabs
-	var rec_tab_hbox := HBoxContainer.new()
-	rec_tab_hbox.add_theme_constant_override("separation", 10)
-	rec_container.add_child(rec_tab_hbox)
-
-	rec_heroine_buttons.clear()
-	for idx in range(RECOLLECTION_HEROINES.size()):
-		var hero: Dictionary = RECOLLECTION_HEROINES[idx]
-		var h_btn := Button.new()
-		h_btn.text = hero["heroine"]
-		h_btn.custom_minimum_size = Vector2(130, 34)
-		var h_idx := idx
-		h_btn.pressed.connect(func(): _switch_rec_heroine(h_idx))
-		rec_tab_hbox.add_child(h_btn)
-		rec_heroine_buttons.append(h_btn)
-
-	# Recollection Grid Scroll
-	var rec_scroll := ScrollContainer.new()
-	rec_scroll.size_flags_vertical = Control.SIZE_EXPAND_FILL
-	rec_scroll.follow_focus = true
-	rec_container.add_child(rec_scroll)
-
-	var rec_grid_center := CenterContainer.new()
-	rec_grid_center.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	rec_grid_center.size_flags_vertical = Control.SIZE_EXPAND_FILL
-	rec_scroll.add_child(rec_grid_center)
-
-	rec_grid = GridContainer.new()
-	rec_grid.columns = 2
-	rec_grid.add_theme_constant_override("h_separation", 24)
-	rec_grid.add_theme_constant_override("v_separation", 20)
-	rec_grid_center.add_child(rec_grid)
-
-	# 4. BGM Jukebox Sub-Container
-	bgm_jukebox_container = HBoxContainer.new()
-	bgm_jukebox_container.name = "BgmJukeboxContainer"
-	bgm_jukebox_container.size_flags_vertical = Control.SIZE_EXPAND_FILL
-	bgm_jukebox_container.visible = false
-	bgm_jukebox_container.add_theme_constant_override("separation", 24)
-	main_vbox.add_child(bgm_jukebox_container)
-
-	# Left: Track List Scroll
-	var track_scroll := ScrollContainer.new()
-	track_scroll.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	track_scroll.size_flags_vertical = Control.SIZE_EXPAND_FILL
-	track_scroll.size_flags_stretch_ratio = 1.3
-	bgm_jukebox_container.add_child(track_scroll)
-
-	bgm_track_list_vbox = VBoxContainer.new()
-	bgm_track_list_vbox.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	bgm_track_list_vbox.add_theme_constant_override("separation", 6)
-	track_scroll.add_child(bgm_track_list_vbox)
-
-	bgm_track_buttons.clear()
-	for i in range(BGM_TRACKS.size()):
-		var track: Dictionary = BGM_TRACKS[i]
-		var t_btn := Button.new()
-		t_btn.text = "No.%02d  %s  (%s)" % [i + 1, track["title"], track["file"]]
-		t_btn.alignment = HORIZONTAL_ALIGNMENT_LEFT
-		t_btn.custom_minimum_size = Vector2(0, 34)
-		var track_idx := i
-		t_btn.pressed.connect(func(): _play_jukebox_bgm(track_idx))
-		bgm_track_list_vbox.add_child(t_btn)
-		bgm_track_buttons.append(t_btn)
-
-	# Right: Now Playing & Controls
-	var jukebox_right := VBoxContainer.new()
-	jukebox_right.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	jukebox_right.size_flags_vertical = Control.SIZE_EXPAND_FILL
-	jukebox_right.size_flags_stretch_ratio = 1.0
-	jukebox_right.add_theme_constant_override("separation", 18)
-	bgm_jukebox_container.add_child(jukebox_right)
-
-	# Playing Card Panel
-	var card_panel := PanelContainer.new()
-	var card_style := StyleBoxFlat.new()
-	card_style.bg_color = Color(0.08, 0.10, 0.15, 0.9)
-	card_style.border_color = Color(0.3, 0.45, 0.65, 0.6)
-	card_style.set_border_width_all(1)
-	card_style.set_corner_radius_all(6)
-	card_panel.add_theme_stylebox_override("panel", card_style)
-	jukebox_right.add_child(card_panel)
-
-	var card_margin := MarginContainer.new()
-	card_margin.add_theme_constant_override("margin_left", 20)
-	card_margin.add_theme_constant_override("margin_right", 20)
-	card_margin.add_theme_constant_override("margin_top", 24)
-	card_margin.add_theme_constant_override("margin_bottom", 24)
-	card_panel.add_child(card_margin)
-
-	var card_vbox := VBoxContainer.new()
-	card_vbox.add_theme_constant_override("separation", 12)
-	card_margin.add_child(card_vbox)
-
-	var icon_lbl := Label.new()
-	icon_lbl.text = "🎵"
-	icon_lbl.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-	icon_lbl.add_theme_font_size_override("font_size", 42)
-	card_vbox.add_child(icon_lbl)
-
-	bgm_now_playing_label = Label.new()
-	bgm_now_playing_label.text = "选择曲目以开始播放\nSelect a track to play"
-	bgm_now_playing_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-	bgm_now_playing_label.add_theme_font_size_override("font_size", 16)
-	bgm_now_playing_label.add_theme_color_override("font_color", Color("#abb2bf"))
-	card_vbox.add_child(bgm_now_playing_label)
-
-	# Controls Bar
-	var ctrl_hbox := HBoxContainer.new()
-	ctrl_hbox.alignment = BoxContainer.ALIGNMENT_CENTER
-	ctrl_hbox.add_theme_constant_override("separation", 14)
-	jukebox_right.add_child(ctrl_hbox)
-
-	var btn_prev_track := Button.new()
-	btn_prev_track.text = "◀◀ 上一首"
-	btn_prev_track.custom_minimum_size = Vector2(90, 36)
-	btn_prev_track.pressed.connect(_prev_jukebox_bgm)
-	ctrl_hbox.add_child(btn_prev_track)
-
-	bgm_play_btn = Button.new()
-	bgm_play_btn.text = "▶ 播放"
-	bgm_play_btn.custom_minimum_size = Vector2(80, 36)
-	bgm_play_btn.pressed.connect(_toggle_jukebox_bgm)
-	ctrl_hbox.add_child(bgm_play_btn)
-
-	var btn_stop_track := Button.new()
-	btn_stop_track.text = "■ 停止"
-	btn_stop_track.custom_minimum_size = Vector2(80, 36)
-	btn_stop_track.pressed.connect(_stop_jukebox_bgm)
-	ctrl_hbox.add_child(btn_stop_track)
-
-	var btn_next_track := Button.new()
-	btn_next_track.text = "下一首 ▶▶"
-	btn_next_track.custom_minimum_size = Vector2(90, 36)
-	btn_next_track.pressed.connect(_next_jukebox_bgm)
-	ctrl_hbox.add_child(btn_next_track)
-
-	# Volume Control
-	var vol_box := HBoxContainer.new()
-	vol_box.add_theme_constant_override("separation", 10)
-	jukebox_right.add_child(vol_box)
-
-	var vol_icon := Label.new()
-	vol_icon.text = "🔊 音量:"
-	vol_box.add_child(vol_icon)
-
-	bgm_vol_slider = HSlider.new()
-	bgm_vol_slider.min_value = 0.0
-	bgm_vol_slider.max_value = 100.0
-	bgm_vol_slider.value = 80.0
-	bgm_vol_slider.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	bgm_vol_slider.value_changed.connect(_on_bgm_vol_changed)
-	vol_box.add_child(bgm_vol_slider)
-
-	bgm_vol_label = Label.new()
-	bgm_vol_label.text = "80%"
-	bgm_vol_label.custom_minimum_size = Vector2(40, 0)
-	vol_box.add_child(bgm_vol_label)
-
-
-func _build_cg_fullscreen_viewer() -> void:
-	cg_fullscreen_panel = PanelContainer.new()
-	cg_fullscreen_panel.name = "CgFullscreenPanel"
-	cg_fullscreen_panel.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
-	cg_fullscreen_panel.visible = false
-	cg_fullscreen_panel.z_index = 35
-	cg_fullscreen_panel.mouse_filter = Control.MOUSE_FILTER_STOP
-
-	var bg_style := StyleBoxFlat.new()
-	bg_style.bg_color = Color(0, 0, 0, 1)
-	cg_fullscreen_panel.add_theme_stylebox_override("panel", bg_style)
-	add_child(cg_fullscreen_panel)
-
-	# Main Image
-	fullscreen_cg_rect = TextureRect.new()
-	fullscreen_cg_rect.name = "FullscreenCgRect"
-	fullscreen_cg_rect.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
-	fullscreen_cg_rect.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
-	fullscreen_cg_rect.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
-	fullscreen_cg_rect.mouse_filter = Control.MOUSE_FILTER_PASS
-	cg_fullscreen_panel.add_child(fullscreen_cg_rect)
-
-	# Click overlay to advance variants
-	fullscreen_cg_rect.gui_input.connect(func(event: InputEvent):
-		if event is InputEventMouseButton and event.pressed:
-			if event.button_index == MOUSE_BUTTON_LEFT:
-				_next_cg_variant()
-			elif event.button_index == MOUSE_BUTTON_RIGHT:
-				_close_cg_fullscreen()
-	)
-
-	# Top HUD
-	var top_hud := PanelContainer.new()
-	top_hud.anchor_right = 1.0
-	top_hud.custom_minimum_size = Vector2(0, 44)
-	var top_hud_style := StyleBoxFlat.new()
-	top_hud_style.bg_color = Color(0.02, 0.03, 0.05, 0.8)
-	top_hud.add_theme_stylebox_override("panel", top_hud_style)
-	cg_fullscreen_panel.add_child(top_hud)
-
-	var top_margin := MarginContainer.new()
-	top_margin.add_theme_constant_override("margin_left", 16)
-	top_margin.add_theme_constant_override("margin_right", 16)
-	top_hud.add_child(top_margin)
-
-	var top_hbox := HBoxContainer.new()
-	top_margin.add_child(top_hbox)
-
-	fullscreen_info_label = Label.new()
-	fullscreen_info_label.text = ""
-	fullscreen_info_label.add_theme_font_size_override("font_size", 16)
-	fullscreen_info_label.add_theme_color_override("font_color", Color("#abb2bf"))
-	fullscreen_info_label.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	top_hbox.add_child(fullscreen_info_label)
-
-	var exit_fs_btn := Button.new()
-	exit_fs_btn.text = "✕ 退出 (ESC)"
-	exit_fs_btn.pressed.connect(_close_cg_fullscreen)
-	top_hbox.add_child(exit_fs_btn)
-
-	# Bottom HUD
-	var bot_hud := PanelContainer.new()
-	bot_hud.anchor_top = 1.0
-	bot_hud.anchor_right = 1.0
-	bot_hud.anchor_bottom = 1.0
-	bot_hud.grow_vertical = Control.GROW_DIRECTION_BEGIN
-	bot_hud.custom_minimum_size = Vector2(0, 44)
-	var bot_hud_style := StyleBoxFlat.new()
-	bot_hud_style.bg_color = Color(0.02, 0.03, 0.05, 0.8)
-	bot_hud.add_theme_stylebox_override("panel", bot_hud_style)
-	cg_fullscreen_panel.add_child(bot_hud)
-
-	var bot_margin := MarginContainer.new()
-	bot_margin.add_theme_constant_override("margin_left", 16)
-	bot_margin.add_theme_constant_override("margin_right", 16)
-	bot_hud.add_child(bot_margin)
-
-	var bot_hbox := HBoxContainer.new()
-	bot_hbox.alignment = BoxContainer.ALIGNMENT_CENTER
-	bot_hbox.add_theme_constant_override("separation", 20)
-	bot_margin.add_child(bot_hbox)
-
-	var prev_v_btn := Button.new()
-	prev_v_btn.text = "◀ 上一差分 (←)"
-	prev_v_btn.pressed.connect(_prev_cg_variant)
-	bot_hbox.add_child(prev_v_btn)
-
-	var hint_lbl := Label.new()
-	hint_lbl.text = "点击画面或使用方向键 / 空格切换差分"
-	hint_lbl.add_theme_color_override("font_color", Color("#5c6370"))
-	bot_hbox.add_child(hint_lbl)
-
-	var next_v_btn := Button.new()
-	next_v_btn.text = "下一差分 (→ / 空格) ▶"
-	next_v_btn.pressed.connect(_next_cg_variant)
-	bot_hbox.add_child(next_v_btn)
-
-
-func _open_appreciation_modal() -> void:
-	if cg_catalog.is_empty():
-		_init_cg_catalog()
-
-	is_appreciation_open = true
-	appreciation_panel.visible = true
-	if is_title_mode:
-		host_window_layer.hide()
-
-	bgm_vol_slider.set_value_no_signal(settings_state.audio_volume("bgm") * 100.0)
-	bgm_vol_label.text = "%d%%" % roundi(bgm_vol_slider.value)
-	_switch_app_mode(app_mode)
-	print("[AdvPlayer] Opened Appreciation Modal (mode: %s)." % app_mode)
-
-
-func _close_appreciation_modal() -> void:
-	is_appreciation_open = false
-	appreciation_panel.visible = false
-	_apply_audio_channel("BGM", bgm_player)
-
-	if is_title_mode:
-		var restore_music := host != null and (host.current_bgm.to_lower() != "bgm07.mio" or not bgm_player.playing or bgm_player.stream_paused)
-		if vm != null and vm.functions.has("Title"):
-			if vm.is_halted or restore_music:
-				_start_native_title_script()
-			else:
-				host_window_layer.show()
-		elif restore_music:
-			host.play_bgm("BGM07.mio")
-	current_bgm_track_index = -1
-	bgm_play_btn.text = "▶ 播放"
-	print("[AdvPlayer] Closed Appreciation Modal.")
-
-
-func _switch_app_mode(mode: String) -> void:
-	app_mode = mode
-	if mode == "cg":
-		btn_app_cg.add_theme_color_override("font_color", Color("#61afef"))
-		if btn_app_rec != null: btn_app_rec.remove_theme_color_override("font_color")
-		btn_app_bgm.remove_theme_color_override("font_color")
-		cg_gallery_container.visible = true
-		if rec_container != null: rec_container.visible = false
-		bgm_jukebox_container.visible = false
-		_switch_cg_category(app_cg_category)
-	elif mode == "rec":
-		btn_app_cg.remove_theme_color_override("font_color")
-		if btn_app_rec != null: btn_app_rec.add_theme_color_override("font_color", Color("#61afef"))
-		btn_app_bgm.remove_theme_color_override("font_color")
-		cg_gallery_container.visible = false
-		if rec_container != null: rec_container.visible = true
-		bgm_jukebox_container.visible = false
-		_switch_rec_heroine(app_rec_heroine_index)
-	else:
-		btn_app_bgm.add_theme_color_override("font_color", Color("#61afef"))
-		btn_app_cg.remove_theme_color_override("font_color")
-		if btn_app_rec != null: btn_app_rec.remove_theme_color_override("font_color")
-		cg_gallery_container.visible = false
-		if rec_container != null: rec_container.visible = false
-		bgm_jukebox_container.visible = true
-		_update_jukebox_ui()
-
-
-func _switch_cg_category(cat_id: String) -> void:
-	app_cg_category = cat_id
-	app_cg_page = 1
-	for i in range(CG_CATEGORIES.size()):
-		var cat = CG_CATEGORIES[i]
-		if i < cg_category_buttons.size():
-			var btn := cg_category_buttons[i]
-			if cat["id"] == cat_id:
-				btn.add_theme_color_override("font_color", Color("#98c379"))
-			else:
-				btn.remove_theme_color_override("font_color")
-	_populate_cg_grid()
-
-
-func _switch_rec_heroine(heroine_idx: int) -> void:
-	app_rec_heroine_index = clampi(heroine_idx, 0, RECOLLECTION_HEROINES.size() - 1)
-	for i in range(rec_heroine_buttons.size()):
-		var btn: Button = rec_heroine_buttons[i]
-		if i == app_rec_heroine_index:
-			btn.add_theme_color_override("font_color", Color("#98c379"))
-		else:
-			btn.remove_theme_color_override("font_color")
-	_populate_rec_grid()
-
-
-func is_recollect_unlocked(flag_id: int) -> bool:
-	if app_full_unlock:
-		return true
-	if vm != null:
-		var sys_obj = vm.globals_by_name.get("sysObj", null)
-		if sys_obj is CsxVMReader.CsxInstance:
-			var rf = sys_obj.get_field("recollectFlag")
-			if rf is CsxVMReader.CsxInstance:
-				var flags = (rf as CsxVMReader.CsxInstance).get_field("flag")
-				if flags is Array:
-					var idx: int = flag_id / 32
-					var shift: int = flag_id % 32
-					if idx >= 0 and idx < flags.size():
-						var val: int = int(flags[idx]) if flags[idx] != null else 0
-						return ((val >> shift) & 1) != 0
-	return false
-
-
-func _populate_rec_grid() -> void:
-	if rec_grid == null:
-		return
-	for c in rec_grid.get_children():
-		rec_grid.remove_child(c)
-		c.queue_free()
-
-	if app_rec_heroine_index < 0 or app_rec_heroine_index >= RECOLLECTION_HEROINES.size():
-		app_rec_heroine_index = 0
-
-	var hero: Dictionary = RECOLLECTION_HEROINES[app_rec_heroine_index]
-	var scenes: Array = hero.get("scenes", [])
-	for s in scenes:
-		var card := _create_recollect_card(s, app_rec_heroine_index)
-		rec_grid.add_child(card)
-
-
-func _create_recollect_card(scene_info: Dictionary, heroine_idx: int) -> Control:
-	var vbox := VBoxContainer.new()
-	vbox.custom_minimum_size = Vector2(242, 122)
-	vbox.add_theme_constant_override("separation", 6)
-
-	var btn := TextureButton.new()
-	btn.custom_minimum_size = Vector2(242, 90)
-	btn.ignore_texture_size = false
-	btn.stretch_mode = TextureButton.STRETCH_KEEP_ASPECT_CENTERED
-
-	var is_unlocked: bool = is_recollect_unlocked(int(scene_info.get("flag", 0)))
-	var banner_name: String = str(scene_info.get("banner", ""))
-
-	if is_unlocked:
-		if tex_rec_card_normal != null: btn.texture_normal = tex_rec_card_normal
-		if tex_rec_card_focus != null: btn.texture_hover = tex_rec_card_focus
-
-		var banner_rect := TextureRect.new()
-		banner_rect.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
-		banner_rect.mouse_filter = Control.MOUSE_FILTER_IGNORE
-		banner_rect.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
-		banner_rect.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
-
-		if not banner_name.is_empty():
-			if rec_banner_cache.has(banner_name):
-				banner_rect.texture = rec_banner_cache[banner_name]
-			elif host != null:
-				var res := host.load_image(banner_name)
-				if res.get("ok", false) and res.get("texture") != null:
-					rec_banner_cache[banner_name] = res["texture"]
-					banner_rect.texture = res["texture"]
-		btn.add_child(banner_rect)
-
-		var sc_name: String = str(scene_info.get("scenario", ""))
-		btn.pressed.connect(func(): _start_scene_recollection(sc_name, heroine_idx))
-	else:
-		if tex_rec_locked != null:
-			btn.texture_normal = tex_rec_locked
-		else:
-			btn.disabled = true
-		btn.mouse_default_cursor_shape = Control.CURSOR_FORBIDDEN
-
-	vbox.add_child(btn)
-
-	var title_lbl := Label.new()
-	if is_unlocked:
-		title_lbl.text = "%s  [%s]" % [scene_info.get("title", ""), scene_info.get("scenario", "")]
-		title_lbl.add_theme_color_override("font_color", Color("#abb2bf"))
-	else:
-		title_lbl.text = "🔒 未解锁 (剧情未完成)"
-		title_lbl.add_theme_color_override("font_color", Color("#5c6370"))
-	title_lbl.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-	title_lbl.add_theme_font_size_override("font_size", 13)
-	vbox.add_child(title_lbl)
-
-	return vbox
-
-
-func _start_scene_recollection(scenario_name: String, heroine_idx: int) -> void:
-	if vm == null or not vm.functions.has("ScenarioLoop"):
-		return
-	if vm.functions.has("EnterRecollectMode"):
-		var enter_result: Dictionary = vm.call_function_sync("EnterRecollectMode", [], 1000)
-		if not _is_csx_operation_success(enter_result):
-			var enter_error := _csx_operation_error(enter_result)
-			push_error("[AdvPlayer] EnterRecollectMode failed: %s" % enter_error)
-			if message_label != null:
-				message_label.text = "[color=#e06c75]无法进入场景回想: %s[/color]" % enter_error
-			return
-
-	is_recollect_mode = true
-	recollect_exit_failed = false
-	recollect_return_tag = heroine_idx
-
-	_exit_title_to_game()
-	_close_appreciation_modal()
-
-	if host != null:
-		_reset_story_interaction_state("recollection-start")
-		host.stop_bgm()
-	if bg_rect != null:
-		bg_rect.texture = null
-	for b in bustup_rects:
-		b.visible = false
-		b.texture = null
-
-	message_label.text = ""
-	if speaker_label != null:
-		speaker_label.text = ""
-	if dialogue_box != null:
-		dialogue_box.visible = true
-
-	vm.ip = vm.functions["ScenarioLoop"]
-	vm.pending_call_args = [scenario_name]
-	vm.pending_return_ip = -1
-	vm.call_stack.clear()
-	vm.eval_stack.clear()
-	vm.is_halted = false
-	is_running = true
-	print("[AdvPlayer] Started Scene Recollection: %s (Heroine tag %d)." % [scenario_name, heroine_idx])
-
-
-func _end_scene_recollection() -> void:
-	if not is_recollect_mode:
-		return
-	if vm != null and vm.functions.has("LeaveRecollectMode"):
-		var leave_result: Dictionary = vm.call_function_sync("LeaveRecollectMode", [], 1000)
-		if not _is_csx_operation_success(leave_result):
-			recollect_exit_failed = true
-			is_running = false
-			var leave_error := _csx_operation_error(leave_result)
-			push_error("[AdvPlayer] LeaveRecollectMode failed: %s" % leave_error)
-			if message_label != null:
-				message_label.text = "[color=#e06c75]退出场景回想失败: %s[/color]" % leave_error
-			return
-	is_recollect_mode = false
-	recollect_exit_failed = false
-	is_running = false
-
-	if host != null:
-		_reset_story_interaction_state("recollection-end")
-		host.stop_bgm()
-	if bg_rect != null:
-		bg_rect.texture = null
-	for b in bustup_rects:
-		b.visible = false
-		b.texture = null
-
-	_show_title_screen()
-	_open_appreciation_modal()
-	_switch_app_mode("rec")
-	_switch_rec_heroine(recollect_return_tag)
-	print("[AdvPlayer] Finished Scene Recollection, returned to Appreciation view.")
-
-
-func _toggle_unlock_mode() -> void:
-	app_full_unlock = not app_full_unlock
-	if app_full_unlock:
-		btn_unlock_toggle.text = "🔓 全解锁: 开"
-		btn_unlock_toggle.remove_theme_color_override("font_color")
-	else:
-		btn_unlock_toggle.text = "🔒 全解锁: 关"
-		btn_unlock_toggle.add_theme_color_override("font_color", Color("#e5c07b"))
-	if app_mode == "cg":
-		_populate_cg_grid()
-	elif app_mode == "rec":
-		_populate_rec_grid()
-
-
-func _populate_cg_grid() -> void:
-	if cg_grid == null:
-		return
-
-	# Remove existing cards
-	for c in cg_grid.get_children():
-		cg_grid.remove_child(c)
-		c.queue_free()
-
-	var scenes: Array = cg_catalog.get(app_cg_category, [])
-	var per_page := 8
-	var total_pages := maxi(1, int(ceil(float(scenes.size()) / float(per_page))))
-	app_cg_page = clampi(app_cg_page, 1, total_pages)
-	cg_page_label.text = "第 %d / %d 页 (共 %d 个场景)" % [app_cg_page, total_pages, scenes.size()]
-
-	var start_idx := (app_cg_page - 1) * per_page
-	var end_idx := mini(start_idx + per_page, scenes.size())
-
-	for i in range(start_idx, end_idx):
-		var scene: Dictionary = scenes[i]
-		var card := _create_cg_card(scene)
-		cg_grid.add_child(card)
-
-
-func _create_cg_card(scene: Dictionary) -> Control:
-	var container := VBoxContainer.new()
-	container.custom_minimum_size = Vector2(170, 155)
-	container.add_theme_constant_override("separation", 6)
-
-	var btn := Button.new()
-	btn.custom_minimum_size = Vector2(170, 120)
-	btn.clip_contents = true
-
-	var thumb_rect := TextureRect.new()
-	thumb_rect.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
-	thumb_rect.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
-	thumb_rect.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
-	thumb_rect.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	btn.add_child(thumb_rect)
-
-	var first_file_ref: Dictionary = scene.get("first_file_ref", {})
-	if first_file_ref.is_empty():
-		var legacy_first_file: String = str(scene.get("first_file", ""))
-		if not legacy_first_file.is_empty():
-			first_file_ref = {"name": legacy_first_file, "archive_hint": "", "entry_index": -1}
-	var first_file := str(first_file_ref.get("name", ""))
-	var thumbnail_key := _cg_thumbnail_cache_key(first_file_ref)
-	if not first_file.is_empty():
-		var cached_thumbnail: Texture2D = cg_thumbnail_cache.get_texture(thumbnail_key)
-		if cached_thumbnail != null:
-			thumb_rect.texture = cached_thumbnail
-		elif host != null:
-			var img_res: Dictionary = host.load_image(first_file, str(first_file_ref.get("archive_hint", "")))
-			if img_res.get("ok", false) and img_res.get("image") is Image:
-				thumb_rect.texture = cg_thumbnail_cache.cache_image(thumbnail_key, img_res["image"])
-
-	btn.pressed.connect(func(): _open_cg_fullscreen(scene))
-	container.add_child(btn)
-
-	var lbl := Label.new()
-	lbl.text = "%s  (%d 差分)" % [scene.get("scene_id", ""), scene.get("files", []).size()]
-	lbl.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-	lbl.add_theme_font_size_override("font_size", 13)
-	lbl.add_theme_color_override("font_color", Color("#abb2bf"))
-	container.add_child(lbl)
-
-	return container
-
-
-func _prev_cg_page() -> void:
-	var scenes: Array = cg_catalog.get(app_cg_category, [])
-	var per_page := 8
-	var total_pages := maxi(1, int(ceil(float(scenes.size()) / float(per_page))))
-	if app_cg_page > 1:
-		app_cg_page -= 1
-		_populate_cg_grid()
-
-
-func _next_cg_page() -> void:
-	var scenes: Array = cg_catalog.get(app_cg_category, [])
-	var per_page := 8
-	var total_pages := maxi(1, int(ceil(float(scenes.size()) / float(per_page))))
-	if app_cg_page < total_pages:
-		app_cg_page += 1
-		_populate_cg_grid()
-
-
-func _open_cg_fullscreen(scene: Dictionary) -> void:
-	fullscreen_current_variants = scene.get("file_refs", [])
-	if fullscreen_current_variants.is_empty():
-		for file_name: String in scene.get("files", []):
-			fullscreen_current_variants.append({"name": file_name, "archive_hint": "", "entry_index": -1})
-	fullscreen_variant_index = 0
-	fullscreen_scene_id = scene.get("scene_id", "")
-	fullscreen_cat_name = ""
-	for cat in CG_CATEGORIES:
-		if cat["id"] == app_cg_category:
-			fullscreen_cat_name = cat["name"]
-			break
-
-	if fullscreen_current_variants.is_empty():
-		return
-
-	cg_fullscreen_panel.visible = true
-	_display_fullscreen_variant()
-	print("[AdvPlayer] Opened fullscreen CG: %s (%d variants)." % [fullscreen_scene_id, fullscreen_current_variants.size()])
-
-
-func _close_cg_fullscreen() -> void:
-	cg_fullscreen_panel.visible = false
-	fullscreen_current_variants.clear()
-
-
-func _display_fullscreen_variant() -> void:
-	if fullscreen_current_variants.is_empty() or host == null:
-		return
-	var file_ref: Dictionary = fullscreen_current_variants[fullscreen_variant_index] if fullscreen_current_variants[fullscreen_variant_index] is Dictionary else {"name": str(fullscreen_current_variants[fullscreen_variant_index]), "archive_hint": "", "entry_index": -1}
-	var file_name := str(file_ref.get("name", ""))
-	var archive_hint := str(file_ref.get("archive_hint", ""))
-	var img_res: Dictionary = host.load_image(file_name, archive_hint)
-	if img_res.get("ok", false) and img_res.get("texture") != null:
-		fullscreen_cg_rect.texture = img_res["texture"]
-
-	fullscreen_info_label.text = "【%s】 %s  (%d / %d)   [%s]" % [
-		fullscreen_cat_name,
-		fullscreen_scene_id,
-		fullscreen_variant_index + 1,
-		fullscreen_current_variants.size(),
-		file_name
-	]
-
-
-func _cg_thumbnail_cache_key(file_ref: Dictionary) -> String:
-	var archive_hint := str(file_ref.get("archive_hint", "")).replace("\\", "/").to_lower()
-	var entry_name := str(file_ref.get("name", "")).replace("\\", "/").simplify_path().to_lower()
-	var entry_index := int(file_ref.get("entry_index", -1))
-	return "%s::%s#%d" % [archive_hint, entry_name, entry_index]
-
-
-func _next_cg_variant() -> void:
-	if fullscreen_current_variants.size() <= 1:
-		return
-	fullscreen_variant_index = (fullscreen_variant_index + 1) % fullscreen_current_variants.size()
-	_display_fullscreen_variant()
-
-
-func _prev_cg_variant() -> void:
-	if fullscreen_current_variants.size() <= 1:
-		return
-	fullscreen_variant_index = (fullscreen_variant_index - 1 + fullscreen_current_variants.size()) % fullscreen_current_variants.size()
-	_display_fullscreen_variant()
-
-
-# Jukebox Functions
-func _play_jukebox_bgm(index: int) -> void:
-	if index < 0 or index >= BGM_TRACKS.size() or host == null:
-		return
-	current_bgm_track_index = index
-	var track: Dictionary = BGM_TRACKS[index]
-	host.play_bgm(track["file"])
-	bgm_play_btn.text = "⏸ 暂停"
-	_update_jukebox_ui()
-	print("[AdvPlayer] Jukebox playing: %s (%s)" % [track["title"], track["file"]])
-
-
-func _toggle_jukebox_bgm() -> void:
-	if bgm_player == null:
-		return
-	if current_bgm_track_index < 0:
-		_play_jukebox_bgm(0)
-		return
-
-	if bgm_player.stream_paused:
-		bgm_player.stream_paused = false
-		bgm_play_btn.text = "⏸ 暂停"
-	elif bgm_player.playing:
-		bgm_player.stream_paused = true
-		bgm_play_btn.text = "▶ 播放"
-	else:
-		_play_jukebox_bgm(current_bgm_track_index)
-
-
-func _stop_jukebox_bgm() -> void:
-	if host != null:
-		host.stop_bgm()
-	if bgm_player != null:
-		bgm_player.stop()
-	current_bgm_track_index = -1
-	bgm_play_btn.text = "▶ 播放"
-	_update_jukebox_ui()
-
-
-func _prev_jukebox_bgm() -> void:
-	var total := BGM_TRACKS.size()
-	var idx := (current_bgm_track_index - 1 + total) % total
-	_play_jukebox_bgm(idx)
-
-
-func _next_jukebox_bgm() -> void:
-	var total := BGM_TRACKS.size()
-	var idx := (current_bgm_track_index + 1) % total
-	_play_jukebox_bgm(idx)
-
-
-func _on_bgm_vol_changed(value: float) -> void:
-	if bgm_vol_label != null:
-		bgm_vol_label.text = "%d%%" % int(value)
-	if bgm_player != null:
-		if value <= 0.0:
-			bgm_player.volume_db = -80.0
-		else:
-			bgm_player.volume_db = linear_to_db(value / 100.0)
-
-
-func _update_jukebox_ui() -> void:
-	for i in range(bgm_track_buttons.size()):
-		var btn: Button = bgm_track_buttons[i]
-		if i == current_bgm_track_index:
-			btn.add_theme_color_override("font_color", Color("#98c379"))
-		else:
-			btn.remove_theme_color_override("font_color")
-
-	if current_bgm_track_index >= 0 and current_bgm_track_index < BGM_TRACKS.size():
-		var track: Dictionary = BGM_TRACKS[current_bgm_track_index]
-		bgm_now_playing_label.text = "正在播放: No.%02d  %s\n%s" % [
-			current_bgm_track_index + 1,
-			track["title"],
-			track["sub"]
-		]
-	else:
-		bgm_now_playing_label.text = "选择曲目以开始播放\nSelect a track to play"

@@ -12,6 +12,7 @@ func _initialize() -> void:
 func _run() -> void:
 	var game_dir := OS.get_cmdline_user_args()[0]
 	var host := Host.new(game_dir)
+	host.platform_input_events = true
 	var save_dir := TestSupport.new_save_dir("native_activation_input")
 	host.save_dir = save_dir
 	var vm := VM.new(host)
@@ -40,14 +41,11 @@ func _run() -> void:
 	if host.skip_input_pending or not sprite.is_activating:
 		_fail("Original function must clear an earlier input before waiting")
 		return
-	var player = load("res://scenes/adv_player.tscn").instantiate()
-	player.host = host
-	player.is_running = true
-	var event := InputEventKey.new()
-	event.keycode = KEY_CTRL
-	event.pressed = true
-	player._unhandled_input(event)
-	player.free()
+	# WaitUntilSpriteActive polls authored query 4, the primary button.
+	# Original input.xml maps Enter to button:0 (query 4), not Control.
+	if not _tap_primary(host):
+		_fail("Enter must be bound by the original active filter")
+		return
 	host.yield_for_sprite_activation = false
 	var steps := 0
 	while not vm.is_halted and steps < 1000:
@@ -56,7 +54,7 @@ func _run() -> void:
 			return
 		steps += 1
 	if not vm.is_halted or sprite.is_activating or sprite.transparency != 0 or vm.last_return_value != -1:
-		_fail("Control must make the original function finish the active transition")
+		_fail("Authored primary press must make the original function finish the skippable transition")
 		return
 	sprite.set_transparency(256)
 	sprite.begin_activation(5000)
@@ -71,7 +69,9 @@ func _run() -> void:
 		if not await _step_vm_cooperatively(vm, host):
 			_fail(vm.last_error)
 			return
-	host.skip_input_pending = true
+	if not _tap_primary(host):
+		_fail("Enter must still be mapped during an unskippable transition")
+		return
 	for frame in range(3):
 		host.yield_for_sprite_activation = false
 		while not vm.is_halted and not host.yield_for_sprite_activation:
@@ -93,6 +93,16 @@ func _run() -> void:
 	TestSupport.remove_test_saves(save_dir)
 	print("PASS Original animation skip input")
 	quit(0)
+
+
+func _tap_primary(host: Host) -> bool:
+	var event := InputEventKey.new()
+	event.keycode = KEY_ENTER
+	event.pressed = true
+	var accepted := host.forward_platform_input(event)
+	event.pressed = false
+	host.forward_platform_input(event)
+	return accepted
 
 
 func _fail(message: String) -> void:

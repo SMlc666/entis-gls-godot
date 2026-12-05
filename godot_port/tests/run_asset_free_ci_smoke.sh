@@ -21,32 +21,53 @@ case "$mode" in
     tests=(
       audio_host_contract
       cg_catalog_source
+      native_ui_exclusive
       host_command_queue
       host_flush_integration
       host_sprite_release_lifecycle
       host_unsupported_api
+      host_window_projection
+      mei_catchup_budget
       native_alpha_mask_contract
+      native_input_cancel
+      native_save_context
+      native_numbered_profile
+      native_profile_merge
+      native_save_writer
+      native_message_rendering
+      native_message_font_escape
       native_sprite_error_contract
+      native_bitmap_compositor
+      native_window_bitmap_readback
+      native_window_cursor
+      native_canvas_layout
       native_sprite_methods
-      native_video_fallback_shutdown
+      native_sprite_pointer_hit
+      native_texture_opacity
+      native_text_style
       portable_format_fixture
       resource_lifecycle
       resource_read_limits
+      runtime_entry
+      native_runtime_kernel
+      modal_surface_group
       save_result_contract
       save_storage_contract
       sprite_activation
       sprite_effect
       sprite_tree_contract
       thumbnail_bounds
+      test_save_cleanup
       tone_filter_native
       vfs_collision
       vm_cooperative_sleep
       vm_safety
       vm_sync_call
+      window_detach_lifecycle
     )
     ;;
   --native-codec)
-    tests=(native_codec native_shading_filter)
+    tests=(native_codec native_shading_filter native_save_writer native_numbered_profile native_profile_merge)
     ;;
   *)
     usage >&2

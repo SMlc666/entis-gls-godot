@@ -4,14 +4,14 @@ const EriMetadata = preload("res://scripts/eri_metadata.gd")
 const MAX_IMAGE_PIXELS := 64 * 1024 * 1024
 
 
-static func decode(data: PackedByteArray) -> Dictionary:
+static func decode(data: PackedByteArray, max_pixels: int = MAX_IMAGE_PIXELS) -> Dictionary:
 	var metadata := EriMetadata.inspect(data)
 	if not metadata.get("ok", false):
 		return metadata
 	if metadata["has_reference"]:
 		return {"ok": false, "error": "图片引用了底图，暂不支持合成预览。"}
 	var frame_count := int(metadata.get("frame_count", 1))
-	if int(metadata["width"]) > 32768 or int(metadata["height"]) > 32768 or int(metadata["width"]) * int(metadata["height"]) * frame_count > MAX_IMAGE_PIXELS:
+	if int(metadata["width"]) > 32768 or int(metadata["height"]) > 32768 or int(metadata["width"]) * int(metadata["height"]) * frame_count > mini(MAX_IMAGE_PIXELS, max_pixels):
 		return {"ok": false, "error": "ERI 图片尺寸超出预览上限。"}
 	var native_error := ""
 	if ClassDB.class_exists("YzkCodec"):

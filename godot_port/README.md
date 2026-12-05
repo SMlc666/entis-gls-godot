@@ -89,7 +89,11 @@ godot --headless --audio-driver Dummy --path godot_port \
   --script res://tests/vm_safety_smoke.gd
 ```
 
+真实资源回归与跨进程存读档 runner 默认在磁盘上的 `/home` 暂存隔离副本。若容器的 `/home` 是 tmpfs，请用 `Y2K_RUN_PARENT=/绝对路径` 显式选择已存在、可写的受支持磁盘目录（如 ext4）。该目录不得在仓库、原游戏目录或 `/tmp`、`/var/tmp` 内；tmpfs、overlay 和未知文件系统仍会拒绝，不会自动选用 `TMPDIR`。
+
 存档 smoke 使用独立的 `user://test_saves/` 目录，不应写入正式 `user://saves`。原始游戏归档应在涉及资源验证的操作前后保持相同 SHA-256。
+
+将已核验原版的设置单独迁入或导出时，见[原版配置迁移](docs/native-config-transfer.md)。工具只输出到新目录，不覆盖现有资料。
 
 ## 无原始游戏资源的 GitHub Actions 回归
 

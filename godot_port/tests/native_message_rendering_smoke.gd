@@ -31,18 +31,10 @@ func _run() -> void:
 	player.host_window_canvas = Control.new()
 	player.host_window_canvas.name = "TestHostWindowCanvas"
 	root.add_child(player.host_window_canvas)
-	player.message_label = RichTextLabel.new()
-	player.message_label.bbcode_enabled = true
-	root.add_child(player.message_label)
 	player.is_initialized = true
 
 	for source: String in MESSAGE_TEXTS:
 		var sprite := _message_sprite(source)
-		var root_formatted: String = player._format_native_message(sprite)
-		player.message_label.text = root_formatted
-		if not _expect(player.message_label.get_parsed_text() == source, "Root formatter did not preserve literal text %s: %s" % [source, player.message_label.get_parsed_text()]):
-			quit(1)
-			return
 		var nested_label := RichTextLabel.new()
 		nested_label.bbcode_enabled = true
 		var nested_formatted: String = player._format_host_message(sprite, nested_label)
@@ -64,7 +56,10 @@ func _run() -> void:
 		return
 	fade_label.free()
 
-	if not _test_root_outline(player):
+	if not _test_caret_layout(player):
+		quit(1)
+		return
+	if not _test_fade_uses_host_timeline(player):
 		quit(1)
 		return
 	if not _test_nested_outline_and_reuse(player):
@@ -86,24 +81,100 @@ func _message_sprite(text: String) -> CsxHostClass.HostSprite:
 	return sprite
 
 
-func _test_root_outline(player: Node) -> bool:
-	var sprite := _message_sprite("outline")
-	player.is_title_mode = false
-	sprite.font_bordering = false
-	player._on_message_output(sprite)
-	if not _expect(player.message_label.get_theme_constant("outline_size") == 0, "Root outline should start disabled"):
+func _test_caret_layout(player: Node) -> bool:
+	var sprite := _message_sprite("")
+	sprite.size = Vector2i(320, 140)
+	sprite.message_style["arrange"] = {"line_height": 30}
+	sprite.message_char_speed_ms = 20
+	sprite.output_message("Alpha [Beta]!")
+	var first := sprite.get_message_cursor_pos()
+	player._sync_host_sprite(sprite, player.host_window_canvas, {}, false)
+	var wrapper := player.host_sprite_controls[sprite.get_instance_id()] as Control
+	var label := wrapper.get_node("NativeText") as RichTextLabel
+	if not _expect(sprite.message_visible_count == 0 and first.x > 0 and first.y == 0, "A synchronous caret is required before the first reveal tick"):
 		return false
-	sprite.font_bordering = true
-	player._on_message_output(sprite)
-	if not _expect(player.message_label.get_theme_constant("outline_size") == 2, "Root false-to-true border change was not applied"):
+	label.visible_characters = -1
+	if not _expect(absi(label.get_content_width() - first.x) <= 1, "The measured end must match the projected text width including literal brackets"):
 		return false
-	sprite.font_bordering = false
-	player._on_message_output(sprite)
-	if not _expect(player.message_label.get_theme_constant("outline_size") == 0, "Root true-to-false border change was not applied"):
+	sprite.output_message("Alpha [Beta]!\n尾")
+	var new_line := sprite.get_message_cursor_pos()
+	if not _expect(new_line.x > 0 and new_line.x < first.x and absi(new_line.y - 30) <= 1, "Explicit CJK tail line needs its own logical caret and authored line height"):
 		return false
-	sprite.message_style = {"id": MESSAGE_STYLE_ID, "font": {"size": "25"}}
-	player._on_message_output(sprite)
-	return _expect(player.message_label.get_theme_font_size("normal_font_size") == 25, "Root style-only change was not applied")
+	sprite.size.x = 48
+	sprite.output_message("Alpha [Beta]! More words.")
+	var wrapped := sprite.get_message_cursor_pos()
+	player._sync_host_sprite(sprite, player.host_window_canvas, {}, false)
+	label.visible_characters = -1
+	var last := label.get_line_count() - 1
+	if not _expect(last >= 1 and absi(label.get_line_width(last) - wrapped.x) <= 1 and absi(label.get_line_offset(last) - wrapped.y) <= 1,
+		"Wrapped caret must agree with projected final line: caret=%s line=%d width=%d offset=%d" % [wrapped, last, label.get_line_width(last), label.get_line_offset(last)]):
+		return false
+	sprite.move_message_cursor_pos(3, 7)
+	sprite.flush_message()
+	if not _expect(sprite.get_message_cursor_pos() == Vector2i(3, 7), "Explicit MoveCursorPos survives a reveal flush"):
+		return false
+	sprite.clear_message()
+	if not _expect(sprite.get_message_cursor_pos() == Vector2i.ZERO, "Clearing a message resets its insertion point"):
+		return false
+	sprite.size = Vector2i(320, 140)
+	sprite.move_message_cursor_pos(0, 37)
+	sprite.output_message("Body")
+	sprite.message_style = {"id": "ID_FONT_NAME", "font": {"size": 24}}
+	sprite.move_message_cursor_pos(5, 6)
+	sprite.output_message("Speaker")
+	player._sync_host_sprite(sprite, player.host_window_canvas, {}, false)
+	var retained := wrapper.get_node_or_null("NativeTextRuns") as Control
+	if not _expect(sprite.message_retained_runs.size() == 1 and retained != null and retained.get_child_count() == 1,
+		"A new positioned output retains the earlier draw on the same message surface"):
+		return false
+	var prior := retained.get_child(0) as RichTextLabel
+	if not _expect(prior.position == Vector2(0, 37) and prior.text == "Body" and prior.get_theme_font_size("normal_font_size") == 18
+		and label.position == Vector2(5, 6) and label.get_theme_font_size("normal_font_size") == 24,
+		"Retained output must keep its own position and authored font when the next run changes style"):
+		return false
+	sprite.clear_message()
+	player._sync_host_sprite(sprite, player.host_window_canvas, {}, false)
+	return _expect(not wrapper.has_node("NativeTextRuns") and label.position == Vector2.ZERO, "Clearing a page retires all positioned runs")
+
+
+func _test_fade_uses_host_timeline(player: Node) -> bool:
+	var sprite := _message_sprite("scene already showing")
+	sprite.message_char_speed_ms = 30
+	sprite.message_fade_ms = 90
+	sprite.output_message(sprite.text_content)
+	sprite.advance_message(75.0)
+	var replacement_label := RichTextLabel.new()
+	replacement_label.bbcode_enabled = true
+	var first_label := RichTextLabel.new()
+	first_label.bbcode_enabled = true
+	first_label.text = player._format_host_message(sprite, first_label)
+	replacement_label.text = player._format_host_message(sprite, replacement_label)
+	var passes := true
+	for label: RichTextLabel in [first_label, replacement_label]:
+		var x := CharFXTransform.new()
+		x.env = {"interval_ms": 30, "fade_ms": 90}
+		x.relative_index = 1
+		x.elapsed_time = 0.001
+		x.color = Color(1.0, 1.0, 1.0, 0.8)
+		var effect: RichTextEffect = label.custom_effects[0]
+		effect.call("_process_custom_fx", x)
+		if not _expect(is_equal_approx(x.color.a, 0.4), "A new message label must not restart a half-faded original glyph (alpha=%f)" % x.color.a):
+			passes = false
+	sprite.advance_message(22.5)
+	var next := CharFXTransform.new()
+	next.env = {"interval_ms": 30, "fade_ms": 90}
+	next.relative_index = 1
+	next.color = Color(1.0, 1.0, 1.0, 0.8)
+	replacement_label.custom_effects[0].call("_process_custom_fx", next)
+	if not _expect(is_equal_approx(next.color.a, 0.6), "Existing glyph effect must advance with HostSprite even without reformatting"):
+		passes = false
+	var sprite_ref: WeakRef = weakref(sprite)
+	sprite = null
+	if not _expect(sprite_ref.get_ref() == null, "Text projection must not own the faded HostSprite"):
+		passes = false
+	replacement_label.free()
+	first_label.free()
+	return passes
 
 
 func _test_nested_outline_and_reuse(player: Node) -> bool:

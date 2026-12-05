@@ -10,7 +10,23 @@ func _initialize() -> void:
 	var window = CsxHostClass.HostWindow.new(host)
 	var other_window = CsxHostClass.HostWindow.new(host)
 	var scope: int = host.begin_command_scope("flush-integration-smoke")
-	host.is_waiting_input = true
+	if host.push_command("INVALID_SCOPE_SENTINEL", "", 0, 0, null, window, -2) or host.pending_command_count() != 0:
+		_fail(host, vm, "Only the documented -1 scope sentinel is implicitly current")
+		return
+	# Reproduce a native empty advance poll, not a manually toggled flag.
+	if window.get_joy_button_pushed(1, 0) != 0 or not host.is_waiting_input:
+		_fail(host, vm, "The active window's empty poll should wait")
+		return
+	if not host.push_command("ID_BACKGROUND", "", 0, 0, null, other_window, scope):
+		_fail(host, vm, "The other live window's command should still be queued")
+		return
+	if not host.is_waiting_input or host.has_pending_commands_for_window(window.get_instance_id()):
+		_fail(host, vm, "A background window command must not wake the window waiting on input")
+		return
+	if not host.has_pending_commands_for_window(other_window.get_instance_id()):
+		_fail(host, vm, "The background command should remain visible to its own window")
+		return
+	host.flush_window_commands(other_window.get_instance_id())
 	if not host.push_command("ID_TEST", "ID_TEST_FULL", 4, 9, Vector2i(17, 23), window, scope):
 		_fail(host, vm, "Host rejected command before FlushCommandQueue")
 		return
@@ -18,15 +34,37 @@ func _initialize() -> void:
 		_fail(host, vm, "Accepted Host command must wake the project scheduler and remain queued")
 		return
 
-	# This records the current port policy only. Native FlushCommandQueue semantics
-	# are still unknown and must not be inferred from this self-runtime test.
 	var flush_result: Variant = vm._dispatch_window_method(window, "FlushCommandQueue", [0])
-	if flush_result != 0 or host.pending_command_count() != 1:
-		_fail(host, vm, "Current VM-to-Host dispatch policy should preserve a completed queued UI command")
+	if flush_result != 0 or host.pending_command_count() != 0:
+		_fail(host, vm, "Disabled FlushCommandQueue should clear the target window")
 		return
-
+	if host.push_command("BLOCKED", "", 0, 0, null, window, scope):
+		_fail(host, vm, "A post-flush callback must not enqueue while the target is disabled")
+		return
+	if not host.push_command("OTHER", "", 0, 0, null, other_window, scope):
+		_fail(host, vm, "An unrelated window must remain enabled")
+		return
+	vm._dispatch_window_method(window, "FlushCommandQueue", [-1])
+	if host.pending_command_count() != 1 or not host.has_pending_commands_for_window(other_window.get_instance_id()):
+		_fail(host, vm, "Re-enabling target must preserve other-window events")
+		return
+	host.flush_window_commands(other_window.get_instance_id())
+	window.suspend_command_ingress_until_poll()
+	vm._dispatch_window_method(window, "FlushCommandQueue", [-1])
+	if window.accepts_command_ingress() or not other_window.accepts_command_ingress():
+		_fail(host, vm, "Intermediate flush must not unlock a returning UI or block other windows")
+		return
+	if vm._dispatch_window_method(window, "GetCommand", [null, 0, -1]) != 0 or not window.accepts_command_ingress():
+		_fail(host, vm, "The next authored poll must unlock that window even without an event")
+		return
+	if not host.push_command("ID_TEST", "ID_TEST_FULL", 4, 9, Vector2i(17, 23), window, scope):
+		_fail(host, vm, "An enabled window must accept a new command")
+		return
 	var command = CsxVMReader.CsxInstance.new("Command")
-	var get_result: Variant = vm._dispatch_window_method(window, "GetCommand", [command])
+	if vm._dispatch_window_method(window, "GetCommand", [command, 0, 0]) != 1 or host.pending_command_count() != 1 or command.get_field("strID") != "ID_TEST":
+		_fail(host, vm, "A zero final argument peeks without dequeueing")
+		return
+	var get_result: Variant = vm._dispatch_window_method(window, "GetCommand", [command, 0, -1])
 	if get_result != 1 or host.pending_command_count() != 0:
 		_fail(host, vm, "HostWindow GetCommand should consume the queued event exactly once")
 		return
@@ -80,8 +118,18 @@ func _initialize() -> void:
 	input_filter.open_filter(0, other_window)
 	host.is_waiting_input = false
 	var direct_other_window_poll: Variant = vm._dispatch_input_filter_method(input_filter, "GetJoyButtonPushed", [1, 0])
-	if direct_other_window_poll != 0 or not host.is_waiting_input or not host.is_native_command_dispatch_pending(window_id):
-		_fail(host, vm, "Direct HostInputFilter polling must not let another window's pending dispatch suppress this window's input wait")
+	if direct_other_window_poll != 0 or host.is_waiting_input or not host.is_native_command_dispatch_pending(window_id):
+		_fail(host, vm, "A non-Story direction poll must not park the scheduler or touch another window's pending dispatch")
+		return
+	vm.call_stack.append(CsxVMReader.StackFrame.new("AdvScreen::hitret"))
+	var authored_story_poll: Variant = vm._dispatch_input_filter_method(input_filter, "GetJoyButtonPushed", [1, 0])
+	if authored_story_poll != 0 or host.is_waiting_input:
+		_fail(host, vm, "An empty authored Story poll waits at the loop boundary, not before shortcut checks")
+		return
+	vm._commit_idle_input_boundary()
+	vm.call_stack.clear()
+	if not host.is_waiting_input or not host.is_native_command_dispatch_pending(window_id):
+		_fail(host, vm, "Story may park at its boundary without consuming a different window's dispatch")
 		return
 	input_filter.close_filter()
 	host.is_waiting_input = false
@@ -109,7 +157,7 @@ func _initialize() -> void:
 
 	vm.shutdown_runtime()
 	host.shutdown_runtime()
-	print("PASS VM HostWindow dispatch push -> FlushCommandQueue -> GetCommand integration (self-runtime policy; not native parity)")
+	print("PASS VM HostWindow dispatch push -> FlushCommandQueue -> GetCommand integration (scoped flush/enable and peek/pop)")
 	quit(0)
 
 
