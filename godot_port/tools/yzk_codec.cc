@@ -20,6 +20,7 @@
 #include "algo/str.h"
 #include "dec/entis/common/erisan_decoder.h"
 #include "codec/defined_integer.h"
+#include "codec/entis_gamma.h"
 #include "codec/mei_legacy_math.h"
 #include "codec/erisan_literal_encoder.h"
 #include "dec/entis/audio/common.h"
@@ -120,24 +121,12 @@ private:
     size_t bit_ = 0;
 };
 
-bool mei_gamma(MeiBitReader &bits, uint32_t &value) {
-    uint32_t bit = 0;
-    if (!bits.read(1, bit)) return false;
-    if (!bit) { value = 1; return true; }
-    uint32_t base = 2, code = 0;
-    for (unsigned n = 0; n < 31; ++n) {
-        if (!bits.read(1, bit)) return false;
-        code = (code << 1) | bit;
-        if (!bits.read(1, bit)) return false;
-        if (!bit) { value = code + base; return true; }
-        if (base > (UINT32_MAX >> 1)) return false;
-        base <<= 1;
-    }
-    return false;
+bool mei_gamma(MeiBitReader &bits, uint32_t limit, uint32_t &value) {
+    return yzk::read_entis_gamma([&](uint32_t &bit) { return bits.read(1, bit); }, limit, value);
 }
 
 bool mei_huffman(MeiBitReader &bits, au::dec::entis::common::HuffmanTree &tree,
-    bool gamma_escape, int &value) {
+    uint32_t gamma_limit, int &value) {
     using namespace au::dec::entis::common;
     if (tree.escape != HuffmanNodes::Null) {
         int entry = HuffmanNodes::Root;
@@ -154,8 +143,8 @@ bool mei_huffman(MeiBitReader &bits, au::dec::entis::common::HuffmanTree &tree,
         if (code != HuffmanFlags::Escape) { value = static_cast<int>(code); return true; }
     }
     uint32_t raw = 0;
-    if (gamma_escape) {
-        if (!mei_gamma(bits, raw)) return false;
+    if (gamma_limit) {
+        if (!mei_gamma(bits, gamma_limit, raw)) return false;
     } else if (!bits.read(8, raw)) return false;
     value = static_cast<int>(raw);
     tree.add_new_entry(value);
@@ -174,18 +163,16 @@ bool mei_gamma_bytes(MeiBitReader &bits, size_t count, std::vector<int8_t> &deco
     size_t cursor = 0;
     while (cursor < decoded.size()) {
         uint32_t run = 0;
-        if (!mei_gamma(bits, run) || run == 0) {
+        if (!mei_gamma(bits, static_cast<uint32_t>(decoded.size() - cursor), run)) {
             error = "First MEI frame gamma-coded run is invalid.";
             return false;
         }
-        const size_t run_size = std::min<size_t>(run, decoded.size() - cursor);
         if (zero_run) {
-            cursor += run_size;
+            cursor += run;
         } else {
-            for (size_t i = 0; i < run_size; ++i) {
+            for (size_t i = 0; i < run; ++i) {
                 uint32_t sign = 0, magnitude = 0;
-                if (!bits.read(1, sign) || !mei_gamma(bits, magnitude)
-                    || magnitude == 0 || magnitude > 128) {
+                if (!bits.read(1, sign) || !mei_gamma(bits, sign ? 128U : 127U, magnitude)) {
                     error = "First MEI frame gamma-coded value is invalid.";
                     return false;
                 }
@@ -225,7 +212,7 @@ bool decode_mei_i_frame_coefficients(const uint8_t *frame, size_t frame_size,
     HuffmanTree initial_tree;
     for (uint8_t &item : quantization) {
         int symbol = 0;
-        if (!mei_huffman(bits, initial_tree, false, symbol) || symbol < 0 || symbol > 255) {
+        if (!mei_huffman(bits, initial_tree, 0, symbol) || symbol < 0 || symbol > 255) {
             error = "First MEI frame quantization table is truncated.";
             return false;
         }
@@ -246,26 +233,21 @@ bool decode_mei_i_frame_coefficients(const uint8_t *frame, size_t frame_size,
     HuffmanTree data_tree, length_tree;
     coefficients.clear();
     coefficients.reserve(total);
-    size_t pending_zeros = 0;
     while (coefficients.size() < total) {
-        if (pending_zeros) {
-            const size_t count = std::min(pending_zeros, total - coefficients.size());
-            coefficients.insert(coefficients.end(), count, 0);
-            pending_zeros -= count;
-            continue;
-        }
         int symbol = 0;
-        if (!mei_huffman(bits, data_tree, false, symbol) || symbol < 0 || symbol > 255) {
+        if (!mei_huffman(bits, data_tree, 0, symbol) || symbol < 0 || symbol > 255) {
             error = "First MEI frame ERINA coefficient stream is truncated.";
             return false;
         }
         if (symbol == 0) {
             int run = 0;
-            if (!mei_huffman(bits, length_tree, true, run) || run <= 0 || static_cast<size_t>(run) > total) {
+            const size_t remaining = total - coefficients.size();
+            if (!mei_huffman(bits, length_tree, static_cast<uint32_t>(remaining), run)
+                || run <= 0 || static_cast<size_t>(run) > remaining) {
                 error = "First MEI frame ERINA zero run is invalid.";
                 return false;
             }
-            pending_zeros = static_cast<size_t>(run);
+            coefficients.insert(coefficients.end(), static_cast<size_t>(run), 0);
         } else {
             coefficients.push_back(yzk::wrap_s8(symbol));
         }
@@ -918,10 +900,25 @@ bool validate_mei_size(
     }
     const auto *file_info = find_unique_section(sections.header, "FileHdr");
     const auto *image_info = find_unique_section(sections.header, "ImageInf");
+    if (!file_info || !image_info || file_info->size < 20 || image_info->size < 68) {
+        error = "MEI FileHdr or ImageInf metadata is missing, duplicate, or truncated.";
+        return false;
+    }
+    // The official writer omits SoundInf and all sound chunks on video-only
+    // movies. Its FileHdr EFH_CONTAIN_WAVE bit remains clear in that case.
+    constexpr uint32_t kContainsWave = 0x100;
+    const size_t sound_headers = std::count_if(sections.header.begin(), sections.header.end(),
+        [](const SectionRange &section) { return section.name == "SoundInf"; });
     const auto *sound_info = find_unique_section(sections.header, "SoundInf");
-    if (!file_info || !image_info || !sound_info
-        || file_info->size < 20 || image_info->size < 68 || sound_info->size < 40) {
-        error = "MEI FileHdr, ImageInf, or SoundInf metadata is missing, duplicate, or truncated.";
+    if (sound_headers > 1 || (sound_info && sound_info->size < 40)) {
+        error = "MEI SoundInf metadata is duplicate or truncated.";
+        return false;
+    }
+    if (!sound_info
+        && ((read_u32_le(data + file_info->offset + 4) & kContainsWave) != 0
+            || std::any_of(sections.stream.begin(), sections.stream.end(),
+                [](const SectionRange &section) { return section.name == "SoundStm"; }))) {
+        error = "MEI declares audio but has no SoundInf metadata.";
         return false;
     }
     const uint8_t *image = data + image_info->offset;
@@ -956,10 +953,19 @@ bool validate_mei_size(
     }
     duration_ms = read_u32_le(data + file_info->offset + 16);
     declared_frames = read_u32_le(data + file_info->offset + 12);
-    channels = read_u32_le(data + sound_info->offset + 12);
-    sample_rate = read_u32_le(data + sound_info->offset + 16);
-    declared_samples = read_u32_le(data + sound_info->offset + 28);
-    bits_per_sample = read_u32_le(data + sound_info->offset + 36);
+    if (sound_info) {
+        channels = read_u32_le(data + sound_info->offset + 12);
+        sample_rate = read_u32_le(data + sound_info->offset + 16);
+        declared_samples = read_u32_le(data + sound_info->offset + 28);
+        bits_per_sample = read_u32_le(data + sound_info->offset + 36);
+        if (declared_samples == 0 || channels == 0
+            || (bits_per_sample != 8 && bits_per_sample != 16 && bits_per_sample != 24 && bits_per_sample != 32)
+            || declared_samples > kMaxCodecOutputBytes / channels / (bits_per_sample / 8)) {
+            error = "MEI declares invalid audio parameters.";
+            return false;
+        }
+        if (!validate_mio_size(data, sections, error, audio_estimate)) return false;
+    }
     frame_records.clear();
     for (const SectionRange &section : sections.stream) {
         if (section.name != "ImageFrm" && section.name != "DiffeFrm") continue;
@@ -985,13 +991,10 @@ bool validate_mei_size(
         frame_records.push_back(std::move(record));
     }
     if (frame_records.empty() || frame_records.size() > kMaxSectionCount || declared_frames == 0
-        || declared_frames > kMaxSectionCount || declared_samples == 0 || channels == 0
-        || (bits_per_sample != 8 && bits_per_sample != 16 && bits_per_sample != 24 && bits_per_sample != 32)
-        || declared_samples > kMaxCodecOutputBytes / channels / (bits_per_sample / 8)) {
+        || declared_frames > kMaxSectionCount) {
         error = "MEI has no frames or an invalid declared frame count.";
         return false;
     }
-    if (!validate_mio_size(data, sections, error, audio_estimate)) return false;
     // The three bounded parser tables are destroyed after indexing. The
     // persistent index keeps frame records and decoded audio chunk ranges.
     metadata_estimate_bytes = static_cast<uint64_t>(frame_records.capacity()) * sizeof(MeiFrameRecord)
@@ -1198,6 +1201,11 @@ class YzkCodec final : public RefCounted {
         const uint64_t input_size = input_bytes;
         const uint64_t expected_audio_bytes = static_cast<uint64_t>(index.declared_samples)
             * index.channels * (index.bits_per_sample / 8);
+        const uint64_t video_live = frame_bytes(index) * 6
+            + coefficient_bytes(index) * 4
+            + static_cast<uint64_t>(index.frames.size()) * 512;
+        if (index.channels == 0)
+            return input_size + index.metadata_estimate_bytes + video_live;
         const uint64_t copy_phase = input_size * 3 + index.metadata_estimate_bytes;
 
         // Header and Stream readers are sequential; their larger visited
@@ -1219,9 +1227,6 @@ class YzkCodec final : public RefCounted {
         const uint64_t decoder_scratch = audio.transformation == 0x03020000U
             ? audio.max_decoded_chunk_bytes * 2
             : audio.max_decoded_chunk_bytes * 8 + kMeiDctFixedScratchBytes;
-        const uint64_t video_live = frame_bytes(index) * 6
-            + coefficient_bytes(index) * 4
-            + static_cast<uint64_t>(index.frames.size()) * 512;
         const uint64_t decode_phase = input_size * 2 + index.metadata_estimate_bytes
             + compressed_live + aggregate_audio + decoder_scratch
             + expected_audio_bytes + video_live;
@@ -1555,34 +1560,34 @@ Dictionary YzkCodec::decode_mei(const PackedByteArray &input) const {
             static_cast<size_t>(input.size()), index);
         if (estimated_working_set > kMaxMeiWorkingSetBytes)
             return codec_failure("MEI estimated live working set would exceed the 256 MiB session budget.");
-        // MEI and MIO share SoundInf/SoundStm coding. Adapt only an owned copy
-        // of the private container signature. MemoryByteStream deep-copies
-        // that bstr, so release the intermediate encoded copy before decoding
-        // chunks; the input, encoded bstr, and stream copy coexist only during
-        // this short copy phase.
-        std::unique_ptr<au::io::BaseByteStream> mio_stream;
-        {
-            au::bstr encoded = copy_input(input);
-            static constexpr char mio_title[] = "Music Interleaved and Orthogonal";
-            static_assert(sizeof(mio_title) - 1 == 32);
-            std::memcpy(encoded.get<char>() + 16, mio_title, sizeof(mio_title) - 1);
-            mio_stream = std::make_unique<au::io::MemoryByteStream>(encoded);
+        PackedByteArray samples;
+        if (channels != 0) {
+            // MEI and MIO share SoundInf/SoundStm coding. Adapt only an owned copy
+            // of the private container signature. MemoryByteStream deep-copies
+            // that bstr, so release the intermediate encoded copy before decoding
+            // chunks; the input, encoded bstr, and stream copy coexist only during
+            // this short copy phase.
+            std::unique_ptr<au::io::BaseByteStream> mio_stream;
+            {
+                au::bstr encoded = copy_input(input);
+                static constexpr char mio_title[] = "Music Interleaved and Orthogonal";
+                static_assert(sizeof(mio_title) - 1 == 32);
+                std::memcpy(encoded.get<char>() + 16, mio_title, sizeof(mio_title) - 1);
+                mio_stream = std::make_unique<au::io::MemoryByteStream>(encoded);
+            }
+            au::io::File file("input.mio", std::move(mio_stream));
+            au::dec::entis::MioAudioDecoder decoder;
+            au::Logger logger;
+            logger.mute();
+            const au::res::Audio audio = decoder.decode(logger, file);
+            if (audio.samples.empty() || audio.samples.size() != index.audio_estimate.decoded_audio_bytes
+                || audio.samples.size() > kMaxCodecOutputBytes
+                || expected_audio_bytes != index.audio_estimate.declared_audio_bytes
+                || audio.channel_count != channels || audio.sample_rate != sample_rate
+                || audio.bits_per_sample != bits_per_sample)
+                return codec_failure("Decoded MEI audio is outside the supported bounds.");
+            samples = pack_declared_mio_pcm(audio, index.audio_estimate);
         }
-        au::io::File file("input.mio", std::move(mio_stream));
-        au::dec::entis::MioAudioDecoder decoder;
-        au::Logger logger;
-        logger.mute();
-        const au::res::Audio audio = decoder.decode(logger, file);
-        if (audio.samples.empty() || audio.samples.size() != index.audio_estimate.decoded_audio_bytes
-            || audio.samples.size() > kMaxCodecOutputBytes
-            || expected_audio_bytes != index.audio_estimate.declared_audio_bytes
-            || audio.channel_count != channels || audio.sample_rate != sample_rate
-            || audio.bits_per_sample != bits_per_sample)
-            return codec_failure("Decoded MEI audio is outside the supported bounds.");
-        const uint64_t actual_working_set = estimate_mei_open_working_set(
-            static_cast<size_t>(input.size()), index);
-        if (actual_working_set > kMaxMeiWorkingSetBytes)
-            return codec_failure("MEI estimated live working set would exceed the 256 MiB session budget.");
         std::vector<int8_t> first_frame_coefficients;
         std::array<uint8_t, 128> first_frame_quantization{};
         std::vector<int8_t> first_frame_operations, first_frame_motion_flags, first_frame_motion_vectors;
@@ -1601,7 +1606,6 @@ Dictionary YzkCodec::decode_mei(const PackedByteArray &input) const {
                 first_frame_min_luma, first_frame_max_luma, video_error,
                 false, nullptr, nullptr, nullptr, nullptr, false,
                 first_frame.operation_flags, 0, &first_frame_reference_rgba);
-        const PackedByteArray samples = pack_declared_mio_pcm(audio, index.audio_estimate);
         Dictionary result;
         result["ok"] = true;
         result["width"] = static_cast<int64_t>(width);
@@ -1630,7 +1634,8 @@ Dictionary YzkCodec::decode_mei(const PackedByteArray &input) const {
         result["channels"] = static_cast<int64_t>(channels);
         result["sample_rate"] = static_cast<int64_t>(sample_rate);
         result["bits_per_sample"] = static_cast<int64_t>(bits_per_sample);
-        result["pcm_encoding"] = bits_per_sample == 8 ? "pcm_u8" : "pcm_s16le";
+        result["has_audio"] = channels != 0;
+        result["pcm_encoding"] = channels == 0 ? "" : (bits_per_sample == 8 ? "pcm_u8" : "pcm_s16le");
         result["audio_data"] = samples;
         result["first_frame_entropy_decoded"] = first_frame_entropy_decoded;
         result["first_frame_decoded"] = first_frame_decoded;
