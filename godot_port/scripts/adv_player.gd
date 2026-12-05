@@ -183,11 +183,7 @@ var tex_sound_on_normal: Texture2D
 var tex_sound_on_checked: Texture2D
 var tex_sound_on_focus: Texture2D
 
-# Backlog UI Nodes
-var backlog_panel: PanelContainer
-var backlog_scroll: ScrollContainer
-var backlog_vbox: VBoxContainer
-var is_backlog_open: bool = false
+
 
 # Diagnostics for an authored UI feature unavailable in the current context.
 var last_missing_native_surface := ""
@@ -529,71 +525,6 @@ func _build_video_player() -> void:
 	add_child(mei_audio_player)
 
 
-func _build_backlog_ui() -> void:
-	backlog_panel = PanelContainer.new()
-	backlog_panel.name = "BacklogPanel"
-	backlog_panel.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
-	backlog_panel.visible = false
-	backlog_panel.mouse_filter = Control.MOUSE_FILTER_STOP
-
-	var backdrop_style := StyleBoxFlat.new()
-	backdrop_style.bg_color = Color(0.02, 0.03, 0.05, 0.82)
-	backlog_panel.add_theme_stylebox_override("panel", backdrop_style)
-	add_child(backlog_panel)
-
-	var center_root := Control.new()
-	center_root.name = "BacklogCenterRoot"
-	center_root.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
-	center_root.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	backlog_panel.add_child(center_root)
-
-	var win_box := Control.new()
-	win_box.name = "BacklogWindowBox"
-	win_box.anchor_left = 0.5
-	win_box.anchor_right = 0.5
-	win_box.anchor_top = 0.5
-	win_box.anchor_bottom = 0.5
-	win_box.offset_left = -350.0
-	win_box.offset_right = 351.0
-	win_box.offset_top = -252.0
-	win_box.offset_bottom = 252.0
-	win_box.custom_minimum_size = Vector2(701, 504)
-	win_box.size = Vector2(701, 504)
-	center_root.add_child(win_box)
-
-	var bg_rect := TextureRect.new()
-	bg_rect.name = "BacklogBg"
-	bg_rect.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
-	bg_rect.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
-	bg_rect.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
-	bg_rect.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	win_box.add_child(bg_rect)
-
-	var close_btn := Button.new()
-	close_btn.name = "BacklogCloseBtn"
-	close_btn.text = "✕"
-	close_btn.position = Vector2(665, 8)
-	close_btn.size = Vector2(28, 28)
-	close_btn.flat = true
-	close_btn.add_theme_font_size_override("font_size", 16)
-	close_btn.pressed.connect(_toggle_backlog)
-	win_box.add_child(close_btn)
-
-	backlog_scroll = ScrollContainer.new()
-	backlog_scroll.name = "BacklogScroll"
-	backlog_scroll.position = Vector2(24, 18)
-	backlog_scroll.size = Vector2(650, 468)
-	backlog_scroll.follow_focus = true
-	win_box.add_child(backlog_scroll)
-
-	backlog_vbox = VBoxContainer.new()
-	backlog_vbox.name = "BacklogVBox"
-	backlog_vbox.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	backlog_vbox.add_theme_constant_override("separation", 14)
-	backlog_scroll.add_child(backlog_vbox)
-
-
-
 func _setup_audio() -> void:
 	bgm_player = AudioStreamPlayer.new()
 	bgm_player.name = "BgmPlayer"
@@ -888,10 +819,9 @@ func _gui_input(event: InputEvent) -> void:
 		return
 	if event is InputEventMouseButton and event.pressed:
 		if event.button_index == MOUSE_BUTTON_WHEEL_UP:
-			if not is_backlog_open:
-				_toggle_backlog()
-				accept_event()
-				return
+			_request_native_history()
+			accept_event()
+			return
 		elif event.button_index == MOUSE_BUTTON_RIGHT:
 			if is_backlog_open:
 				_toggle_backlog()

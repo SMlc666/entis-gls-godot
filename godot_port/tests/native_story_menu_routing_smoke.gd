@@ -107,7 +107,7 @@ func _run() -> void:
 	if player.is_config_open or player.config_panel != null or player.find_child("SaveLoadPanel", true, false) != null:
 		await _finish("Project Config/Save/Load fallback opened over the native %s modal" % command)
 		return
-	if player.is_backlog_open or player.backlog_panel != null:
+	if player.find_child("BacklogPanel", true, false) != null:
 		await _finish("Original Story menus must not stack a Godot backlog")
 		return
 	# Let the native opener finish activation and flush input before tapping.
