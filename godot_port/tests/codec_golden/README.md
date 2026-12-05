@@ -1,6 +1,6 @@
 # Independent codec compatibility witnesses
 
-For broader independently qualified outputs, see the [full ERI sweep](ERI_WITNESS.md), [full MIO sweep](FULL_SWEEP.md), and [full legacy Win32 MEI playback comparison](VIDEO_WITNESS.md). The earlier CLI sample below is retained as independent historical evidence.
+For broader independently qualified outputs, see the [full ERI sweep](ERI_WITNESS.md), [full MIO sweep](FULL_SWEEP.md), and [full legacy Win32 MEI playback comparison](VIDEO_WITNESS.md). See [separate backup and format variants](FORMAT_VARIANTS.md) for the original unmodified archive and independently encoded normal PCM8/PCM16 material. The earlier CLI sample below is retained as independent historical evidence.
 
 These tests use original, privately held game resources in place. They do not
 download assets, change the originals, run a game's executable, or ship an

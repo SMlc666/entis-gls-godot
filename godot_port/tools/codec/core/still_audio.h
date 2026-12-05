@@ -12,8 +12,9 @@ struct AudioFormat {
     std::uint32_t bits_per_sample = 0;
 };
 
-// Pixels are row-major straight RGBA8. PCM keeps the decoder's original
-// sample width, byte order, and channel ordering.
+// Pixels are row-major straight RGBA8. Audio returns interleaved native
+// bytes: unsigned PCM8 for 8 bits, signed little-endian PCM for 16 bits.
+// Playback adapters convert signedness only when their backend requires it.
 Result<EriDecodeShape> decode_eri(ByteView input, AllocateOutput output) noexcept;
 // The _into form writes each declared chunk directly into one output
 // allocation. The consuming form stages a contiguous PCM buffer.

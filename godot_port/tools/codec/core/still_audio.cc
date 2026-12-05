@@ -59,8 +59,7 @@ Result<AudioFormat> decode_mio_into(ByteView input, AllocateOutput output) noexc
     if (audio.samples.empty() || audio.samples.size() != preflight.value.decoded_audio_bytes
         || audio.channel_count == 0 || audio.channel_count > 8
         || audio.sample_rate < 8000 || audio.sample_rate > 384000
-        || (audio.bits_per_sample != 8 && audio.bits_per_sample != 16
-            && audio.bits_per_sample != 24 && audio.bits_per_sample != 32))
+        || audio.bits_per_sample != preflight.value.pcm_bytes_per_sample * 8)
         return {{}, {ErrorCode::invalid_input, "Decoded MIO audio is outside the supported bounds."}};
     const auto written = detail::write_declared_pcm(
         {audio.samples.get<const std::uint8_t>(), audio.samples.size()}, preflight.value, output);

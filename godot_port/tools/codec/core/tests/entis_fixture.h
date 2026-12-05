@@ -79,6 +79,30 @@ inline Bytes make_mio(std::uint32_t chunk_count = 2) {
     return container("Music Interleaved and Orthogonal", sound_info(chunk_count), stream);
 }
 
+inline Bytes sound_info_pcm8(std::uint32_t chunk_count, std::uint32_t channels) {
+    return section("SoundInf", words({
+        0x00020100, 0x03020000, 0xfffffffc, channels, 8000, 2, 0, 4 * chunk_count, 0, 8,
+    }));
+}
+
+inline void append_sound_chunks_pcm8(Bytes &stream, std::uint32_t chunk_count,
+    std::uint32_t channels) {
+    // Every chunk resets its Huffman state and encodes +96 for every
+    // sample in each four-sample plane.
+    // Tree 0 and tree 96 start empty, so the first two symbols are raw bytes.
+    // Tree 96 then uses branch 0 once, then branch 1 for subsequent repeats.
+    const auto repeat_bits = static_cast<std::uint8_t>(channels == 1 ? 0x40 : 0x7c);
+    const auto chunk = section("SoundStm", {1, 1, 0, 0, 4, 0, 0, 0, 0x60, 0x60, repeat_bits});
+    for (std::uint32_t i = 0; i < chunk_count; ++i)
+        append(stream, chunk);
+}
+
+inline Bytes make_mio_pcm8(std::uint32_t channels) {
+    Bytes stream;
+    append_sound_chunks_pcm8(stream, 2, channels);
+    return container("Music Interleaved and Orthogonal", sound_info_pcm8(2, channels), stream);
+}
+
 inline Bytes movie_frame(std::uint8_t flags, const Bytes &tail) {
     // Constant Huffman-coded quantization for one 16x16 macroblock,
     // followed by the frame-specific (zero-residual) operation/motion bits.
@@ -88,16 +112,19 @@ inline Bytes movie_frame(std::uint8_t flags, const Bytes &tail) {
     return frame;
 }
 
-inline Bytes make_mei(std::uint32_t chunk_count = 2) {
+inline Bytes make_mei(std::uint32_t chunk_count = 2, std::uint32_t pcm8_channels = 0) {
     auto headers = section("FileHdr", words({0x00020100, 0, 0, 3, 120}));
     append(headers, section("ImageInf", words({
         0x00020200, 1, 0xffffffff, 1, 16, 0xfffffff0, 32, 0, 0x00040101, 0, 0, 0, 0, 3, 0, 0, 0,
     })));
-    append(headers, sound_info(chunk_count));
+    append(headers, pcm8_channels ? sound_info_pcm8(chunk_count, pcm8_channels) : sound_info(chunk_count));
     auto stream = section("ImageFrm", movie_frame(0, {0x40, 0x0e, 0xaa, 0xa0}));
     append(stream, section("DiffeFrm", movie_frame(3, {0x49, 0x14, 0x00, 0xea, 0xaa, 0x00})));
     append(stream, section("DiffeFrm", movie_frame(1, {0x48, 0x50, 0x03, 0xaa, 0xa8})));
-    append_sound_chunks(stream, chunk_count);
+    if (pcm8_channels)
+        append_sound_chunks_pcm8(stream, chunk_count, pcm8_channels);
+    else
+        append_sound_chunks(stream, chunk_count);
     return container("Moving Entis Image", headers, stream);
 }
 

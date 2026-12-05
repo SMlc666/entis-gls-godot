@@ -16,6 +16,7 @@ const NativeMessageFadeEffect = preload("res://scripts/native_message_fade_effec
 const BoundedFileReader = preload("res://scripts/bounded_file_reader.gd")
 const MeiGroupDecoder = preload("res://scripts/mei_group_decoder.gd")
 const MeiSeekDecoder = preload("res://scripts/mei_seek_decoder.gd")
+const MioPcmAdapter = preload("res://scripts/mio_decoder.gd")
 const MAX_MEI_FILE_BYTES := 128 * 1024 * 1024
 const MAX_MEI_GOP_BUFFER_BYTES := 64 * 1024 * 1024
 const MEI_MAX_DECODES_PER_TICK := 3
@@ -1021,12 +1022,14 @@ func _open_native_mei_movie(path: String) -> bool:
 	mei_audio_player.stop()
 	mei_audio_player.stream = null
 	if audio_data is PackedByteArray and not audio_data.is_empty() and bits in [8, 16] and channels in [1, 2]:
-		var audio := AudioStreamWAV.new()
-		audio.format = AudioStreamWAV.FORMAT_8_BITS if bits == 8 else AudioStreamWAV.FORMAT_16_BITS
-		audio.mix_rate = int(decoded.get("sample_rate", 0))
-		audio.stereo = channels == 2
-		audio.data = audio_data
-		mei_audio_player.stream = audio
+		var wav_data := MioPcmAdapter.pcm_for_wav(audio_data, bits, str(decoded.get("pcm_encoding", "")))
+		if not wav_data.is_empty():
+			var audio := AudioStreamWAV.new()
+			audio.format = AudioStreamWAV.FORMAT_8_BITS if bits == 8 else AudioStreamWAV.FORMAT_16_BITS
+			audio.mix_rate = int(decoded.get("sample_rate", 0))
+			audio.stereo = channels == 2
+			audio.data = wav_data
+			mei_audio_player.stream = audio
 	if host != null:
 		host.movie_total_frames = frame_count
 		host.movie_stored_frame_count = frames.size()
