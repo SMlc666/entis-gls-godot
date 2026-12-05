@@ -189,10 +189,8 @@ var _last_projected_native_focus: WeakRef
 var _projected_redraw_window_revision: int = -1
 var _projected_redraw_host_revision: int = -1
 
-# Confirmation Dialog
+# Temporary nil reference for the independently retired Save/Load overlay.
 var confirm_panel: PanelContainer
-var confirm_label: Label
-var confirm_callback: Callable
 
 # Appreciation / Gallery & Jukebox UI Nodes
 var appreciation_panel: PanelContainer
@@ -465,9 +463,6 @@ func _build_ui() -> void:
 	# Title Screen Overlay
 	_build_title_screen_ui()
 
-	# 11. Confirmation Dialog Overlay
-	_build_confirm_dialog()
-
 	# 12. Appreciation / Gallery & Jukebox Overlay
 	_build_appreciation_ui()
 
@@ -589,7 +584,6 @@ func _start_engine() -> void:
 		_apply_voice_details_skin()
 	if backlog_panel != null:
 		_apply_backlog_skin()
-	_apply_confirm_skin()
 	_apply_appreciation_skin()
 
 	vm = CsxVMReader.new(host)
@@ -702,7 +696,6 @@ func _is_story_paused() -> bool:
 		not is_running
 		or is_backlog_open
 		or is_appreciation_open
-		or (confirm_panel != null and confirm_panel.visible)
 		or (cg_fullscreen_panel != null and cg_fullscreen_panel.visible)
 	)
 
@@ -1969,166 +1962,13 @@ func _on_tone_filter_updated(filter_type: String) -> void:
 	print("[AdvPlayer] Tone filter set to: %s (mode %d)" % [filter_type, mode])
 
 
-# ==============================================================================
-# Confirmation Dialog
-# ==============================================================================
-
-func _build_confirm_dialog() -> void:
-	confirm_panel = PanelContainer.new()
-	confirm_panel.name = "ConfirmModal"
-	confirm_panel.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
-	confirm_panel.visible = false
-	confirm_panel.mouse_filter = Control.MOUSE_FILTER_STOP
-
-	var backdrop_style := StyleBoxFlat.new()
-	backdrop_style.bg_color = Color(0.0, 0.0, 0.0, 0.7)
-	confirm_panel.add_theme_stylebox_override("panel", backdrop_style)
-	add_child(confirm_panel)
-
-	var center := Control.new()
-	center.name = "ConfirmCenterRoot"
-	center.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
-	center.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	confirm_panel.add_child(center)
-
-	var dialog_box := Control.new()
-	dialog_box.name = "ConfirmWindowBox"
-	dialog_box.anchor_left = 0.5
-	dialog_box.anchor_right = 0.5
-	dialog_box.anchor_top = 0.5
-	dialog_box.anchor_bottom = 0.5
-	dialog_box.offset_left = -400.0
-	dialog_box.offset_right = 400.0
-	dialog_box.offset_top = -60.0
-	dialog_box.offset_bottom = 60.0
-	dialog_box.custom_minimum_size = Vector2(800, 120)
-	dialog_box.size = Vector2(800, 120)
-	center.add_child(dialog_box)
-
-	var bg_rect := TextureRect.new()
-	bg_rect.name = "ConfirmBg"
-	bg_rect.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
-	bg_rect.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
-	bg_rect.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
-	bg_rect.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	dialog_box.add_child(bg_rect)
-
-	confirm_label = Label.new()
-	confirm_label.text = "确定要执行此操作吗？"
-	confirm_label.position = Vector2(50, 20)
-	confirm_label.size = Vector2(700, 36)
-	confirm_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-	confirm_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-	confirm_label.add_theme_font_size_override("font_size", 18)
-	confirm_label.add_theme_color_override("font_color", Color("#eeeeee"))
-	dialog_box.add_child(confirm_label)
-
-	var ok_btn := TextureButton.new()
-	ok_btn.name = "ID_YES"
-	ok_btn.position = Vector2(286, 75)
-	ok_btn.size = Vector2(82, 25)
-	ok_btn.pressed.connect(_on_confirm_dialog_ok)
-	dialog_box.add_child(ok_btn)
-	var ok_label := Label.new()
-	ok_label.name = "ID_YES_LABEL"
-	ok_label.text = "确定"
-	ok_label.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
-	ok_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-	ok_label.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
-	ok_label.add_theme_color_override("font_color", Color("#eeeeee"))
-	ok_label.add_theme_color_override("font_outline_color", Color.BLACK)
-	ok_label.add_theme_constant_override("outline_size", 2)
-	ok_label.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	ok_btn.add_child(ok_label)
-
-	var cancel_btn := TextureButton.new()
-	cancel_btn.name = "ID_NO"
-	cancel_btn.position = Vector2(447, 75)
-	cancel_btn.size = Vector2(82, 25)
-	cancel_btn.pressed.connect(_close_confirm_dialog)
-	dialog_box.add_child(cancel_btn)
-	var cancel_label := Label.new()
-	cancel_label.name = "ID_NO_LABEL"
-	cancel_label.text = "取消"
-	cancel_label.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
-	cancel_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-	cancel_label.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
-	cancel_label.add_theme_color_override("font_color", Color("#eeeeee"))
-	cancel_label.add_theme_color_override("font_outline_color", Color.BLACK)
-	cancel_label.add_theme_constant_override("outline_size", 2)
-	cancel_label.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	cancel_btn.add_child(cancel_label)
-
-
-func _show_confirm_dialog(prompt: String, callback: Callable) -> void:
-	confirm_callback = callback
-	confirm_panel.z_index = 4096 if is_title_mode else 0
-	confirm_label.text = prompt
-	confirm_panel.visible = true
-
-
-func _close_confirm_dialog() -> void:
-	confirm_panel.visible = false
+## Reject calls from retiring project UI; never run an action that lacked
+## a user answer. Authored Confirm remains an ordinary CSX function.
+func _show_confirm_dialog(_prompt: String, _callback: Callable) -> void:
 	if host != null:
-		host.resolve_confirmation(0)
-	confirm_callback = Callable()
-
-
-func _on_confirm_dialog_ok() -> void:
-	confirm_panel.visible = false
-	var callback := confirm_callback
-	confirm_callback = Callable()
-	if host != null and host.resolve_confirmation(-1):
-		return
-	if callback.is_valid():
-		callback.call()
-
-
-func _on_host_confirmation_requested(prompt: String) -> void:
-	if confirm_panel == null or confirm_panel.visible:
-		if host != null:
-			host.resolve_confirmation(0)
-		return
-	_show_confirm_dialog(prompt, Callable())
-
-
-func _apply_confirm_skin() -> void:
-	if host == null or confirm_panel == null:
-		return
-	var res_mgr := CsxHostClass.HostResourceManager.new(host)
-	if res_mgr.load_resource("frame.noa") != 1:
-		return
-
-	var win_box: Control = confirm_panel.find_child("ConfirmWindowBox", true, false)
-	if win_box == null:
-		return
-
-	var bg_rect: TextureRect = win_box.find_child("ConfirmBg", true, false)
-	var bg_res := host.load_image("FRM_0401.eri", res_mgr.loaded_archive_name)
-	if bg_res.get("ok", false) and bg_res.get("texture") != null and bg_rect != null:
-		bg_rect.texture = bg_res["texture"]
-
-	var yes_btn: TextureButton = win_box.find_child("ID_YES", true, false)
-	if yes_btn != null:
-		var st: Dictionary = res_mgr.skin_styles.get("ID_BTN_CONFIRM_YES", {})
-		var normal_info := res_mgr._resolve_skin_image(st.get("normal", ""))
-		var focus_info := res_mgr._resolve_skin_image(st.get("focus", ""))
-		var pushed_info := res_mgr._resolve_skin_image(st.get("pushed", ""))
-		if normal_info.has("texture"): yes_btn.texture_normal = normal_info["texture"]
-		if focus_info.has("texture"): yes_btn.texture_hover = focus_info["texture"]
-		if pushed_info.has("texture"): yes_btn.texture_pressed = pushed_info["texture"]
-		elif focus_info.has("texture"): yes_btn.texture_pressed = focus_info["texture"]
-
-	var no_btn: TextureButton = win_box.find_child("ID_NO", true, false)
-	if no_btn != null:
-		var st: Dictionary = res_mgr.skin_styles.get("ID_BTN_CONFIRM_NO", {})
-		var normal_info := res_mgr._resolve_skin_image(st.get("normal", ""))
-		var focus_info := res_mgr._resolve_skin_image(st.get("focus", ""))
-		var pushed_info := res_mgr._resolve_skin_image(st.get("pushed", ""))
-		if normal_info.has("texture"): no_btn.texture_normal = normal_info["texture"]
-		if focus_info.has("texture"): no_btn.texture_hover = focus_info["texture"]
-		if pushed_info.has("texture"): no_btn.texture_pressed = pushed_info["texture"]
-		elif focus_info.has("texture"): no_btn.texture_pressed = focus_info["texture"]
+		host.report_unsupported("project confirmation without authored CSX")
+	else:
+		push_warning("拒绝未经过原作 CSX 确认的操作")
 
 
 # ==============================================================================
@@ -2169,7 +2009,6 @@ func _build_title_screen_ui() -> void:
 func _activate_runtime_entry(function_name: String, args: Array, context_id: String) -> bool:
 	if runtime_shutdown or host == null or vm == null:
 		return false
-	var abandoning_confirmation := vm.awaiting_host_confirmation and host.pending_confirmation_active
 	if not runtime_kernel.begin_entry(vm, host, function_name, args, context_id):
 		return false
 	if abandoning_confirmation and confirm_panel != null:
@@ -3894,10 +3733,6 @@ func _shutdown_runtime_session() -> void:
 		_disconnect_host_callback("movie_close_requested", "_on_movie_close_requested")
 		_disconnect_host_callback("movie_seek_requested", "_on_movie_seek_requested")
 		_disconnect_host_callback("tone_filter_updated", "_on_tone_filter_updated")
-		_disconnect_host_callback("confirmation_requested", "_on_host_confirmation_requested")
-	if confirm_panel != null and is_instance_valid(confirm_panel):
-		confirm_panel.visible = false
-	confirm_callback = Callable()
 	# HostWindow wrappers own textures and button signal closures. Remove the
 	# renderer's strong references before tearing down the CSX HostSprite graph.
 	if host_window_canvas != null and is_instance_valid(host_window_canvas):

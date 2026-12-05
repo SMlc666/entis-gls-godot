@@ -63,7 +63,7 @@ func _verify_quick_load(render_pixels: bool) -> void:
 		and is_equal_approx(text.modulate.a, 1.0) and form_alpha > 0.0 and form_alpha < 1.0
 		and str(message.message_style.get("text", {}).get("color", "")) == "00FFFFFFH",
 		"Keep skin alpha and the exposed authored white message; do not tint descendants")
-	_expect(not player.confirm_panel.visible, "A native Confirm must not also show the Godot fallback")
+	_expect(player.find_child("ConfirmModal", true, false) == null, "A native Confirm must not also show the Godot fallback")
 	if render_pixels:
 		await RenderingServer.frame_post_draw
 		_verify_pixels(scene_before, root.get_texture().get_image(), form.image)

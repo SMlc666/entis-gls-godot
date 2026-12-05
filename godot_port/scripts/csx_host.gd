@@ -4648,6 +4648,10 @@ func call_host_function(func_name: String, args: Array, vm: RefCounted) -> Dicti
 				pending_confirmation_active = true
 				pending_confirmation_prompt = str(args[0]) if not args.is_empty() else "确定要继续吗？"
 				return {"handled": true, "deferred": true}
+			# The normal frontend resolves Confirm in the original game's CSX.
+			# A missing external provider is neither consent nor a VM wait.
+			if get_signal_connection_list("confirmation_requested").is_empty():
+				report_unsupported("external Confirm without an authored CSX function or explicit provider")
 			return {"handled": true, "result": 0}
 		"PlayBgm", "RestartBgm", "ScRestartBgm", "ScPlayBgm":
 			if args.size() > 0:
