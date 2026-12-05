@@ -213,7 +213,8 @@ func _run() -> void:
 
 	# Use the actual title button and slot-card confirmation.
 	var continue_button: TextureButton
-	for frame in range(120):
+	var continue_deadline := Time.get_ticks_msec() + 35000
+	while Time.get_ticks_msec() < continue_deadline:
 		await process_frame
 		var window = player.vm.data_vars[4].get("value")
 		if window is CsxHostClass.HostWindow:
