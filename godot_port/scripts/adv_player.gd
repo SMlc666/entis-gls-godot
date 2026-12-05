@@ -9,6 +9,7 @@ const CsxVMReader = preload("res://scripts/csx_vm.gd")
 const CsxHostClass = preload("res://scripts/csx_host.gd")
 const PlayerSettingsState = preload("res://scripts/player_settings_state.gd")
 const CgThumbnailCache = preload("res://scripts/cg_thumbnail_cache.gd")
+const NativeScrollView = preload("res://scripts/native_scroll_view.gd")
 const NativeButtonView = preload("res://scripts/native_button_view.gd")
 const NativeTextStyle = preload("res://scripts/native_text_style.gd")
 const NativeMessageFadeEffect = preload("res://scripts/native_message_fade_effect.gd")
@@ -989,19 +990,24 @@ func _is_story_paused() -> bool:
 	)
 
 
+var _native_cancel_visual_frame: WeakRef
+
+
 func _input(event: InputEvent) -> void:
-	if event is InputEventMouse:
-		last_host_input_was_pointer = true
-	elif (event is InputEventKey and event.pressed) or (event is InputEventJoypadButton and event.pressed):
-		last_host_input_was_pointer = false
-
-
-	# Capture a quick cancel tap before the focused Godot Control can eat
-	# it. The source frame and device query decide where it can be read.
+	# Cancel is not keyboard focus navigation and must not choose new art.
 	var wants_cancel: bool = (
 		(event is InputEventKey and event.pressed and not event.echo and event.keycode == KEY_ESCAPE)
 		or (event is InputEventMouseButton and event.pressed and event.button_index == MOUSE_BUTTON_RIGHT)
 	)
+	if event is InputEventMouse:
+		last_host_input_was_pointer = true
+		if not wants_cancel and event is InputEventMouseButton and event.pressed:
+			_native_cancel_visual_frame = null
+	elif (event is InputEventKey and event.pressed and event.keycode != KEY_ESCAPE) or (event is InputEventJoypadButton and event.pressed):
+		last_host_input_was_pointer = false
+		_native_cancel_visual_frame = null
+
+	# Capture a quick cancel tap before the focused Godot Control can eat it.
 	if not wants_cancel or host == null or vm == null or _project_ui_owns_input():
 		return
 	var modal = vm.front_native_modal_frame()
@@ -1010,6 +1016,7 @@ func _input(event: InputEvent) -> void:
 		return
 	var index := NativeUiModal.cancel_index(modal.name)
 	if index >= 0:
+		_native_cancel_visual_frame = weakref(modal)
 		runtime_kernel.submit_modal_cancel(host, window, modal, index)
 		get_viewport().set_input_as_handled()
 
@@ -2893,12 +2900,16 @@ func _release_host_sprite_renderer_refs(node: Node) -> void:
 		native_button.texture_focused = null
 		_disconnect_projection_input(native_button.pressed)
 		_disconnect_projection_input(native_button.focus_entered)
+	elif node is NativeScrollView:
+		node.release_art()
 	elif node is Slider and node.name == "NativeScroll":
 		var native_scroll := node as Slider
 		native_scroll.visible = false
 		native_scroll.editable = false
 		_disconnect_projection_input(native_scroll.value_changed)
 		_disconnect_projection_input(native_scroll.focus_entered)
+		_disconnect_projection_input(native_scroll.drag_started)
+		_disconnect_projection_input(native_scroll.drag_ended)
 		for icon_name in ["grabber", "grabber_highlight", "grabber_pressed", "grabber_disabled"]:
 			if native_scroll.has_theme_icon_override(icon_name):
 				native_scroll.remove_theme_icon_override(icon_name)
@@ -3372,9 +3383,8 @@ func _apply_host_sprite_projection(wrapper: Control, sprite: CsxHostClass.HostSp
 	if raster_width > 0:
 		wrapper.position.x -= raster_width
 		wrapper.size.x += raster_width * 2
-	if sprite.fields.get("control_type", "") == "scroll_bar" and sprite.size.x > 0:
-		if sprite.size.y <= 0:
-			wrapper.size.y = 18
+	if sprite.fields.get("control_type", "") == "scroll_bar":
+		wrapper.size = NativeScrollView.form_size(sprite)
 	var native_back_color: ColorRect = wrapper.get_node_or_null("NativeBackColor")
 	if native_back_color != null:
 		native_back_color.visible = sprite.has_visible_back_fill()
@@ -3575,33 +3585,11 @@ func _apply_host_sprite_projection(wrapper: Control, sprite: CsxHostClass.HostSp
 			_sync_host_native_cg_tone_material(native_texture)
 		else:
 			_clear_host_native_cg_tone_material(native_texture)
-	var native_scroll: Range = wrapper.get_node_or_null("NativeScroll")
-	if native_scroll != null:
-		var axis := str(sprite.fields.get("scroll_axis", "horz"))
-		var item_id := str(sprite.fields.get("form_item_id", ""))
-		var range_key := "scroll_%s_range" % axis
-		var pos_key := "scroll_%s_pos" % axis
-		native_scroll.min_value = 0.0
-		native_scroll.max_value = float(maxi(0, int(sprite.fields.get(range_key, 256))))
-		native_scroll.set_value_no_signal(float(clampi(int(sprite.fields.get(pos_key, 0)), 0, int(native_scroll.max_value))))
-		native_scroll.editable = input_enabled and sprite.is_visible and sprite.transparency < 256
-		native_scroll.mouse_filter = Control.MOUSE_FILTER_STOP if native_scroll.editable else Control.MOUSE_FILTER_IGNORE
-		native_scroll.focus_mode = Control.FOCUS_ALL if native_scroll.editable else Control.FOCUS_NONE
-		for state_name in ["normal", "focus", "tracking", "disabled"]:
-			var bar_texture := sprite.fields.get("scroll_%s_bar" % state_name) as Texture2D
-			if bar_texture != null:
-				var icon_name := "grabber" if state_name == "normal" else "grabber_highlight" if state_name == "focus" else "grabber_pressed" if state_name == "tracking" else "grabber_disabled"
-				native_scroll.add_theme_icon_override(icon_name, bar_texture)
-		var column_texture := sprite.fields.get("scroll_normal_column") as Texture2D
-		if column_texture != null and (not native_scroll.has_meta("native_scroll_track") or native_scroll.get_meta("native_scroll_track") != column_texture):
-			var track := StyleBoxTexture.new()
-			track.texture = column_texture
-			track.texture_margin_left = 2.0
-			track.texture_margin_right = 2.0
-			track.texture_margin_top = 2.0
-			track.texture_margin_bottom = 2.0
-			native_scroll.add_theme_stylebox_override("slider", track)
-			native_scroll.set_meta("native_scroll_track", column_texture)
+	var native_scroll := wrapper.get_node_or_null("NativeScroll") as Slider
+	var scroll_art := wrapper.get_node_or_null("NativeScrollArt") as NativeScrollView
+	if native_scroll != null and scroll_art != null:
+		scroll_art.apply(native_scroll, sprite, input_enabled, last_host_input_was_pointer,
+			_native_scroll_retiring(sprite))
 	var native_label: RichTextLabel = wrapper.get_node_or_null("NativeText")
 	if native_label != null:
 		_sync_retained_message_runs(wrapper, sprite, native_label)
@@ -3623,6 +3611,19 @@ func _apply_host_sprite_projection(wrapper: Control, sprite: CsxHostClass.HostSp
 			NativeTextStyle.apply(native_label, sprite.message_style, sprite.font_bordering)
 			native_label.set_meta("message_style_state", {"style": sprite.message_style.duplicate(true), "border": sprite.font_bordering})
 
+
+
+func _native_scroll_retiring(sprite: CsxHostClass.HostSprite) -> bool:
+	var frame = _native_cancel_visual_frame.get_ref() if _native_cancel_visual_frame != null else null
+	if frame != null and vm != null and frame == vm.front_native_modal_frame():
+		return true
+	var ancestor := sprite
+	while ancestor != null:
+		if ancestor.has_window_exit_input_guard() or (ancestor.is_activating and ancestor.activation_fade_enabled
+			and ancestor.activation_action_type == 0 and ancestor.activation_end_alpha >= 256):
+			return true
+		ancestor = ancestor.parent_sprite
+	return false
 
 
 func _sync_retained_message_runs(wrapper: Control, sprite: CsxHostClass.HostSprite, current: RichTextLabel) -> void:
@@ -3669,7 +3670,7 @@ func _sync_host_sprite_surface(wrapper: Control, sprite: CsxHostClass.HostSprite
 		kind = &"scroll_vert" if str(sprite.fields.get("scroll_axis", "horz")) == "vert" else &"scroll_horz"
 	if wrapper.get_meta("native_projection_kind", &"") == kind:
 		return
-	for node_name in ["NativeTexture", "NativeMeshWarp", "NativeButton", "NativeScroll"]:
+	for node_name in ["NativeTexture", "NativeMeshWarp", "NativeButton", "NativeScroll", "NativeScrollArt"]:
 		var previous := wrapper.get_node_or_null(node_name)
 		if previous != null:
 			_release_host_sprite_renderer_refs(previous)
@@ -3696,6 +3697,14 @@ func _sync_host_sprite_surface(wrapper: Control, sprite: CsxHostClass.HostSprite
 			scroll.mouse_filter = Control.MOUSE_FILTER_STOP
 			scroll.value_changed.connect(_on_native_scroll_changed.bind(sprite))
 			scroll.focus_entered.connect(_on_host_sprite_focus_entered.bind(sprite))
+			scroll.drag_started.connect(func(): scroll.set_meta("native_drag_active", true))
+			scroll.drag_ended.connect(func(_changed: bool): scroll.set_meta("native_drag_active", false))
+			var scroll_art := NativeScrollView.new()
+			scroll_art.name = "NativeScrollArt"
+			scroll_art.mouse_filter = Control.MOUSE_FILTER_IGNORE
+			scroll_art.apply_input_skin(scroll)
+			wrapper.add_child(scroll_art)
+			wrapper.move_child(scroll_art, 1)
 			surface = scroll
 		_:
 			var texture_rect := TextureRect.new()
@@ -3706,7 +3715,8 @@ func _sync_host_sprite_surface(wrapper: Control, sprite: CsxHostClass.HostSprite
 			surface = texture_rect
 	# Preserve painting/mouse ordering around the background, label and all
 	# subsequent child wrappers. Their geometry/ownership is unchanged.
-	surface.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	if not surface is Slider:
+		surface.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 	wrapper.add_child(surface)
 	wrapper.move_child(surface, 1)
 	wrapper.set_meta("native_projection_kind", kind)
@@ -3809,7 +3819,7 @@ func _build_native_mesh_warp(sprite: CsxHostClass.HostSprite) -> ArrayMesh:
 
 
 func _on_native_scroll_changed(value: float, sprite: CsxHostClass.HostSprite) -> void:
-	if not _can_deliver_native_sprite_input(sprite):
+	if not _can_deliver_native_sprite_input(sprite) or _native_scroll_retiring(sprite):
 		return
 	var axis := str(sprite.fields.get("scroll_axis", "horz"))
 	sprite.fields["scroll_%s_pos" % axis] = int(round(value))
