@@ -44,8 +44,17 @@ endforeach()''')
 cmake.write_text(text)
 with cmake.open('a') as output:
     output.write('''
+include("${YZK_ARC_ERISAN_OVERLAY_MODULE}")
+yzk_prepare_arc_erisan("${CMAKE_SOURCE_DIR}/src" "${CMAKE_BINARY_DIR}/yzk-au-overlay"
+  YZK_ERISAN_SOURCE YZK_ERISAN_INCLUDE_DIR)
+get_target_property(YZK_AU_SOURCES libau SOURCES)
+list(REMOVE_ITEM YZK_AU_SOURCES "${CMAKE_SOURCE_DIR}/src/dec/entis/common/erisan_decoder.cc")
+list(APPEND YZK_AU_SOURCES "${YZK_ERISAN_SOURCE}")
+set_property(TARGET libau PROPERTY SOURCES "${YZK_AU_SOURCES}")
+target_include_directories(libau BEFORE PRIVATE "${YZK_ERISAN_INCLUDE_DIR}")
 add_executable(yzk_erisan_decode "${CMAKE_SOURCE_DIR}/yzk_erisan_decode.cc" $<TARGET_OBJECTS:libau>)
 target_include_directories(yzk_erisan_decode BEFORE PUBLIC "${CMAKE_SOURCE_DIR}/src" "${CMAKE_BINARY_DIR}/generated")
+target_include_directories(yzk_erisan_decode BEFORE PRIVATE "${YZK_ERISAN_INCLUDE_DIR}")
 target_link_libraries(yzk_erisan_decode ${iconv} ${Boost_LIBRARIES} ${ZLIB_LIBRARIES} ${PNG_LIBRARIES} ${JPEG_LIBRARIES} ${OPENSSL_LIBRARIES})
 if(WEBP_FOUND)
     target_link_libraries(yzk_erisan_decode ${WEBP_LIBRARIES})
@@ -61,6 +70,7 @@ facade.write_text(text)
 PY
 
 cmake_args=(
+  "-DYZK_ARC_ERISAN_OVERLAY_MODULE=$project_dir/tools/codec/prepare_arc_erisan.cmake"
   -DCMAKE_BUILD_TYPE=Release
   -DCMAKE_SKIP_RPATH=ON
   -DCMAKE_POLICY_VERSION_MINIMUM=3.5
