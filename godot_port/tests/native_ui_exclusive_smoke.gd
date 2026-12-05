@@ -22,7 +22,7 @@ func _run() -> void:
 		"Missing original Load should be reported explicitly")
 	player._open_config_modal()
 	player._request_native_history()
-	expect(not player._start_native_appreciation_script(),
+	expect(not player._begin_native_application("main", "missing-original-entry"),
 		"Appreciation without a native script must fail closed")
 	expect(_subtree_count(player) == node_count, "Missing authored UI must not allocate its own controls")
 	for name in [

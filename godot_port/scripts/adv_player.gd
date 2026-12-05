@@ -93,8 +93,7 @@ var host_sprite_controls: Dictionary = {}
 var host_texture_opacity_cache: Dictionary = {}
 var host_texture_opacity_cache_sweep_ticks: int = 0
 var last_host_input_was_pointer: bool = false
-var native_title_result_handled: bool = false
-var native_title_load_pending: bool = false
+var _native_application_running := false
 var host_window_last_viewport_size: Vector2 = Vector2.ZERO
 var _projected_redraw_window_id: int = 0
 var _modal_focus_window_id := -1
@@ -444,6 +443,14 @@ func _start_engine() -> void:
 		message_label.text = "[color=#e06c75]Prologue 执行失败: %s[/color]" % pro_res.get("error", "")
 		return
 
+	# A player launch runs the authored top-level application. Its CSX
+	# dispatcher owns logo, title, new game, load, gallery and exit.
+	if start_in_title:
+		if _begin_native_application("main", "native-application"):
+			is_initialized = true
+			message_label.hide()
+		return
+
 	var init_res := vm.call_function_sync("Initialize", [], 500_000)
 	if not init_res.get("ok", false):
 		message_label.show()
@@ -462,9 +469,6 @@ func _start_engine() -> void:
 	is_initialized = true
 	message_label.hide()
 
-	if start_in_title:
-		_show_title_screen()
-		return
 
 	if not _activate_runtime_entry("ScenarioLoop", [start_scenario], "runtime-start"):
 		message_label.show()
@@ -486,6 +490,7 @@ func run_runtime_frame(delta: float, now_usec: int) -> void:
 	_process_mei_movie(delta)
 	if not is_initialized:
 		return
+	_update_native_application_presentation()
 	if adv_temp_layer != null:
 		adv_temp_layer.visible = not is_title_mode
 	if is_title_mode:
@@ -501,7 +506,7 @@ func run_runtime_frame(delta: float, now_usec: int) -> void:
 		if not is_running:
 			return
 		host.advance_sprite_animations(delta)
-		_process_native_title(now_usec)
+		_process_native_application_menu(now_usec)
 		return
 	if _is_story_paused():
 		return
@@ -519,9 +524,14 @@ func run_runtime_frame(delta: float, now_usec: int) -> void:
 	# With the frontend acting as the outer game loop, a normal return from
 	# ScenarioLoop (including confirmed ID_TITLE) must resume the original
 	# Title entry after CSX runs cleanup. Never convert a VM failure into it.
-	if is_running and vm.is_halted and vm.completed_entry_name == "ScenarioLoop" and vm.last_error.is_empty():
+	if not _native_application_running and is_running and vm.is_halted and vm.completed_entry_name == "ScenarioLoop" and vm.last_error.is_empty():
 		_show_title_screen()
 		return
+	if _native_application_running:
+		if vm.is_halted:
+			_finish_native_application()
+			return
+		_update_native_application_presentation()
 	# Animation and any synchronous CSX mutations are ready to present.
 	# Project the final tree once, not the pre- and post-command trees
 	# inside the same Godot callback.
@@ -626,10 +636,6 @@ func _unhandled_input(event: InputEvent) -> void:
 			host.skip_input_pending = true
 	if event is InputEventKey and event.pressed and not event.echo:
 		if event.keycode == KEY_ESCAPE:
-			if is_title_mode and native_appreciation_mode:
-				_close_native_appreciation()
-				get_viewport().set_input_as_handled()
-				return
 			if not is_title_mode:
 				_open_config_modal()
 				get_viewport().set_input_as_handled()
@@ -1717,140 +1723,69 @@ func _reset_story_interaction_state(context_id: String = "story-transition") -> 
 	runtime_kernel.reset_interaction(host, context_id)
 
 
-func _show_title_screen() -> void:
-	if not _start_native_title_script():
-		_reset_story_interaction_state("title-contract-failed")
+# An explicit developer launch of a scenario can hand the initialized VM
+# back to its application loop. A normal game stays inside main throughout.
+func _show_title_screen() -> bool:
+	return _begin_native_application("Starting", "native-application-resume")
+
+
+func _begin_native_application(entry: String, context: String) -> bool:
+	if not _activate_runtime_entry(entry, [], context):
+		_native_application_running = false
 		is_running = false
 		is_title_mode = false
-		if title_panel != null:
-			title_panel.hide()
-		if host_window_layer != null:
-			host_window_layer.hide()
-		if host_window_canvas != null:
-			for child in host_window_canvas.get_children():
-				host_window_canvas.remove_child(child)
-				child.queue_free()
-		host_sprite_controls.clear()
-		var error_text := "Entis 兼容性错误：无法启动原版 Title()。"
 		if message_label != null:
 			message_label.show()
-			message_label.text = error_text
-		push_error("[AdvPlayer] " + error_text)
-		return
-	print("[AdvPlayer] Switched to original CSX Title() screen.")
-
-
-func _start_native_title_script() -> bool:
-	if not _activate_runtime_entry("Title", [], "native-title"):
+			message_label.text = "Entis 兼容性错误：无法启动原版入口 %s。" % entry
 		return false
-	if host_window_layer != null:
-		host_window_layer.visible = true
-	if host_window_canvas != null:
-		for old_child in host_window_canvas.get_children():
-			host_window_canvas.remove_child(old_child)
-			old_child.queue_free()
-	host_sprite_controls.clear()
-	native_appreciation_mode = false
+	_native_application_running = true
+	is_running = true
+	_update_native_application_presentation()
+	return true
+
+
+func _update_native_application_presentation() -> void:
+	if not _native_application_running or vm == null:
+		return
+	# These flags select existing renderer and input adapters only. No
+	# function calls, return values or control flow are chosen here.
+	native_appreciation_mode = _native_stack_contains("Appreciation")
+	is_title_mode = not _native_stack_contains("ScenarioLoop") or native_appreciation_mode
 	if title_panel != null:
-		title_panel.visible = true
-	native_title_result_handled = false
-	native_title_load_pending = false
-	is_title_mode = true
-	is_running = true
-	return true
+		title_panel.visible = is_title_mode
+	if is_title_mode and host_window_layer != null:
+		host_window_layer.show()
 
 
-func _start_native_appreciation_script() -> bool:
-	if not _activate_runtime_entry("Appreciation", [], "native-appreciation"):
-		return false
-	if host_window_layer != null:
-		host_window_layer.visible = true
-	if host_window_canvas != null:
-		for old_child in host_window_canvas.get_children():
-			host_window_canvas.remove_child(old_child)
-			old_child.queue_free()
-	host_sprite_controls.clear()
-	native_title_result_handled = false
-	native_appreciation_mode = true
-	is_title_mode = true
-	is_running = true
-	print("[AdvPlayer] Switched to original CSX Appreciation() screen.")
-	return true
-
-
-func _close_native_appreciation() -> void:
-	if not native_appreciation_mode:
+func _finish_native_application() -> void:
+	is_running = false
+	if not vm.last_error.is_empty():
 		return
-	_start_native_title_script()
+	# The original application completed normally; it has already run
+	# its cleanup when launched at main.
+	get_tree().quit(0)
 
 
-func _process_native_title(now_usec: int = -1) -> void:
+func _process_native_application_menu(now_usec: int) -> void:
 	if vm == null or host == null:
 		return
 	_sync_host_window_canvas()
-	var tick := now_usec if now_usec >= 0 else Time.get_ticks_usec()
-	var slice := runtime_kernel.run_slice(vm, host, tick, NATIVE_TITLE_STEPS_PER_FRAME, false,
-		_try_resume_native_title_load, _try_resume_native_title_load)
-	if slice.reason == NativeRuntimeKernel.Stop.HANDOFF:
-		return
+	var slice := runtime_kernel.run_slice(vm, host, now_usec, NATIVE_TITLE_STEPS_PER_FRAME, false)
 	if slice.reason == NativeRuntimeKernel.Stop.ERROR:
 		is_running = false
 		message_label.show()
-		message_label.text = "[color=#e06c75]标题脚本执行中断: %s[/color]" % vm.last_error
+		message_label.text = "[color=#e06c75]原版入口执行中断: %s[/color]" % vm.last_error
 		var frames: Array[String] = []
 		for frame: Variant in vm.call_stack:
 			frames.append(str(frame.name))
-		push_error("[AdvPlayer] Native screen stopped at 0x%X (%s): %s" % [vm.ip, " > ".join(frames), vm.last_error])
+		push_error("[AdvPlayer] Native application stopped at 0x%X (%s): %s" % [vm.ip, " > ".join(frames), vm.last_error])
 		return
-	# When Sleep prevented every step, the pre-batch projection above is
-	# still current. Keep the second pass after any executed VM work.
+	if vm.is_halted:
+		_finish_native_application()
+		return
+	_update_native_application_presentation()
 	if slice.steps > 0:
 		_sync_host_window_canvas()
-	if vm.is_halted:
-		if native_appreciation_mode:
-			_start_native_title_script()
-		else:
-			_handle_native_title_return()
-
-
-func _try_resume_native_title_load() -> bool:
-	if not is_title_mode or native_appreciation_mode or vm == null:
-		native_title_load_pending = false
-		return false
-	if not native_title_load_pending and not _native_stack_contains("EnterLoad"):
-		return false
-	var sc_obj: Variant = vm.globals_by_name.get("scObj", null)
-	if not sc_obj is CsxVMReader.CsxInstance:
-		return false
-	var is_load: Variant = sc_obj.get_field("isLoad")
-	if is_load != -1:
-		native_title_load_pending = false
-		return false
-	native_title_load_pending = true
-	for active_load_frame in ["EnterLoad", "Load", "NormalLoad", "QuickLoad", "LoadSaveWindow::loadsave", "LoadSaveWindow::run", "Confirm"]:
-		if _native_stack_contains(active_load_frame):
-			return false
-	native_title_load_pending = false
-	_resume_loaded_scenario_from_current_state("native-title-load")
-	return true
-
-
-func _handle_native_title_return() -> void:
-	if native_title_result_handled:
-		return
-	native_title_result_handled = true
-	var result := int(vm.last_return_value) if vm.last_return_value is int or vm.last_return_value is float else 0
-	match result:
-		1:
-			_on_title_start_game()
-		3:
-			if not _start_native_appreciation_script():
-				push_warning("[AdvPlayer] 原版 CSX Appreciation() 不可用，鉴赏未打开。")
-				_show_title_screen()
-		_:
-			# A zero result is used by native sub-flows such as cancel/back.
-			# Re-enter Title() to return to its original command loop.
-			_start_native_title_script()
 
 
 func _sync_host_window_canvas() -> bool:
@@ -2940,14 +2875,6 @@ func _on_host_sprite_focus_entered(sprite: CsxHostClass.HostSprite) -> void:
 func _on_host_sprite_button_pressed(sprite: CsxHostClass.HostSprite) -> void:
 	if not _can_deliver_native_sprite_input(sprite) or sprite.btn_state == "disabled":
 		return
-	if native_appreciation_mode and sprite.btn_id == "ID_CLOSE":
-		_close_native_appreciation()
-		return
-	if is_title_mode and not native_appreciation_mode:
-		match sprite.btn_id:
-			"ID_EXITGAME":
-				get_tree().quit(0)
-				return
 	if host != null and not sprite.btn_id.is_empty():
 		var cursor_position := _host_sprite_logical_center(sprite)
 		if last_host_input_was_pointer:
@@ -3189,7 +3116,6 @@ func _open_config_modal() -> void:
 
 
 func _exit_title_to_game() -> void:
-	native_title_load_pending = false
 	is_title_mode = false
 	title_panel.visible = false
 	if host_window_layer != null:
@@ -3218,6 +3144,7 @@ func _resume_loaded_scenario_from_current_state(context_id: String) -> bool:
 		is_running = false
 		return false
 	var current_sc: String = saved_scenario_call
+	_native_application_running = false
 	if not _activate_runtime_entry("ScenarioLoop", [current_sc], context_id):
 		var error_text := "读档后无法启动 ScenarioLoop: %s" % vm.last_error
 		push_error("[AdvPlayer] " + error_text)
@@ -3233,14 +3160,6 @@ func _resume_loaded_scenario_from_current_state(context_id: String) -> bool:
 		bg_rect.texture = host.current_bg_texture
 	print("[AdvPlayer] Resumed loaded scenario '%s' via ScenarioLoop (%s)." % [current_sc, context_id])
 	return true
-
-
-func _on_title_start_game() -> void:
-	if not _activate_runtime_entry("ScenarioLoop", [start_scenario], "new-game"):
-		return
-	_exit_title_to_game()
-	is_running = true
-	print("[AdvPlayer] Started new game with scenario '%s'." % start_scenario)
 
 
 func _report_missing_native_surface(surface: String) -> void:

@@ -75,7 +75,8 @@ func _run() -> void:
 	# Verify that the original CSX Title() script created the visible title tree.
 	var title_window = null
 	var title_wait_frames := 0
-	while title_wait_frames < 60:
+	var title_deadline := Time.get_ticks_msec() + 35000
+	while Time.get_ticks_msec() < title_deadline:
 		await process_frame
 		title_wait_frames += 1
 		if player.vm.data_vars.size() > 4:
@@ -124,7 +125,11 @@ func _run() -> void:
 		return
 
 	print("[2/6] Transitioning from Title to New Game ...")
-	player._on_title_start_game()
+	if not player._activate_runtime_entry("ScenarioLoop", [player.start_scenario], "test-direct-scenario"):
+		await _finish(1)
+		return
+	player._native_application_running = false
+	player._exit_title_to_game()
 	if player.is_title_mode or player.title_panel.visible:
 		printerr("FAIL Title panel should be hidden after start game")
 		await _finish(1)
@@ -426,7 +431,8 @@ func _run() -> void:
 	print("[6/7] Testing accepted native Title Continue load ...")
 	player._show_title_screen()
 	var reload_continue_button: TextureButton
-	for frame in range(120):
+	var reload_title_deadline := Time.get_ticks_msec() + 35000
+	while Time.get_ticks_msec() < reload_title_deadline:
 		await process_frame
 		var reload_title_window: Variant = player.vm.data_vars[4].get("value", null) if player.vm.data_vars.size() > 4 else null
 		if reload_title_window is CsxHostClass.HostWindow:
@@ -533,11 +539,10 @@ func _run() -> void:
 	if (
 		not restored_native_sc_obj is CsxVMReader.CsxInstance
 		or str(restored_native_sc_obj.get_field("scenarioCall")) != saved_native_scenario_call
-		or player.vm.ip != int(player.vm.functions.get("ScenarioLoop", -1))
-		or player.vm.pending_call_args.size() != 1
-		or str(player.vm.pending_call_args[0]) != saved_native_scenario_call
+		or not _native_stack_has(player.vm.call_stack, "Starting")
+		or not _native_stack_has(player.vm.call_stack, "ScenarioLoop")
 	):
-		printerr("FAIL Native Title load must restore Save003 scenarioCall and enqueue that continuation (expected='%s' actual='%s' ip=0x%X pending=%s)" % [saved_native_scenario_call, str(restored_native_sc_obj.get_field("scenarioCall")) if restored_native_sc_obj is CsxVMReader.CsxInstance else "invalid", player.vm.ip, str(player.vm.pending_call_args)])
+		printerr("FAIL Native Title load must restore Save003 scenarioCall and invoke the continuation inside the original application (expected='%s' actual='%s' ip=0x%X pending=%s)" % [saved_native_scenario_call, str(restored_native_sc_obj.get_field("scenarioCall")) if restored_native_sc_obj is CsxVMReader.CsxInstance else "invalid", player.vm.ip, str(player.vm.pending_call_args)])
 		await _finish(1)
 		return
 	print("  Native Title load restored Save003 scenarioCall '%s' after an in-memory mutation." % saved_native_scenario_call)

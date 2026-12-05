@@ -35,7 +35,8 @@ func _run() -> void:
 	var native_window = null
 	var start_sprite = null
 	var continue_sprite = null
-	while frames < 600:
+	var boot_deadline := Time.get_ticks_msec() + 35000
+	while Time.get_ticks_msec() < boot_deadline:
 		await process_frame
 		frames += 1
 		if player.vm != null and player.vm.data_vars.size() > 4:
@@ -84,6 +85,7 @@ func _run() -> void:
 	if not _require(not focus_continue_button.has_focus(), "Clearing native focus must release the matching Godot button focus"): return
 	for command_id: String in ["ID_CONFIG", "ID_EXITGAME"]:
 		if not _require(_find_button_sprite(native_window.root_sprites, command_id) != null, "Native Title() must expose its original %s command" % command_id): return
+	if not _require(_native_stack_has(player.vm.call_stack, "main") and _native_stack_has(player.vm.call_stack, "Starting"), "Title must be called by the original application dispatcher"): return
 	if not _require(player.is_title_mode and player.is_running, "Title() must run asynchronously in title mode"): return
 	if not _require(player.host_window_layer.visible, "Native HostWindow renderer must be visible"): return
 	var effect_sprite := CsxHostClass.HostSprite.new(9001, player.host)
@@ -315,7 +317,7 @@ func _run() -> void:
 			str(native_input_filter.input_assignments.get("button:5", []) if native_input_filter is CsxHostClass.HostInputFilter else [])
 		]
 	): return
-	if not _require(not native_input_filter.is_open and player.host.active_input_filter_ref == null, "CloseFilter must detach the input filter from the completed title window"): return
+	if not _require(_native_stack_has(player.vm.call_stack, "Starting"), "Continue must keep the authored application frame through LoadSave"): return
 	var quit_load_event := InputEventKey.new()
 	quit_load_event.keycode = KEY_Q
 	quit_load_event.unicode = KEY_Q
@@ -339,7 +341,7 @@ func _run() -> void:
 		TestSupport.remove_test_saves(test_save_dir)
 		print("Clicking native Exit button")
 		exit_wrapper.get_node("NativeButton").emit_signal("pressed")
-		await create_timer(0.25).timeout
+		await create_timer(8.0).timeout
 		_fail("Native Exit button did not quit the game")
 		return
 
@@ -348,10 +350,11 @@ func _run() -> void:
 	if not _require(_find_button_sprite(native_window.root_sprites, "ID_APPRECIATION") == null,
 		"A fresh isolated save must not unlock the original gallery button"): return
 	var unlock: Dictionary = player.vm.call_function_sync("OnGameClear", [], 100000)
-	if not _require(unlock.get("ok", false) and player._start_native_title_script(),
+	if not _require(unlock.get("ok", false) and player._show_title_screen(),
 		"Use the original clear state to reopen the authored unlocked menu"): return
 	var gallery_entry: TextureButton = null
-	for tick in range(600):
+	var gallery_deadline := Time.get_ticks_msec() + 35000
+	while Time.get_ticks_msec() < gallery_deadline:
 		await process_frame
 		if player.vm.data_vars.size() <= 4:
 			continue
@@ -460,10 +463,10 @@ func _run() -> void:
 	var native_close_wrapper: Control = player.host_sprite_controls.get(native_close_sprite.get_instance_id(), null)
 	var native_close_button: TextureButton = native_close_wrapper.get_node_or_null("NativeButton") if native_close_wrapper != null else null
 	if not _require(native_close_button != null, "Native Appreciation close command must be interactive"): return
-	var escape_event := InputEventKey.new()
-	escape_event.keycode = KEY_ESCAPE
-	escape_event.pressed = true
-	root.push_input(escape_event, true)
+	_click(native_close_button)
+	var close_deadline := Time.get_ticks_msec() + 6000
+	while player.native_appreciation_mode and Time.get_ticks_msec() < close_deadline:
+		await process_frame
 	if not _require(player.is_title_mode and not player.native_appreciation_mode and not player.vm.is_halted, "Closing native Appreciation() must return to Title()"): return
 
 	# After returning from Appreciation the sprite can exist before Title has
@@ -502,7 +505,7 @@ func _run() -> void:
 				break
 	if not _require(saw_start_fade, "Native Start must render an intermediate frame of the scripted fade"): return
 	if not _require(not player.is_title_mode, "Native ID_START must leave the title screen"): return
-	if not _require(player.is_running, "ID_START must start the scenario loop"): return
+	if not _require(player.is_running and _native_stack_has(player.vm.call_stack, "Starting") and _native_stack_has(player.vm.call_stack, "ScenarioLoop"), "The original dispatcher must call the story entry without replacing its VM stack"): return
 	var timeout_result: Dictionary = player.vm.call_function_sync("Title", [], 1)
 	if not _require(not timeout_result.get("ok", true) and timeout_result.get("timeout", false), "A synchronous Title() budget exhaustion must report timeout failure"): return
 
