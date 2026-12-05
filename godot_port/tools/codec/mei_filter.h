@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #pragma once
 
+#include "mei_legacy_math.h"
+
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
@@ -14,18 +16,13 @@
 
 namespace yzk::mei_filter {
 
-constexpr uint8_t floor_average(uint8_t a, uint8_t b) {
-    return static_cast<uint8_t>((static_cast<unsigned>(a) + b) >> 1);
-}
-
 #if !defined(YZK_CODEC_PORTABLE_MATH_TEST) && defined(__x86_64__) && defined(__SSE2__)
-inline __m128i floor_average(__m128i a, __m128i b) {
-    const auto odd = _mm_and_si128(_mm_xor_si128(a, b), _mm_set1_epi8(1));
-    return _mm_sub_epi8(_mm_avg_epu8(a, b), odd);
+inline __m128i rounded_average(__m128i a, __m128i b) {
+    return _mm_avg_epu8(a, b);
 }
 #endif
 
-// Calculate the same nested floor averages lane-by-lane; source and output
+// Calculate the same nested upward-rounded averages lane-by-lane; source and output
 // stay disjoint. Reading one vector in each input includes no padding.
 inline void blend(const uint8_t *left, const uint8_t *center, const uint8_t *right,
     uint8_t *output, size_t bytes) {
@@ -35,18 +32,18 @@ inline void blend(const uint8_t *left, const uint8_t *center, const uint8_t *rig
         const auto a = _mm_loadu_si128(reinterpret_cast<const __m128i *>(left + byte));
         const auto b = _mm_loadu_si128(reinterpret_cast<const __m128i *>(center + byte));
         const auto c = _mm_loadu_si128(reinterpret_cast<const __m128i *>(right + byte));
-        _mm_storeu_si128(reinterpret_cast<__m128i *>(output + byte), floor_average(b, floor_average(a, c)));
+        _mm_storeu_si128(reinterpret_cast<__m128i *>(output + byte), rounded_average(b, rounded_average(a, c)));
     }
 #elif !defined(YZK_CODEC_PORTABLE_MATH_TEST) && defined(__aarch64__) && defined(__ARM_NEON)
     for (; bytes - byte >= 16; byte += 16) {
         const auto a = vld1q_u8(left + byte);
         const auto b = vld1q_u8(center + byte);
         const auto c = vld1q_u8(right + byte);
-        vst1q_u8(output + byte, vhaddq_u8(b, vhaddq_u8(a, c)));
+        vst1q_u8(output + byte, vrhaddq_u8(b, vrhaddq_u8(a, c)));
     }
 #endif
     for (; byte < bytes; ++byte)
-        output[byte] = floor_average(center[byte], floor_average(left[byte], right[byte]));
+        output[byte] = mei_legacy::average_pixels(center[byte], mei_legacy::average_pixels(left[byte], right[byte]));
 }
 
 // Filter a validated, as-stored RGBA subrectangle of the image. Each new

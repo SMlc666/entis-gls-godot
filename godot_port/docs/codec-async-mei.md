@@ -40,3 +40,32 @@ original opening.mei (no assets are copied into the repository):
 The parity script separately hashes displayed pixels, predictor pixels and PCM,
 then compares B-frame seeks across filter-flag combinations. A/B against the
 port is not a substitute for an independent original witness.
+
+## Authored SeekFrame
+
+The original method returns a raw decoder status, not the legacy HostSprite
+tooling Boolean: a settled seek (including an equal-cursor no-op) returns 0.
+This adapter returns a failure status for unusable targets rather than measuring
+success from texture changes. The game executable's native cursor holds a
+selected packet ID; the adapter therefore tracks its stream cursor separately
+from the current display image. The shipped stream declares 2,521 positions but
+has 2,520 stored images. An authored seek to terminal cursor 2,520 can retain
+stored image 2,519 while committing the declared cursor and audio clock. This
+does not change default playback's final stored frame. No original Windows
+game execution verified the full seek ABI, and the shipped CSX has no direct
+SeekFrame call; the new test exercises a real CSX instruction with the original
+movie. Direct HostSprite calls retain their existing synchronous Boolean.
+
+A seek keeps the requesting VM continuation and modal scope, pauses that
+session's audio while the worker reconstructs, and resumes only on a
+generation/owner/scope match. Stale requests from a retired entry cannot
+publish. Application pause suppresses publication; close cancels the request
+and returns without waiting for an already-running codec frame.
+
+    godot --headless --path godot_port --script res://tests/native_mei_authored_seek_smoke.gd -- /path/to/opening.mei
+
+Background open requires a loose, native filesystem path. If Godot can resolve
+a PCK resource or another path the worker cannot address, the existing bounded
+FileAccess path is used instead. The generated native fixture tests a packed
+MEI for this fallback. The repository's Android NDK build is an ABI capability,
+not an APK or device latency benchmark.

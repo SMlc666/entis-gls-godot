@@ -326,8 +326,26 @@ bool validate_mei_size(
         error = "MEI FileHdr, ImageInf, or SoundInf metadata is missing, duplicate, or truncated.";
         return false;
     }
-    const int64_t width_signed = read_s32_le(data + image_info->offset + 16);
-    const int64_t height_signed = read_s32_le(data + image_info->offset + 20);
+    const uint8_t *image = data + image_info->offset;
+    // Limit legacy XMM reconstruction to the no-alpha 8x8 DCT 4:1:1
+    // layout that it implements. For 0x28 frames, Entis declares Gamma
+    // in ImageInf even though the frame uses ERINA for its coefficients.
+    // The actual frame entropy format is checked separately.
+    constexpr uint32_t kDctEri = 1;
+    constexpr uint32_t kRunLengthGamma = 0xffffffffU;
+    constexpr uint32_t kRgbImage = 1;
+    constexpr uint32_t kYuv411 = 0x00040101;
+    constexpr uint32_t kDctBlockDegree = 3;
+    const uint32_t bits_per_pixel = read_u32_le(image + 24);
+    if (read_u32_le(image + 4) != kDctEri || read_u32_le(image + 8) != kRunLengthGamma
+        || read_u32_le(image + 12) != kRgbImage
+        || (bits_per_pixel != 24 && bits_per_pixel != 32)
+        || read_u32_le(image + 32) != kYuv411 || read_u32_le(image + 52) != kDctBlockDegree) {
+        error = "MEI image uses an unsupported profile (expected legacy 8x8 DCT 4:1:1 color).";
+        return false;
+    }
+    const int64_t width_signed = read_s32_le(image + 16);
+    const int64_t height_signed = read_s32_le(image + 20);
     if (width_signed == 0 || height_signed == 0) {
         error = "MEI image dimensions are invalid.";
         return false;

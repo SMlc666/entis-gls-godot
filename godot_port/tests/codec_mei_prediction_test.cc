@@ -19,11 +19,55 @@ static uint8_t scalar_ref(Reference ref, size_t width, size_t height, size_t x, 
     if (!ref.half_y)
         return static_cast<uint8_t>(top);
     const unsigned bottom_left = sample(x, y + 1);
-    const unsigned bottom = ref.half_x ? (bottom_left + sample(x + 1, y + 1) + 1) >> 1 : bottom_left;
+    const size_t bottom_neighbor = x % 8 >= 6 ? x - 1 : x + 1;
+    const unsigned bottom = ref.half_x ?
+        (bottom_left + sample(bottom_neighbor, y + 1) + 1) >> 1 : bottom_left;
     return static_cast<uint8_t>((top + bottom + 1) >> 1);
 }
 
+static bool verify_legacy_video_math() {
+    // Independent integer formulation: multiply modulo 65536, interpret
+    // the word as signed, then perform repeated floored halving.
+    size_t cases = 0;
+    for (int operation = -128; operation < 128; ++operation) {
+        const int exp = operation / 2 - (operation % 2 < 0);
+        const bool odd = operation % 2 != 0;
+        const int halves = exp < 0 ? -exp + odd : odd;
+        for (int q = 0; q < 256; ++q) {
+            const int factor = exp >= 16 ? 0 :
+                ((q + 1) * (odd ? 3 : 1) * (1LL << std::max(exp, 0))) % 65536;
+            for (int coefficient = -128; coefficient < 128; ++coefficient) {
+                int word = coefficient * factor % 65536;
+                if (word < 0)
+                    word += 65536;
+                if (word >= 32768)
+                    word -= 65536;
+                for (int half = 0; half < halves && word != 0 && word != -1; ++half)
+                    word = word / 2 - (word % 2 < 0);
+                if (word != yzk::mei_legacy::dequantize(static_cast<int8_t>(coefficient),
+                        static_cast<uint8_t>(q), static_cast<int8_t>(operation)))
+                    return false;
+                ++cases;
+            }
+        }
+    }
+    const auto rgb = yzk::mei_legacy::convert_rgb(0, -1, -1);
+    if (rgb.red != -2 || rgb.green != 2 || rgb.blue != -2)
+        return false;
+    std::array<int8_t, 64> plane{};
+    plane[0] = -8; plane[1] = -1;
+    plane[8] = 3; plane[9] = 12;
+    // Vertical first: column 0 -> -2, column 1 -> 6, then mean -> 2.
+    if (yzk::mei_legacy::upsample_chroma(plane, 3, 1) != 2
+        || yzk::mei_legacy::upsample_chroma(plane, 1, 1) != -2)
+        return false;
+    std::cout << "Verified " << cases << " legacy dequantization cases and signed RGB/chroma witnesses\n";
+    return true;
+}
+
 int main() {
+    if (!verify_legacy_video_math())
+        return 4;
     uint32_t state = 0x45f0f832U;
     const auto rnd = [&]() {
         state ^= state << 13;
@@ -45,11 +89,16 @@ int main() {
                     const Reference next{n.data(), rnd() % w, rnd() % h, (nm & 1) != 0, (nm & 2) != 0};
                     for (unsigned mode = 0; mode < 4; ++mode) {
                         const size_t y = rnd() % 16, count = 1 + rnd() % std::min<size_t>(w, 16);
-                        std::array<uint8_t, 68> buf;
+                        std::array<uint8_t, 68> buf, portable;
                         buf.fill(0xff);
+                        portable.fill(0xff);
                         // +1 intentionally uses an unaligned output address.
-                        yzk::mei_prediction::predict_row(buf.data() + 1, count, w, h, y,
+                        yzk::mei_prediction::predict_row<true>(buf.data() + 1, count, w, h, y,
                             mode & 1 ? &prev : nullptr, mode & 2 ? &next : nullptr);
+                        yzk::mei_prediction::predict_row<false>(portable.data() + 1, count, w, h, y,
+                            mode & 1 ? &prev : nullptr, mode & 2 ? &next : nullptr);
+                        if (buf != portable)
+                            return 3;
                         for (size_t x = 0; x < count; ++x) {
                             for (size_t channel = 0; channel < 4; ++channel) {
                                 uint8_t expected = channel == 3 ? 255 : 0;

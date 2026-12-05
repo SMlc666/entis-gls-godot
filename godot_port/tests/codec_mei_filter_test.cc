@@ -24,8 +24,8 @@ void scalar_reference(Bytes &image, size_t image_width, size_t x, size_t y, size
                 const size_t dst = (row * w + col) * 4 + channel;
                 horizontal[dst] = image[src];
                 if (col != 0 && col + 1 < w) {
-                    const unsigned avg = (static_cast<unsigned>(image[src - 4]) + image[src + 4]) / 2;
-                    horizontal[dst] = static_cast<uint8_t>((image[src] + avg) / 2);
+                    const unsigned avg = (static_cast<unsigned>(image[src - 4]) + image[src + 4] + 1U) / 2;
+                    horizontal[dst] = static_cast<uint8_t>((image[src] + avg + 1U) / 2);
                 }
             }
         }
@@ -37,8 +37,8 @@ void scalar_reference(Bytes &image, size_t image_width, size_t x, size_t y, size
                 const size_t dst = ((y + row) * image_width + x + col) * 4 + channel;
                 image[dst] = horizontal[src];
                 if (row != 0 && row + 1 < h) {
-                    const unsigned avg = (static_cast<unsigned>(horizontal[src - w * 4]) + horizontal[src + w * 4]) / 2;
-                    image[dst] = static_cast<uint8_t>((horizontal[src] + avg) / 2);
+                    const unsigned avg = (static_cast<unsigned>(horizontal[src - w * 4]) + horizontal[src + w * 4] + 1U) / 2;
+                    image[dst] = static_cast<uint8_t>((horizontal[src] + avg + 1U) / 2);
                 }
             }
         }

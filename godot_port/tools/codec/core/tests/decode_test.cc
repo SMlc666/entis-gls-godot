@@ -211,9 +211,9 @@ void check_mei_frames() {
     std::fill_n(impulse_reference.begin() + pixel_offset(7, 7), 3, 255);
     auto expected_filtered = solid_rgba(pixel_count, 0);
     // A separable center-plus-neighbor average diffuses one white pixel
-    // into a 3x3 patch; each division truncates.
+    // into a 3x3 patch using the verified legacy round-up averages.
     constexpr std::array<std::array<std::uint8_t, 3>, 3> spread{{
-        {{15, 31, 15}}, {{31, 63, 31}}, {{15, 31, 15}},
+        {{16, 32, 16}}, {{32, 64, 32}}, {{16, 32, 16}},
     }};
     for (std::size_t y = 0; y < spread.size(); ++y)
         for (std::size_t x = 0; x < spread[y].size(); ++x)

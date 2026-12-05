@@ -32,12 +32,20 @@ using two arithmetic shifts and a carry from their low-bit remainders.
 The final signed output saturates only after the exact shift. Pixel signedness
 and clipping remain the adapter's existing behavior.
 
-The loop filter computes floor of each unsigned byte half-sum before the next
-half-sum. SSE2's unsigned average rounds up; subtract the XOR low bit to get
-the floor. NEON's unsigned halving add directly floors. Borders and narrow
-regions are scalar; there are no loads past the last pixel, including odd
-widths or an unaligned region origin. The in-place vertical result reads only
-already-produced horizontal rows held in the scratch ring.
+The legacy MEI profile takes the signed low 16 bits of inverse-quantization
+before shifting, accumulates motion in wrapped signed bytes, rounds signed
+chroma averages upward (vertical before horizontal), and doubles RGB
+residuals only after color conversion and rounding. Scalar and accelerated
+paths share those rules. Diagonal motion also keeps the two last bottom
+taps of every eight-pixel group on the left; the top taps still go right,
+even when the bottom row is edge-clamped to the top row.
+
+The 4:2:1 movie filter uses nested upward-rounded byte averages. SSE2
+`pavgb` and NEON `vrhaddq_u8` directly implement that rule; the separate
+Godot sprite Shading filter is not changed. Borders and odd-width tails
+remain scalar, with no loads beyond the source row. The in-place vertical
+result reads only finalized horizontal rows held in the three-row scratch
+ring.
 
 ## Tests and gates
 

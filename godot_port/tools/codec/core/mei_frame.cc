@@ -3,9 +3,8 @@
 #include "limits.h"
 #include "../defined_integer.h"
 #include "../mei_idct.h"
-#if defined(YZK_CODEC_EXPERIMENTAL_MEI_PREDICTION)
 #include "../mei_prediction.h"
-#endif
+#include "../mei_legacy_math.h"
 #if defined(YZK_CODEC_EXPERIMENTAL_MEI_FILTER)
 #include "../mei_filter.h"
 #endif
@@ -204,11 +203,6 @@ uint8_t mei_clamp_byte(int value) {
 }
 
 #if !defined(YZK_CODEC_EXPERIMENTAL_MEI_FILTER)
-int mei_average_byte(int left, int right) {
-    // Matches the rounded byte average used by Entis' 486 loop-filter path.
-    return ((left >> 1) & 0x7f) + ((right >> 1) & 0x7f) + (left & right & 1);
-}
-
 void mei_filter_421_region(std::vector<uint8_t> &rgba, size_t image_width,
     size_t x_begin, size_t y_begin, size_t region_width, size_t region_height) {
     if (region_width < 2 || region_height < 2) return;
@@ -222,11 +216,11 @@ void mei_filter_421_region(std::vector<uint8_t> &rgba, size_t image_width,
             horizontal[(y * region_width + region_width - 1) * 4 + channel]
                 = rgba[source_offset(region_width - 1, y, channel)];
             for (size_t x = 1; x + 1 < region_width; ++x) {
-                const int neighbors = mei_average_byte(
+                const int neighbors = yzk::mei_legacy::average_pixels(
                     rgba[source_offset(x - 1, y, channel)],
                     rgba[source_offset(x + 1, y, channel)]);
                 horizontal[(y * region_width + x) * 4 + channel]
-                    = static_cast<uint8_t>(mei_average_byte(
+                    = static_cast<uint8_t>(yzk::mei_legacy::average_pixels(
                         rgba[source_offset(x, y, channel)], neighbors));
             }
         }
@@ -235,10 +229,10 @@ void mei_filter_421_region(std::vector<uint8_t> &rgba, size_t image_width,
         for (size_t x = 0; x < region_width; ++x) {
             for (size_t channel = 0; channel < 4; ++channel) {
                 const size_t dst = source_offset(x, y, channel);
-                const int neighbors = mei_average_byte(
+                const int neighbors = yzk::mei_legacy::average_pixels(
                     horizontal[((y - 1) * region_width + x) * 4 + channel],
                     horizontal[((y + 1) * region_width + x) * 4 + channel]);
-                rgba[dst] = static_cast<uint8_t>(mei_average_byte(
+                rgba[dst] = static_cast<uint8_t>(yzk::mei_legacy::average_pixels(
                     horizontal[(y * region_width + x) * 4 + channel], neighbors));
             }
         }
@@ -339,8 +333,9 @@ bool reconstruct_mei_frame_pixels(size_t width, size_t height,
     rgba.assign(width * height * 4, differential ? 0 : 255);
     minimum_luma = 255;
     maximum_luma = 0;
-    std::vector<int32_t> cumulative_vectors;
+    std::vector<int8_t> cumulative_vectors;
     if (differential) {
+        // Wrap each component at both motion-delta accumulation passes.
         cumulative_vectors.resize(motion_vectors->size());
         for (size_t i = 0; i < motion_vectors->size(); ++i)
             cumulative_vectors[i] = (*motion_vectors)[i];
@@ -349,7 +344,8 @@ bool reconstruct_mei_frame_pixels(size_t width, size_t height,
                 const size_t current = (y * block_width + x) * 4;
                 const size_t above = current - block_width * 4;
                 for (size_t component = 0; component < 4; ++component)
-                    cumulative_vectors[current + component] += cumulative_vectors[above + component];
+                    cumulative_vectors[current + component] = yzk::wrap_s8(
+                        cumulative_vectors[current + component] + cumulative_vectors[above + component]);
             }
         }
         for (size_t y = 0; y < block_height; ++y) {
@@ -357,7 +353,8 @@ bool reconstruct_mei_frame_pixels(size_t width, size_t height,
                 const size_t current = (y * block_width + x) * 4;
                 const size_t previous = current - 4;
                 for (size_t component = 0; component < 4; ++component)
-                    cumulative_vectors[current + component] += cumulative_vectors[previous + component];
+                    cumulative_vectors[current + component] = yzk::wrap_s8(
+                        cumulative_vectors[current + component] + cumulative_vectors[previous + component]);
             }
         }
     }
@@ -410,14 +407,18 @@ bool reconstruct_mei_frame_pixels(size_t width, size_t height,
                     const auto next_origin = reference_mode == -1 || reference_mode == 2
                         ? reference_origin(2) : std::pair<int, int>(0, 0);
 #if defined(YZK_CODEC_EXPERIMENTAL_MEI_PREDICTION)
+                    constexpr bool vectorize_prediction = true;
+#else
+                    constexpr bool vectorize_prediction = false;
+#endif
                     namespace prediction = yzk::mei_prediction;
                     const auto make_reference = [&](ByteView image,
                         const std::pair<int, int> &origin, size_t component) {
                         return prediction::Reference{image.data,
                             static_cast<size_t>(origin.first),
                             static_cast<size_t>(origin.second),
-                            (cumulative_vectors[vector_index + component] & 1) != 0,
-                            (cumulative_vectors[vector_index + component + 1] & 1) != 0};
+                            (static_cast<uint8_t>(cumulative_vectors[vector_index + component]) & 1U) != 0,
+                            (static_cast<uint8_t>(cumulative_vectors[vector_index + component + 1]) & 1U) != 0};
                     };
                     const auto prev = make_reference(reference, previous_origin, 0);
                     const auto next = make_reference(next_reference, next_origin, 2);
@@ -432,60 +433,15 @@ bool reconstruct_mei_frame_pixels(size_t width, size_t height,
                         // contract if reused with just one reference.
                         if (reference_mode == 2 && !has_prev) {
                             auto *row = rgba.data() + ((dst_y + y) * width + dst_x) * 4;
-                            prediction::predict_row(row, dst_cols, width, height, y, nullptr, &next);
+                            prediction::predict_row<vectorize_prediction>(row, dst_cols, width, height, y, nullptr, &next);
                             for (size_t i = 0; i < dst_cols * 4; ++i)
-                                row[i] = prediction::average(row[i], uint8_t{0});
+                                row[i] = yzk::mei_legacy::average_pixels(row[i], uint8_t{0});
                         } else {
-                            prediction::predict_row(rgba.data() + ((dst_y + y) * width + dst_x) * 4,
+                            prediction::predict_row<vectorize_prediction>(rgba.data() + ((dst_y + y) * width + dst_x) * 4,
                                 dst_cols, width, height, y, has_prev ? &prev : nullptr, has_next ? &next : nullptr);
                         }
                     }
-#else
-                    auto predicted_reference_pixel = [&](ByteView image,
-                        const std::pair<int, int> &origin, size_t component,
-                        size_t local_x, size_t local_y, size_t channel) {
-                        if (!image.data) return 0;
-                        const int horizontal_half = cumulative_vectors[vector_index + component] & 1;
-                        const int vertical_half = cumulative_vectors[vector_index + component + 1] & 1;
-                        const auto sample = [&](size_t x, size_t y) {
-                            const size_t source_x = std::min<size_t>(
-                                static_cast<size_t>(origin.first) + x, width - 1);
-                            const size_t source_y = std::min<size_t>(
-                                static_cast<size_t>(origin.second) + y, height - 1);
-                            return static_cast<int>(image.data[(source_y * width + source_x) * 4 + channel]);
-                        };
-                        const int top_left = sample(local_x, local_y);
-                        if (!horizontal_half && !vertical_half) return top_left;
-                        const int top_right = horizontal_half ? sample(local_x + 1, local_y) : top_left;
-                        const int top = horizontal_half ? (top_left + top_right + 1) >> 1 : top_left;
-                        if (!vertical_half) return top;
-                        const int bottom_left = sample(local_x, local_y + 1);
-                        const int bottom_right = horizontal_half
-                            ? sample(local_x + 1, local_y + 1) : bottom_left;
-                        const int bottom = horizontal_half
-                            ? (bottom_left + bottom_right + 1) >> 1 : bottom_left;
-                        return (top + bottom + 1) >> 1;
-                    };
-                    for (size_t local_y = 0; local_y < 16 && dst_y + local_y < height; ++local_y) {
-                        for (size_t local_x = 0; local_x < 16 && dst_x + local_x < width; ++local_x) {
-                            const size_t dst_pixel = ((dst_y + local_y) * width + dst_x + local_x) * 4;
-                            for (size_t channel = 0; channel < 4; ++channel) {
-                                const int previous_value = (reference_mode == 1 || reference_mode == 2)
-                                    ? predicted_reference_pixel(reference, previous_origin, 0, local_x, local_y, channel) : 0;
-                                const int next_value = (reference_mode == -1 || reference_mode == 2)
-                                    ? predicted_reference_pixel(next_reference, next_origin, 2, local_x, local_y, channel) : 0;
-                                if (reference_mode == 2)
-                                    rgba[dst_pixel + channel] = static_cast<uint8_t>((previous_value + next_value + 1) >> 1);
-                                else if (reference_mode == 1)
-                                    rgba[dst_pixel + channel] = static_cast<uint8_t>(previous_value);
-                                else if (reference_mode == -1)
-                                    rgba[dst_pixel + channel] = static_cast<uint8_t>(next_value);
-                                else
-                                    rgba[dst_pixel + channel] = channel == 3 ? 255 : 0;
-                            }
-                        }
-                    }
-#endif
+
                 }
                 for (size_t block = 0; block < 6; ++block) {
                     const size_t operation_index = macroblock * 2 + (block >= 4 ? 1 : 0);
@@ -509,7 +465,7 @@ bool reconstruct_mei_frame_pixels(size_t width, size_t height,
                         int8_t coefficient = coefficients[coefficient_base + index * 6 + block];
                         if (block > 0 && block < 4 && index == 0)
                             coefficient = yzk::wrap_s8(coefficient + coefficients[coefficient_base]);
-                        spectrum[zigzag[index]] = yzk::dequantize_mei(
+                        spectrum[zigzag[index]] = yzk::mei_legacy::dequantize(
                             coefficient, quantization[quant_base + index], operation);
 #if defined(YZK_CODEC_EXPERIMENTAL_MEI_IDCT)
                         has_ac |= index != 0 && spectrum[zigzag[index]] != 0;
@@ -534,7 +490,7 @@ bool reconstruct_mei_frame_pixels(size_t width, size_t height,
 #endif
                     std::transform(samples.begin(), samples.end(), spatial[block].begin(), convert);
                 }
-                // 4:1:1 stores U and V as 8x8 planes replicated to 16x16 pixels.
+                // Chroma interpolation is signed and ordered vertical before horizontal.
                 for (size_t local_y = 0; local_y < 16; ++local_y) {
                     const size_t y_block = local_y / 8;
                     const size_t y_in_block = local_y % 8;
@@ -545,40 +501,26 @@ bool reconstruct_mei_frame_pixels(size_t width, size_t height,
                         const int y_value = differential
                             ? static_cast<int>(spatial[y_index][y_in_block * 8 + x_in_block])
                             : static_cast<int>(static_cast<uint8_t>(spatial[y_index][y_in_block * 8 + x_in_block]));
-                        const int u = spatial[4][(local_y / 2) * 8 + local_x / 2];
-                        const int v = spatial[5][(local_y / 2) * 8 + local_x / 2];
+                        const int u = yzk::mei_legacy::upsample_chroma(spatial[4], local_x, local_y);
+                        const int v = yzk::mei_legacy::upsample_chroma(spatial[5], local_x, local_y);
                         row_minimum = std::min(row_minimum, y_value);
                         row_maximum = std::max(row_maximum, y_value);
                         const size_t x = bx * 16 + local_x;
                         const size_t y = by * 16 + local_y;
                         if (x >= width || y >= height) continue;
                         const size_t pixel = (y * width + x) * 4;
+                        const auto rgb = yzk::mei_legacy::convert_rgb(y_value, u, v);
                         if (differential) {
-                            // Entis scales Y/U/V before its RGB conversion and
-                            // clips only after adding each residual to its
-                            // reference pixel. Clipping the unscaled residual
-                            // first loses odd values and overflows on saturated
-                            // chroma.
-                            const int y2 = y_value * 2;
-                            const int u2 = u * 2;
-                            const int v2 = v * 2;
-                            const int u7 = u2 * 7;
-                            const int u3 = u2 * 3;
-                            const int v3 = v2 * 3;
-                            const int blue_delta = y2 + static_cast<int>(yzk::floor_shift(u7, 2));
-                            const int green_delta = y2 - static_cast<int>(yzk::floor_shift(u3 + v3 + v3, 3));
-                            const int red_delta = y2 + static_cast<int>(yzk::floor_shift(v3, 1));
-                            rgba[pixel] = mei_clamp_byte(static_cast<int>(rgba[pixel]) + red_delta);
-                            rgba[pixel + 1] = mei_clamp_byte(static_cast<int>(rgba[pixel + 1]) + green_delta);
-                            rgba[pixel + 2] = mei_clamp_byte(static_cast<int>(rgba[pixel + 2]) + blue_delta);
+                            // Multiply the already rounded RGB residual; scaling the
+                            // three input channels first changes signed floor rounding.
+                            rgba[pixel] = mei_clamp_byte(static_cast<int>(rgba[pixel]) + 2 * rgb.red);
+                            rgba[pixel + 1] = mei_clamp_byte(static_cast<int>(rgba[pixel + 1]) + 2 * rgb.green);
+                            rgba[pixel + 2] = mei_clamp_byte(static_cast<int>(rgba[pixel + 2]) + 2 * rgb.blue);
                             rgba[pixel + 3] = 255;
                         } else {
-                            const int blue = y_value + static_cast<int>(yzk::floor_shift(u * 7, 2));
-                            const int green = y_value - static_cast<int>(yzk::floor_shift(u * 3 + v * 6, 3));
-                            const int red = y_value + static_cast<int>(yzk::floor_shift(v * 3, 1));
-                            rgba[pixel] = mei_clamp_byte(red);
-                            rgba[pixel + 1] = mei_clamp_byte(green);
-                            rgba[pixel + 2] = mei_clamp_byte(blue);
+                            rgba[pixel] = mei_clamp_byte(rgb.red);
+                            rgba[pixel + 1] = mei_clamp_byte(rgb.green);
+                            rgba[pixel + 2] = mei_clamp_byte(rgb.blue);
                         }
                     }
                 }
