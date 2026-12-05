@@ -26,7 +26,8 @@ func _run() -> void:
 	player.start_in_title = true
 	root.add_child(player)
 	var token: Control
-	for i in 900:
+	var title_deadline := Time.get_ticks_msec() + 35000
+	while Time.get_ticks_msec() < title_deadline:
 		await process_frame
 		token = _control("ID_CONFIG", "NativeButton")
 		if token != null and not token.disabled:

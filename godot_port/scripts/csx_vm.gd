@@ -104,6 +104,7 @@ class CsxRef extends RefCounted:
 
 
 class CsxInstance extends RefCounted:
+	var authored_form_refs: Array[WeakRef] = []
 	const MAX_FIELD_INDEX := 65535
 	const MAX_FIELDS := 65536
 	var type_name: String
@@ -165,12 +166,16 @@ class StackFrame extends RefCounted:
 	var locals: Dictionary = {}
 	var local_order: Array[String] = []
 	var this_obj: Variant = null
-	var catch_target: int = -1
+	var exception_handlers: Array[Dictionary] = []
+	var pending_catch: Dictionary = {}
 	var block_depth: int = 0
 	var block_locals: Array[int] = []
 	var last_new_var_name: String = ""
 	var last_new_stack_size: int = -1
 	var has_native_command_poll := false
+	var authored_form_ref: WeakRef
+	var has_owned_modal_surface := false
+	var authored_input_filter_ref: WeakRef
 
 	func _init(p_name: String, p_return_ip: int = -1, p_this: Variant = null) -> void:
 		name = p_name
@@ -1211,8 +1216,14 @@ func step() -> bool:
 				if not _is_valid_instruction_target(catch_addr):
 					last_error = "异常处理目标不是有效指令边界：0x%X" % catch_addr
 					return false
-				if not call_stack.is_empty():
-					call_stack.back().catch_target = catch_addr
+				if call_stack.is_empty() or call_stack.back().block_depth >= MAX_VM_BLOCK_DEPTH:
+					last_error = "CSX 异常作用域无效或超过上限。"
+					return false
+				var frame := call_stack.back() as StackFrame
+				frame.block_locals.append(frame.local_order.size())
+				frame.block_depth += 1
+				frame.exception_handlers.append({"target": catch_addr, "depth": frame.block_depth,
+					"locals": frame.local_order.size(), "stack": eval_stack.size()})
 			else:
 				var formal_args: Array[Dictionary] = []
 				for _a in range(count):
@@ -1224,6 +1235,17 @@ func step() -> bool:
 					formal_args.append({"type": ty, "class": cls, "name": aname})
 					if not last_error.is_empty():
 						return false
+				var owner := call_stack.back() as StackFrame if not call_stack.is_empty() else null
+				if func_name == "@CATCH" and owner != null and not owner.pending_catch.is_empty():
+					if owner.block_depth >= MAX_VM_BLOCK_DEPTH or owner.local_order.size() + count > MAX_VM_LOCALS or count != 2:
+						last_error = "CSX catch 参数或作用域无效。"
+						return false
+					owner.block_locals.append(owner.local_order.size())
+					owner.block_depth += 1
+					owner.add_local(formal_args[0]["name"], owner.pending_catch["code"])
+					owner.add_local(formal_args[1]["name"], owner.pending_catch["message"])
+					owner.pending_catch.clear()
+					return true
 				var is_inner_block: bool = (pending_return_ip < 0 and not call_stack.is_empty() and func_name.is_empty())
 				if is_inner_block:
 					var cur_frame: StackFrame = call_stack.back()
@@ -1264,6 +1286,8 @@ func step() -> bool:
 			if not call_stack.is_empty():
 				var cur_frame: StackFrame = call_stack.back()
 				if cur_frame.block_depth > 0:
+					if not cur_frame.exception_handlers.is_empty() and cur_frame.exception_handlers.back()["depth"] == cur_frame.block_depth:
+						cur_frame.exception_handlers.pop_back()
 					cur_frame.block_depth -= 1
 					var prev_count: int = cur_frame.block_locals.pop_back() if not cur_frame.block_locals.is_empty() else 0
 					while cur_frame.local_order.size() > prev_count:
@@ -1279,6 +1303,8 @@ func step() -> bool:
 				last_error = "jump 目标不是有效指令边界：0x%X" % target
 				return false
 			ip = target
+			if rel < 0:
+				_commit_idle_input_boundary()
 
 		7: # cjump
 			var cond := _read_u8()
@@ -1302,8 +1328,7 @@ func step() -> bool:
 			var mode := _read_u8()
 			var argc := _read_s32()
 			var func_name := _read_string()
-			if mode == 0:
-				_read_u16() # throw marker
+			var exception_code := _read_u16() if mode == 0 else 0
 			if not last_error.is_empty():
 				return false
 			if argc < 0 or argc > MAX_VM_CALL_ARGUMENTS:
@@ -1315,6 +1340,12 @@ func step() -> bool:
 			var args: Array = []
 			for _i in range(argc):
 				args.push_front(eval_stack.pop_back())
+
+			if mode == 0:
+				if func_name != "@CATCH" or argc > 1:
+					last_error = "不支持的 CSX throw 形式: %s (%d)" % [func_name, argc]
+					return false
+				return _throw_script_exception(exception_code, str(resolve_value(args[0])) if argc == 1 else "")
 
 			if mode == 2: # member call: receiver is args[0]
 				if args.is_empty():
@@ -1609,7 +1640,7 @@ func step() -> bool:
 			var frame: StackFrame = call_stack.pop_back()
 			# The visible parent can return before its original script has
 			# resumed its input poll (and may still flush the window queue).
-			if not is_synchronous_call and NativeUiModal.is_modal(frame.name):
+			if not is_synchronous_call and frame.has_owned_modal_surface:
 				var window := native_ui_host_window()
 				if window != null:
 					window.suspend_command_ingress_until_poll()
@@ -2175,6 +2206,7 @@ func _sprite_has_checked_button(sprite: CsxHostClass.HostSprite, button_id: Stri
 # post-poll work updates the return marker and checks the text reveal.
 var _story_idle_poll_frame: WeakRef
 var _story_idle_reveal_revision := -1
+var _story_pending_idle_boundary: WeakRef
 
 
 func story_input_poll_needs_settle() -> bool:
@@ -2188,18 +2220,37 @@ func story_input_poll_needs_settle() -> bool:
 	return _story_idle_reveal_revision != host.message_reveal_revision
 
 
+func _is_story_input_poll() -> bool:
+	return not is_synchronous_call and not call_stack.is_empty() and call_stack.back().name == "AdvScreen::hitret"
+
+
 func _settle_story_input_poll(key: int, result: int) -> int:
-	if host == null or key != 1 or call_stack.is_empty() or call_stack.back().name != "AdvScreen::hitret":
+	if host == null or not _is_story_input_poll():
 		return result
 	if result > 0:
+		_story_pending_idle_boundary = null
 		host.is_waiting_input = false
-	elif host.is_waiting_input and story_input_poll_needs_settle():
-		_story_idle_poll_frame = weakref(call_stack.back())
-		_story_idle_reveal_revision = host.message_reveal_revision
-		# One extra authored iteration per frame/reveal generation, not a
-		# busy poll. The next empty poll commits the cooperative input wait.
+	elif key == 1 and host.is_waiting_input:
+		# This is an empty advance poll, not yet the end of the input
+		# cycle. The rest of this iteration still checks other buttons and
+		# may flush them. Park only on the same frame's loop back-edge.
+		_story_pending_idle_boundary = weakref(call_stack.back())
 		host.is_waiting_input = false
 	return result
+
+
+func _commit_idle_input_boundary() -> void:
+	if _story_pending_idle_boundary == null or host == null or is_synchronous_call or call_stack.is_empty():
+		return
+	var frame := _story_pending_idle_boundary.get_ref() as StackFrame
+	if frame == null:
+		_story_pending_idle_boundary = null
+		return
+	if call_stack.back() == frame:
+		_story_pending_idle_boundary = null
+		_story_idle_poll_frame = weakref(frame)
+		_story_idle_reveal_revision = host.message_reveal_revision
+		host.is_waiting_input = true
 
 
 func _is_polling_sprite_activation() -> bool:
@@ -2214,69 +2265,108 @@ func _report_unsupported_host_method(owner_host: Variant, capability: String) ->
 		last_error = "当前未实现宿主能力: %s" % capability
 
 
+## A method can inherit several authored sibling panels from one receiver.
+## An independently created form local to a nested continuation owns only
+## itself, even when that continuation shares the parent's receiver.
+func native_modal_surfaces(frame: StackFrame) -> Array[CsxHostClass.HostSprite]:
+	var surfaces: Array[CsxHostClass.HostSprite] = []
+	var window := native_ui_host_window()
+	if frame == null or window == null:
+		return surfaces
+	var local := frame.authored_form_ref.get_ref() as CsxHostClass.HostSprite if frame.authored_form_ref != null else null
+	if frame.this_obj is CsxInstance:
+		var receiver := frame.this_obj as CsxInstance
+		var local_belongs_to_receiver := local == null
+		for reference in receiver.authored_form_refs:
+			var form := reference.get_ref() as CsxHostClass.HostSprite
+			if form == null:
+				continue
+			local_belongs_to_receiver = local_belongs_to_receiver or form == local
+			if form.get_root_window() == window:
+				surfaces.append(form)
+		if local_belongs_to_receiver:
+			return surfaces
+		surfaces.clear()
+	if local != null and local.get_root_window() == window:
+		surfaces.append(local)
+	return surfaces
+
+
+func native_modal_surface(frame: StackFrame) -> CsxHostClass.HostSprite:
+	var surfaces := native_modal_surfaces(frame)
+	return surfaces.front() if not surfaces.is_empty() else null
+
+
 func front_native_modal_frame() -> StackFrame:
-	for index in range(call_stack.size() - 1, -1, -1):
-		var frame := call_stack[index]
-		if NativeUiModal.is_modal(frame.name):
-			return frame
-	return null
+	var frames := native_modal_frames()
+	return frames.back() if not frames.is_empty() else null
 
 
 func native_modal_frames() -> Array[StackFrame]:
 	var frames: Array[StackFrame] = []
-	for frame: StackFrame in call_stack:
-		if NativeUiModal.is_modal(frame.name):
+	if is_synchronous_call or call_stack.is_empty():
+		return frames
+	var seen := {}
+	for form in native_modal_surfaces(call_stack.front()):
+		seen[form.get_instance_id()] = true
+	for index in range(1, call_stack.size()):
+		var frame := call_stack[index]
+		var surfaces := native_modal_surfaces(frame)
+		var new_scope := false
+		for form in surfaces:
+			var id := form.get_instance_id()
+			new_scope = new_scope or not seen.has(id)
+			seen[id] = true
+		if new_scope:
+			frame.has_owned_modal_surface = true
 			frames.append(frame)
 	return frames
+
+
+func _record_authored_frame_form(sprite: CsxHostClass.HostSprite) -> void:
+	if is_synchronous_call or call_stack.is_empty():
+		return
+	var frame := call_stack.back() as StackFrame
+	if frame.authored_form_ref == null:
+		frame.authored_form_ref = weakref(sprite)
+	if not frame.this_obj is CsxInstance:
+		return
+	var receiver := frame.this_obj as CsxInstance
+	for value: Variant in receiver.fields.values():
+		# Original form fields can be scalar sprites or ordered arrays of panes.
+		if not ((value is CsxHostClass.HostSprite and value == sprite) or (value is Array and value.has(sprite))):
+			continue
+		for index in range(receiver.authored_form_refs.size() - 1, -1, -1):
+			var form: Variant = receiver.authored_form_refs[index].get_ref()
+			if form == sprite:
+				return
+			if form == null:
+				receiver.authored_form_refs.remove_at(index)
+		if receiver.authored_form_refs.size() < 256:
+			receiver.authored_form_refs.append(weakref(sprite))
+		return
 
 
 func native_ui_host_window() -> CsxHostClass.HostWindow:
 	return data_vars[4].get("value", null) as CsxHostClass.HostWindow if data_vars.size() > 4 else null
 
 
-## Authored ID_CLOSE hides the MessageFrame inside AdvScreen::hitret,
-## then calls TestHitret and shows the same frame after its input poll.
-## Other uses of TestHitret (e.g. before dialogue) are not a reveal target.
-const DIALOGUE_REVEAL_INPUT_INDEX := 5
-
-
-func native_dialogue_reveal_wait_frame() -> StackFrame:
-	if is_synchronous_call or front_native_modal_frame() != null:
-		return null
-	for index in range(call_stack.size() - 1, 0, -1):
-		var wait := call_stack[index]
-		if wait.name != "TestHitret":
-			continue
-		var owner := call_stack[index - 1]
-		var adv := owner.this_obj as CsxInstance
-		if owner.name != "AdvScreen::hitret" or owner.get_local("isShow") != -1 or adv == null:
-			return null
-		var message := adv.get_field("msgFrame") as CsxInstance
-		if message != null and message.type_name == "MessageFrame" and message.get_field("isShow") == 0:
-			return wait
-		return null
-	return null
-
-
-func _consume_scoped_ui_filter_press(window: CsxHostClass.HostWindow, index: int) -> bool:
+func _consume_scoped_ui_filter_press(window: CsxHostClass.HostWindow, index: int, filter: CsxHostClass.HostInputFilter) -> bool:
 	if host == null or not host.has_pending_scoped_input_press() or call_stack.is_empty() or is_synchronous_call:
 		return false
 	var frame := call_stack.back() as StackFrame
 	var modal := front_native_modal_frame()
 	if modal != null:
 		return (
-			frame == modal and NativeUiModal.cancel_index(modal.name) == index
-			and host.consume_scoped_input_press(window.get_instance_id(), frame, index)
+			frame == modal
+			and host.consume_scoped_input_press(window.get_instance_id(), frame, index, filter)
 		)
-	return (
-		index == DIALOGUE_REVEAL_INPUT_INDEX and frame == native_dialogue_reveal_wait_frame()
-		and host.consume_scoped_input_press(window.get_instance_id(), frame, index)
-	)
+	return false
 
 
-func _modal_allows_queued_source(source_id: int, window: CsxHostClass.HostWindow, modal_name: String) -> bool:
+func _modal_allows_queued_source(source_id: int, window: CsxHostClass.HostWindow, modal: StackFrame) -> bool:
 	var source := instance_from_id(source_id) as CsxHostClass.HostSprite if is_instance_id_valid(source_id) else null
-	return source != null and source.get_root_window() == window and NativeUiModal.accepts_input(modal_name, source)
+	return source != null and source.get_root_window() == window and NativeUiModal.group_accepts_input(native_modal_surfaces(modal), source)
 
 
 func _dispatch_input_filter_method(flt: CsxHostClass.HostInputFilter, method: String, args: Array) -> Variant:
@@ -2304,14 +2394,17 @@ func _dispatch_input_filter_method(flt: CsxHostClass.HostInputFilter, method: St
 		"GetJoyButtonPushed":
 			var key := int(args[0]) if args.size() > 0 else 0
 			var dev := int(args[1]) if args.size() > 1 else 0
+			if flt.host != null and not is_synchronous_call:
+				flt.host.observe_platform_input_filter(flt)
 			var window := native_ui_host_window()
-			if flt.host != null and window != null and _consume_scoped_ui_filter_press(window, key):
+			if not call_stack.is_empty() and not is_synchronous_call and flt.host == host:
+				var current := call_stack.back() as StackFrame
+				if current.has_owned_modal_surface:
+					if current.authored_input_filter_ref == null or current.authored_input_filter_ref.get_ref() != flt:
+						current.authored_input_filter_ref = weakref(flt)
+			if flt.host != null and window != null and _consume_scoped_ui_filter_press(window, key, flt):
 				return 1
-			# The UI already supplied the semantic advance for this press.
-			# Do not also deliver the physical mouse binding into Hitret
-			# (where the authored command loop can interpret it as History).
-			var owns_left: bool = host != null and host.story_advance_owns_left_press and not call_stack.is_empty() and call_stack.back().name == "AdvScreen::hitret"
-			return _settle_story_input_poll(key, flt.get_joy_button_pushed(key, dev, _is_polling_sprite_activation(), -1, owns_left))
+			return _settle_story_input_poll(key, flt.get_joy_button_pushed(key, dev, _is_polling_sprite_activation(), -1, _is_story_input_poll()))
 		"FlushJoyButtonPushed":
 			var dev := int(args[0]) if args.size() > 0 else 0
 			var key := int(args[1]) if args.size() > 1 else -1
@@ -2646,7 +2739,10 @@ func _dispatch_resource_manager_method(manager: CsxHostClass.HostResourceManager
 			var parent_spr = args[0] if not args.is_empty() else null
 			var page_id: String = str(args[1]) if args.size() > 1 else ""
 			if parent_spr is CsxHostClass.HostSprite:
-				return _resource_error_code(manager.create_form_page(parent_spr, page_id))
+				var result := manager.create_form_page(parent_spr, page_id)
+				if result == 1:
+					_record_authored_frame_form(parent_spr)
+				return _resource_error_code(result)
 			return 1
 		_:
 			_report_unsupported_host_method(manager.host, "HostResourceManager.%s" % method)
@@ -2695,8 +2791,8 @@ func _dispatch_file_method(file: CsxHostClass.HostFile, method: String, args: Ar
 			return null
 
 
-func _allows_deferred_window_detach(frame_name: String, page_id: String) -> bool:
-	return NativeUiModal.defers_active_exit(frame_name, page_id)
+func _allows_deferred_window_detach(frame: StackFrame, sprite: CsxHostClass.HostSprite) -> bool:
+	return native_modal_surfaces(frame).has(sprite) and front_native_modal_frame() == frame
 
 
 func _has_live_activation(sprite: CsxHostClass.HostSprite) -> bool:
@@ -2713,7 +2809,7 @@ func _defer_window_detach(window: CsxHostClass.HostWindow, value: Variant) -> bo
 	var frame := call_stack.back() as StackFrame
 	if (
 		sprite == null or sprite.root_window != window or not window.root_sprites.has(sprite)
-		or not _allows_deferred_window_detach(frame.name, str(sprite.fields.get("form_page_id", "")))
+		or not _allows_deferred_window_detach(frame, sprite)
 		or not _has_live_activation(sprite) or sprite.activation_action_type != 0
 		or not sprite.activation_fade_enabled or sprite.activation_end_alpha != 256
 		or not is_finite(sprite.activation_duration_ms)
@@ -2776,7 +2872,7 @@ func _resume_timed_modal_command() -> bool:
 		return false
 	var result := 0
 	if host.has_pending_commands_for_window(win.get_instance_id()):
-		result = win.get_command(pending.output, 0, pending.consume, _modal_allows_queued_source.bind(win, modal.name))
+		result = win.get_command(pending.output, 0, pending.consume, _modal_allows_queued_source.bind(win, modal))
 	if result == 0 and _runtime_monotonic_usec() < pending.deadline_usec:
 		return true
 	_pending_modal_command = null
@@ -2834,7 +2930,7 @@ func _dispatch_window_method(win: CsxHostClass.HostWindow, method: String, args:
 		"GetJoyButtonPushed":
 			var key := _to_int(args[0]) if args.size() > 0 else 0
 			var dev := _to_int(args[1]) if args.size() > 1 else 0
-			return _settle_story_input_poll(key, win.get_joy_button_pushed(key, dev, _is_polling_sprite_activation()))
+			return _settle_story_input_poll(key, win.get_joy_button_pushed(key, dev, _is_polling_sprite_activation(), _is_story_input_poll()))
 		"IsJoyButtonPushing":
 			var key := _to_int(args[0]) if args.size() > 0 else 0
 			var dev := _to_int(args[1]) if args.size() > 1 else 0
@@ -2848,7 +2944,7 @@ func _dispatch_window_method(win: CsxHostClass.HostWindow, method: String, args:
 			var guard := Callable()
 			if modal != null and win == native_ui_host_window():
 				modal.has_native_command_poll = true
-				guard = _modal_allows_queued_source.bind(win, modal.name)
+				guard = _modal_allows_queued_source.bind(win, modal)
 			var wait_ms := _to_int(args[1]) if args.size() > 1 else -1
 			var consume := _to_int(args[2]) if args.size() > 2 else 1
 			var output: Variant = args[0] if args.size() > 0 else null
@@ -3072,6 +3168,33 @@ func _require_eval_stack(count: int, operation: String) -> bool:
 		last_error = "%s 指令求值栈不足（需要 %d，实际 %d）。" % [operation, count, eval_stack.size()]
 		return false
 	return true
+
+
+## Throw unwinds the VM's own continuations, not the Godot scene. The try
+## record owns its stack and lexical boundaries (including nested tries).
+func _throw_script_exception(code: int, message: String) -> bool:
+	for index in range(call_stack.size() - 1, -1, -1):
+		var owner := call_stack[index] as StackFrame
+		if owner.exception_handlers.is_empty():
+			continue
+		var handler: Dictionary = owner.exception_handlers.back()
+		if eval_stack.size() < int(handler["stack"]):
+			last_error = "CSX throw 损坏了调用方求值栈。"
+			return false
+		owner.exception_handlers.pop_back()
+		call_stack.resize(index + 1)
+		eval_stack.resize(handler["stack"])
+		owner.block_depth = handler["depth"]
+		owner.block_locals.resize(owner.block_depth)
+		while owner.local_order.size() > int(handler["locals"]):
+			owner.locals.erase(owner.local_order.pop_back())
+		owner.pending_catch = {"code": code, "message": message}
+		pending_return_ip = -1
+		pending_call_args.clear()
+		ip = handler["target"]
+		return true
+	last_error = "未捕获的 CSX 异常 %d: %s" % [code, message]
+	return false
 
 
 func _is_valid_instruction_target(target: int) -> bool:

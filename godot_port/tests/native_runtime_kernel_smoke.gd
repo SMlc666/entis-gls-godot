@@ -141,7 +141,11 @@ func _test_timed_modal_command() -> void:
 	vm.data_by_name["command"] = response
 	vm.data_vars.append({"name": "command", "value": response})
 	var image := PackedByteArray()
-	var modal := "ConfigWindow::run"
+	var modal := "TestTimingScope"
+	var form := Host.HostSprite.new(0, host)
+	form.fields["form_page_id"] = "TEST_OWNED_FORM"
+	form.is_button = true
+	active.add_sprite(4, form)
 	for consume: int in [-1, 0]:
 		var entry := image.size()
 		var entry_name := "consume" if consume != 0 else "peek"
@@ -160,9 +164,10 @@ func _test_timed_modal_command() -> void:
 	vm.image = image
 
 	_expect(kernel.begin_entry(vm, host, "consume", [], "config-command"), "Begin modal with a real timed command opcode")
+	_mark_owned_test_form(vm, form)
 	var generation := host.current_command_scope()
 	var waiting := kernel.run_slice(vm, host, 1000, 30, true)
-	_expect(waiting.reason == Kernel.Stop.COOPERATIVE_WAIT and waiting.steps == 6 and vm.eval_stack.is_empty(),
+	_expect(waiting.reason == Kernel.Stop.COOPERATIVE_WAIT and waiting.steps == 5 and vm.eval_stack.is_empty(),
 		"Empty modal wait suspends the authored result without pushing an empty value prematurely")
 	var evaluated := vm.call_address_sync(sync_address, [], 10)
 	_expect(evaluated.get("ok", false) and evaluated.get("result", evaluated.get("value", 0)) == 42,
@@ -170,7 +175,7 @@ func _test_timed_modal_command() -> void:
 	_expect(kernel.submit_command(host, "OTHER", "", 0, 1, null, other, generation, "", null), "Queue a background command")
 	var early := kernel.run_slice(vm, host, 2000, 30, true)
 	_expect(early.steps == 0 and response.get_field("strID") == null, "A different window cannot wake the modal")
-	_expect(kernel.submit_command(host, "RIGHT", "FORM_RIGHT", 2, 71, Vector2i(17, 21), active, generation, "", null), "Queue foreground event")
+	_expect(kernel.submit_command(host, "RIGHT", "FORM_RIGHT", 2, 71, Vector2i(17, 21), active, generation, "", form), "Queue foreground event")
 	var wake := kernel.run_slice(vm, host, 3000, 30, true)
 	_expect(wake.reason == Kernel.Stop.HALTED and vm.last_return_value == 1 and wake.steps == 1,
 		"Same-window command wakes before timeout and completes exactly one suspended return")
@@ -180,26 +185,38 @@ func _test_timed_modal_command() -> void:
 		"Consuming a foreground event does not drain other windows")
 
 	_expect(kernel.begin_entry(vm, host, "consume", [], "timeout"), "Begin independent timeout case")
+	_mark_owned_test_form(vm, form)
 	kernel.run_slice(vm, host, 10000, 30, true)
 	_expect(kernel.run_slice(vm, host, 42999, 30, true).steps == 0, "33 ms wait does not expire early")
 	_expect(kernel.run_slice(vm, host, 43000, 30, true).reason == Kernel.Stop.HALTED and vm.last_return_value == 0,
 		"Timeout resumes the opcode after the call with one empty result")
 
 	_expect(kernel.begin_entry(vm, host, "peek", [], "peek"), "Begin non-consuming timed poll")
+	_mark_owned_test_form(vm, form)
 	kernel.run_slice(vm, host, 50000, 30, true)
 	generation = host.current_command_scope()
-	_expect(kernel.submit_command(host, "PEEK", "", 0, 2, null, active, generation, "", null), "Queue command after peek suspended")
+	_expect(kernel.submit_command(host, "PEEK", "", 0, 2, null, active, generation, "", form), "Queue command after peek suspended")
 	_expect(kernel.run_slice(vm, host, 51000, 30, true).reason == Kernel.Stop.HALTED and vm.last_return_value == 1
 		and host.has_pending_commands_for_window(active.get_instance_id()), "Wait continuation preserves non-consuming peek")
 
 	_expect(kernel.begin_entry(vm, host, "consume", [], "retiring"), "Begin a scope that will retire")
+	_mark_owned_test_form(vm, form)
 	kernel.run_slice(vm, host, 60000, 30, true)
 	generation = host.begin_command_scope("replacement")
-	_expect(kernel.submit_command(host, "NEW", "", 0, 3, null, active, generation, "", null), "Queue replacement event in new generation")
+	_expect(kernel.submit_command(host, "NEW", "", 0, 3, null, active, generation, "", form), "Queue replacement event in new generation")
 	_expect(kernel.run_slice(vm, host, 61000, 30, true).reason == Kernel.Stop.HALTED and vm.last_return_value == 0
 		and host.has_pending_commands_for_window(active.get_instance_id()), "Retiring poll must not consume the next generation's input")
 	vm.shutdown_runtime()
 	host.shutdown_runtime()
+
+
+func _mark_owned_test_form(vm: VM, form: Host.HostSprite) -> void:
+	# Enter the authored frame, then model the attached form as if built by
+	# its CSX CreateFormPage call. The dispatch name is deliberately generic.
+	_expect(vm.step() and not vm.call_stack.is_empty(), "Enter one native focus owner")
+	var owner := vm.call_stack.back() as VM.StackFrame
+	owner.authored_form_ref = weakref(form)
+	vm.call_stack.push_front(VM.StackFrame.new("TestOuterApplication"))
 
 
 func _write_enter(image: PackedByteArray, id: String) -> void:

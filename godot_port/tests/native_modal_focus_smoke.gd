@@ -64,7 +64,7 @@ func _boot(game: String, title: bool) -> bool:
 func _title() -> void:
 	if not _expect(await _wait(func() -> bool:
 		var menu := _find("ID_PAGE_MENU", true)
-		return menu != null and _stack("GetCommand") and _is_interactive(_button(menu.find_form_item("ID_START"))) and _is_interactive(_button(menu.find_form_item("ID_CONFIG")))), "Original Title must reach its visible authored menu"):
+		return menu != null and _stack("GetCommand") and _is_interactive(_button(menu.find_form_item("ID_START"))) and _is_interactive(_button(menu.find_form_item("ID_CONFIG"))), 3600), "Original Title must reach its visible authored menu"):
 		return
 	var menu := _find("ID_PAGE_MENU", true)
 	var title_start := menu.find_form_item("ID_START")
@@ -81,7 +81,7 @@ func _title() -> void:
 	# driven from Story Config below.
 	await create_timer(0.4).timeout
 	_tap(KEY_ESCAPE)
-	if not _expect(await _wait(func() -> bool: return not _stack(CONFIG) and player.is_title_mode and _is_interactive(_button(_find("ID_START")))), "Original Title menu input must recover after closing Config"):
+	if not _expect(await _wait(func() -> bool: return not _stack(CONFIG) and player.is_title_mode and _is_interactive(_button(_find("ID_START")))), "Original Title menu input must recover after closing Config: " + _describe_state()):
 		return
 	title_start = _find("ID_START")
 	if not _expect(_activate(_find("ID_CONTINUE")), "Open native Title Continue"):

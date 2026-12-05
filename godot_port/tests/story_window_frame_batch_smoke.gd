@@ -106,7 +106,7 @@ func _run() -> void:
 				if not page.is_activating and page.transparency == 0 and wrapper != null and wrapper.is_visible_in_tree():
 					voice_open = true
 					break
-		if not voice_open or not animated_open or _player.is_voice_details_open:
+		if not voice_open or not animated_open or _player.vm.native_modal_surface(_player.vm.front_native_modal_frame()) != _voice_page():
 			await _finish("Native voice details did not animate to a visible page (cycle %d, open=%s, animated=%s, VM=%s)" % [cycle, voice_open, animated_open, _player.vm.last_error])
 			return
 		if not include_close:

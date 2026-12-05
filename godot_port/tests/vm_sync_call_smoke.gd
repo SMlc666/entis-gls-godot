@@ -9,6 +9,7 @@ func _initialize() -> void:
 
 func _run() -> void:
 	var failures: Array[String] = []
+	_test_csx_throw_unwinds_and_does_not_trigger_on_normal_return(failures)
 	_test_failed_query_restores_execution_and_clears_stale_error(failures)
 	_test_timed_out_side_effect_call_keeps_mutation(failures)
 	_test_sync_call_restores_return_and_nested_sync_state(failures)
@@ -236,6 +237,62 @@ func _test_clear_runtime_state_breaks_csx_reference_cycles(failures: Array[Strin
 	vm.clear_runtime_state()
 	_check(vm.global_vars.is_empty() and vm.data_by_name.is_empty() and vm.host == null,
 		"shutdown_runtime and its compatibility alias must be idempotent", failures)
+
+
+func _test_csx_throw_unwinds_and_does_not_trigger_on_normal_return(failures: Array[String]) -> void:
+	for throws: bool in [true, false]:
+		var vm = VmClass.new()
+		var image := PackedByteArray([4])
+		_append_string(image, "OriginalApplication")
+		_append_s32(image, 0)
+		image.append(4)
+		_append_string(image, "@TRY")
+		_append_s32(image, -1)
+		image.append(0)
+		var catch_delta := image.size()
+		_append_s32(image, 0)
+		image.append_array(PackedByteArray([8, 5]))
+		_append_s32(image, 0)
+		_append_string(image, "OriginalCallee")
+		image.append(1)
+		image.append(6)
+		var normal_delta := image.size()
+		_append_s32(image, 0)
+		image.encode_s32(catch_delta, image.size() - (catch_delta + 4))
+		image.append(4)
+		_append_string(image, "@CATCH")
+		_append_s32(image, 2)
+		image.append(4)
+		_append_string(image, "error")
+		image.append(6)
+		_append_string(image, "message")
+		image.append_array(PackedByteArray([2, 1, 4]))
+		_append_s32(image, 0)
+		image.append_array(PackedByteArray([9, 0]))
+		image.encode_s32(normal_delta, image.size() - (normal_delta + 4))
+		image.append_array(PackedByteArray([5, 2, 0, 4]))
+		_append_s32(image, 42)
+		image.append_array(PackedByteArray([9, 0]))
+		var callee := image.size()
+		image.append(4)
+		_append_string(image, "OriginalCallee")
+		_append_s32(image, 0)
+		if throws:
+			image.append_array(PackedByteArray([8, 0]))
+			_append_s32(image, 0)
+			_append_string(image, "@CATCH")
+			image.append_array(PackedByteArray([37, 0]))
+		else:
+			image.append_array(PackedByteArray([2, 0, 4]))
+			_append_s32(image, 1)
+			image.append_array(PackedByteArray([9, 0]))
+		vm.functions["OriginalApplication"] = 0
+		vm.functions["OriginalCallee"] = callee
+		vm.image = image
+		var result: Dictionary = vm.call_function_sync("OriginalApplication", [], 50)
+		_check(result.get("ok", false) and result.get("result", result.get("value", -1)) == (37 if throws else 42),
+			"CSX throw enters its original catch; a normal leave preserves the application frame: " + str(result), failures)
+		vm.shutdown_runtime()
 
 
 func _query_instruction(value: String) -> PackedByteArray:

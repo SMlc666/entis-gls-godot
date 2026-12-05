@@ -6,13 +6,8 @@ const TEST_FRAME := "SyntheticDialog::run"
 const TEST_PAGE := "SYNTHETIC_CLOSING_PAGE"
 
 
-class TestVm extends Vm:
-	func _allows_deferred_window_detach(frame_name: String, page_id: String) -> bool:
-		return super._allows_deferred_window_detach(frame_name, page_id) or (frame_name == TEST_FRAME and page_id == TEST_PAGE)
-
-
 var _host: Host
-var _vm: TestVm
+var _vm: Vm
 var _window: Host.HostWindow
 
 
@@ -22,8 +17,9 @@ func _initialize() -> void:
 
 func _run() -> void:
 	_host = Host.new("")
-	_vm = TestVm.new(_host)
+	_vm = Vm.new(_host)
 	_window = Host.HostWindow.new(_host)
+	_vm.data_vars = [{}, {}, {}, {}, {"value": _window}]
 	_vm.image = PackedByteArray([2, 0, 4, 42, 0, 0, 0, 9, 0]) # load 42; return
 	_vm.functions["Replace"] = 0
 
@@ -120,6 +116,7 @@ func _run() -> void:
 	var too_long := _page(TEST_PAGE, 1001)
 	var looping := _page(TEST_PAGE, 300, 1)
 	for unchanged: Host.HostSprite in [same_method_wrong_page, too_long, looping]:
+		_vm.call_stack.back().authored_form_ref = weakref(unchanged) if unchanged != same_method_wrong_page else null
 		_vm._dispatch_window_method(_window, "DetachSprite", [unchanged])
 		if _vm.refresh_cooperative_sleep() or unchanged.root_window != null:
 			_fail("Unknown pages and non-bounded one-shot fades still detach immediately")
@@ -128,9 +125,10 @@ func _run() -> void:
 	_reset_entry()
 	_vm.call_stack.back().name = "UnregisteredDialog::run"
 	var unregistered := _page()
+	_vm.call_stack.back().authored_form_ref = null
 	_vm._dispatch_window_method(_window, "DetachSprite", [unregistered])
 	if _vm.refresh_cooperative_sleep() or unregistered.root_window != null:
-		_fail("A different function using the same page does not implicitly gain an asynchronous detach")
+		_fail("A same-ID form without ownership evidence does not gain an asynchronous detach")
 		return
 
 	_reset_entry()
@@ -156,6 +154,7 @@ func _run() -> void:
 
 func _reset_entry() -> void:
 	_vm.start_entry("Replace")
+	_vm.call_stack.append(Vm.StackFrame.new("Entry"))
 	_vm.call_stack.append(Vm.StackFrame.new(TEST_FRAME))
 
 
@@ -165,6 +164,8 @@ func _page(page_id: String = TEST_PAGE, duration: int = 300, action: int = 0) ->
 	sprite.is_visible = true
 	sprite.size = Vector2i(20, 20)
 	_window.add_sprite(0, sprite)
+	if page_id == TEST_PAGE and _vm.call_stack.back().authored_form_ref == null:
+		_vm.call_stack.back().authored_form_ref = weakref(sprite)
 	sprite.set_blending_envelope(256)
 	sprite.begin_activation(duration, action)
 	return sprite

@@ -65,3 +65,18 @@ parent without changing its BGM speaker art to the disabled variant. Clicking
 the parent speaker directly left both the nested dialog and the sampled
 speaker region unchanged; Escape closed the nested dialog. These are spot
 checks of this game's original screen, not a complete input-mapping audit.
+
+### Same-depth sibling order
+
+The reference executable (SHA-256
+`dcfda53443f02fead45a1bee1ae6998e75c2f499cc046f76548dc85614bf4aaf`)
+dispatches `AddSprite` via `0x48bf10` to generic attachment
+(`0x4b62b0`). Its depth insertion (`0x4b7800`) advances past the
+existing entry when new depth is greater **or equal**. The paint traversal
+starts at the back of that list and decrements (`0x4b7246–0x4b7365`).
+Thus for new same-depth attachments, earlier siblings paint over later
+siblings, irrespective of texture, opacity, names or script scope.
+The port uses signed descending depth and explicitly breaks ties by
+descending source attachment index for both the HostWindow projection and
+logical subtree readback; it leaves the source lists intact. This evidence
+does not independently verify every detach/reattach or depth-change path.

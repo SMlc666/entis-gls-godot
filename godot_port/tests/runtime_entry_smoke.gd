@@ -56,7 +56,7 @@ func _test_scene_transition(wait_function: String) -> void:
 	_append_integer(image, 73)
 	image.append_array(PackedByteArray([9, 0]))
 	vm.image = image
-	vm.functions["Title"] = title_address
+	vm.functions["Starting"] = title_address
 	vm.globals_by_name["session-marker"] = "retained"
 	vm.is_halted = false
 
@@ -67,7 +67,7 @@ func _test_scene_transition(wait_function: String) -> void:
 	else:
 		_expect(vm.awaiting_host_confirmation and host.pending_confirmation_active and offered.size() == 1, "An explicit provider must receive an unanswered prompt")
 
-	_expect(player._start_native_title_script(), "Player must be able to replace the previous %s suspension with Title" % wait_function)
+	_expect(player._show_title_screen(), "Player must be able to replace the previous %s suspension with Title" % wait_function)
 	_expect(vm.cooperative_sleep_deadline_usec == 0 and not vm.cooperative_yield_requested and not vm.awaiting_host_confirmation, "New title must not inherit %s suspension" % wait_function)
 	_expect(not host.pending_confirmation_active and not host.resolve_confirmation(-1), "Abandoned confirmation must not remain answerable")
 	_expect(vm.step() and vm.eval_stack == [73] and vm.step() and vm.is_halted and vm.last_return_value == 73, "Title must advance immediately without a stale return value from %s" % wait_function)

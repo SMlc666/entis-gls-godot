@@ -78,7 +78,6 @@ var voice_char_mutes: Dictionary = {
 
 
 # Diagnostics for an authored UI feature unavailable in the current context.
-var last_missing_native_surface := ""
 
 # Title Screen UI Nodes
 var title_panel: PanelContainer
@@ -93,8 +92,7 @@ var host_sprite_controls: Dictionary = {}
 var host_texture_opacity_cache: Dictionary = {}
 var host_texture_opacity_cache_sweep_ticks: int = 0
 var last_host_input_was_pointer: bool = false
-var native_title_result_handled: bool = false
-var native_title_load_pending: bool = false
+var _native_application_running := false
 var host_window_last_viewport_size: Vector2 = Vector2.ZERO
 var _projected_redraw_window_id: int = 0
 var _modal_focus_window_id := -1
@@ -405,6 +403,7 @@ func _start_engine() -> void:
 	print("[AdvPlayer] Using game resources from: %s" % game_dir)
 
 	host = CsxHostClass.new(game_dir)
+	host.platform_input_events = true
 	host.cursor_position_provider = Callable(self, "_get_host_cursor_position")
 	if not save_dir_override.is_empty():
 		host.save_dir = save_dir_override
@@ -444,6 +443,14 @@ func _start_engine() -> void:
 		message_label.text = "[color=#e06c75]Prologue 执行失败: %s[/color]" % pro_res.get("error", "")
 		return
 
+	# A player launch runs the authored top-level application. Its CSX
+	# dispatcher owns logo, title, new game, load, gallery and exit.
+	if start_in_title:
+		if _begin_native_application("main", "native-application"):
+			is_initialized = true
+			message_label.hide()
+		return
+
 	var init_res := vm.call_function_sync("Initialize", [], 500_000)
 	if not init_res.get("ok", false):
 		message_label.show()
@@ -462,9 +469,6 @@ func _start_engine() -> void:
 	is_initialized = true
 	message_label.hide()
 
-	if start_in_title:
-		_show_title_screen()
-		return
 
 	if not _activate_runtime_entry("ScenarioLoop", [start_scenario], "runtime-start"):
 		message_label.show()
@@ -486,6 +490,7 @@ func run_runtime_frame(delta: float, now_usec: int) -> void:
 	_process_mei_movie(delta)
 	if not is_initialized:
 		return
+	_update_native_application_presentation()
 	if adv_temp_layer != null:
 		adv_temp_layer.visible = not is_title_mode
 	if is_title_mode:
@@ -501,7 +506,7 @@ func run_runtime_frame(delta: float, now_usec: int) -> void:
 		if not is_running:
 			return
 		host.advance_sprite_animations(delta)
-		_process_native_title(now_usec)
+		_process_native_application_menu(now_usec)
 		return
 	if _is_story_paused():
 		return
@@ -519,9 +524,14 @@ func run_runtime_frame(delta: float, now_usec: int) -> void:
 	# With the frontend acting as the outer game loop, a normal return from
 	# ScenarioLoop (including confirmed ID_TITLE) must resume the original
 	# Title entry after CSX runs cleanup. Never convert a VM failure into it.
-	if is_running and vm.is_halted and vm.completed_entry_name == "ScenarioLoop" and vm.last_error.is_empty():
+	if not _native_application_running and is_running and vm.is_halted and vm.completed_entry_name == "ScenarioLoop" and vm.last_error.is_empty():
 		_show_title_screen()
 		return
+	if _native_application_running:
+		if vm.is_halted:
+			_finish_native_application()
+			return
+		_update_native_application_presentation()
 	# Animation and any synchronous CSX mutations are ready to present.
 	# Project the final tree once, not the pre- and post-command trees
 	# inside the same Godot callback.
@@ -537,10 +547,10 @@ var _native_cancel_visual_frame: WeakRef
 
 
 func _input(event: InputEvent) -> void:
-	# Clear on release and on the start of every new press (before GUI
-	# dispatch), including a press aimed at an authored button or modal.
-	if host != null and event is InputEventMouseButton and event.button_index == MOUSE_BUTTON_LEFT:
-		host.story_advance_owns_left_press = false
+	# Releases must reach the same physical state even when a projected
+	# control now owns the pointer or focus moved during the press.
+	if host != null and (event is InputEventKey or event is InputEventMouseButton) and not event.is_pressed():
+		host.forward_platform_input(event)
 	# Cancel is not keyboard focus navigation and must not choose new art.
 	var wants_cancel: bool = (
 		(event is InputEventKey and event.pressed and not event.echo and event.keycode == KEY_ESCAPE)
@@ -554,14 +564,6 @@ func _input(event: InputEvent) -> void:
 		last_host_input_was_pointer = false
 		_native_cancel_visual_frame = null
 
-	# Hidden authored dialogue is waiting in its own filter poll, not the
-	# ordinary line-advance path. Do not deliver this click to both.
-	if (event is InputEventMouseButton and event.pressed and event.button_index == MOUSE_BUTTON_LEFT
-		and story_window_compositor_active and not is_title_mode and not _is_story_paused()
-		and runtime_kernel.submit_dialogue_reveal(vm, host)):
-		get_viewport().set_input_as_handled()
-		return
-
 	# Capture a quick cancel tap before the focused Godot Control can eat it.
 	if not wants_cancel or host == null or vm == null:
 		return
@@ -569,18 +571,15 @@ func _input(event: InputEvent) -> void:
 	var window := vm.native_ui_host_window() as CsxHostClass.HostWindow
 	if modal == null or window == null:
 		return
-	var index := NativeUiModal.cancel_index(modal.name)
-	if index >= 0:
-		_native_cancel_visual_frame = weakref(modal)
-		runtime_kernel.submit_modal_cancel(host, window, modal, index)
-		get_viewport().set_input_as_handled()
-
-
-func _native_modal_name() -> String:
-	if vm == null:
-		return ""
-	var modal = vm.front_native_modal_frame()
-	return modal.name if modal != null else ""
+	# The original script sometimes polls a loaded filter without OpenFilter.
+	# Use the exact instance this continuation queried, not a global guess.
+	var filter := modal.authored_input_filter_ref.get_ref() as CsxHostClass.HostInputFilter if modal.authored_input_filter_ref != null else null
+	if filter != null:
+		var index := filter.authored_button_index_for_press(event)
+		if index >= 0:
+			_native_cancel_visual_frame = weakref(modal)
+			runtime_kernel.submit_modal_cancel(host, window, modal, filter, index)
+			get_viewport().set_input_as_handled()
 
 
 func _native_window_ready_for_input(window: CsxHostClass.HostWindow) -> bool:
@@ -589,60 +588,36 @@ func _native_window_ready_for_input(window: CsxHostClass.HostWindow) -> bool:
 	if is_title_mode and not window.has_polled_command_scope():
 		return false
 	var modal := vm.front_native_modal_frame() if vm != null else null
-	# Confirm displays enabled authored sprites during its opening fade,
-	# but flushes before accepting the first Yes/No command.
-	return modal == null or modal.name != "Confirm" or modal.has_native_command_poll
+	# An authored form can paint before its opening command flush. Do not
+	# take input on the new surface until its own continuation actually polls.
+	return modal == null or modal.has_native_command_poll
 
 
 func _can_deliver_native_sprite_input(sprite: CsxHostClass.HostSprite) -> bool:
 	var owner := sprite.get_root_window() as CsxHostClass.HostWindow
 	if owner != null and not _native_window_ready_for_input(owner):
 		return false
-	var modal_name := _native_modal_name()
-	if modal_name.is_empty():
+	var modal := vm.front_native_modal_frame() if vm != null else null
+	if modal == null:
 		return sprite.is_effectively_input_enabled()
-	return vm.native_ui_host_window() == sprite.get_root_window() and NativeUiModal.accepts_input(modal_name, sprite)
+	return vm.native_ui_host_window() == sprite.get_root_window() and NativeUiModal.group_accepts_input(vm.native_modal_surfaces(modal), sprite)
 
 
 func _gui_input(event: InputEvent) -> void:
-	if is_title_mode or not _native_modal_name().is_empty():
-		return
-	if event is InputEventMouseButton and event.pressed:
-		if event.button_index == MOUSE_BUTTON_WHEEL_UP:
-			_request_native_history()
-			accept_event()
-		elif event.button_index == MOUSE_BUTTON_LEFT and host != null and host.is_waiting_input:
-			if story_window_compositor_active and _native_stack_contains("AdvScreen::hitret"):
-				host.story_advance_owns_left_press = true
-			_advance_line()
-			accept_event()
+	# Projected buttons and scroll controls get first refusal. For an
+	# unclaimed pointer press, deliver the physical event, not a game ID.
+	if host != null and event is InputEventMouseButton and event.is_pressed() and host.forward_platform_input(event):
+		accept_event()
 
 
 func _unhandled_input(event: InputEvent) -> void:
-	if not _native_modal_name().is_empty():
-		return
-	if event is InputEventKey and event.pressed and not event.echo and event.keycode == KEY_CTRL:
-		if host != null and not _is_story_paused():
-			host.skip_input_pending = true
-	if event is InputEventKey and event.pressed and not event.echo:
-		if event.keycode == KEY_ESCAPE:
-			if is_title_mode and native_appreciation_mode:
-				_close_native_appreciation()
-				get_viewport().set_input_as_handled()
-				return
-			if not is_title_mode:
-				_open_config_modal()
-				get_viewport().set_input_as_handled()
-				return
-		elif event.keycode == KEY_PAGEUP and not is_title_mode:
-			_request_native_history()
-			get_viewport().set_input_as_handled()
-			return
-	if is_title_mode:
-		return
-	if event.is_action_pressed("ui_accept") or (event is InputEventKey and event.pressed and (event.keycode == KEY_SPACE or event.keycode == KEY_ENTER)):
-		if host != null and host.is_waiting_input:
-			_advance_line()
+	if event is InputEventKey and event.is_pressed() and not event.is_echo() and host != null and host.forward_platform_input(event):
+		get_viewport().set_input_as_handled()
+
+
+func _notification(what: int) -> void:
+	if what == NOTIFICATION_WM_WINDOW_FOCUS_OUT and host != null:
+		host.clear_platform_input()
 
 
 func _advance_line() -> void:
@@ -882,7 +857,7 @@ func _sync_adv_cg_sprite(sprite: Variant) -> void:
 	if tone_material != null:
 		for parameter: String in ["filter_mode", "intensity", "use_tone_lut", "tone_flags"]:
 			adv_cg_material.set_shader_parameter(parameter, tone_material.get_shader_parameter(parameter))
-		var tone_lut: Variant = tone_material.get_shader_parameter("tone_lut") if bool(tone_material.get_shader_parameter("use_tone_lut")) else null
+		var tone_lut: Variant = tone_material.get_shader_parameter("tone_lut") if (tone_material.get_shader_parameter("use_tone_lut") == true) else null
 		adv_cg_material.set_shader_parameter("tone_lut", tone_lut)
 	var active_mask: bool = native_sprite.alpha_texture != null and native_sprite.alpha_range > 0 and native_sprite.alpha_range < 256
 	var tile_image := str(native_sprite.fields.get("effect_type", "")) == "TileImage"
@@ -1556,12 +1531,6 @@ func _escape_native_message_brackets(text: String) -> String:
 	return "".join(parts)
 
 
-func _request_native_history() -> void:
-	if _native_story_menu_modal_active() or _try_open_native_story_menu("ID_HISTORY"):
-		return
-	_report_missing_native_surface("Story:HistoryWindow")
-
-
 func _on_bg_updated(bg_name: String, texture: Texture2D) -> void:
 	if texture != null:
 		bg_rect.texture = texture
@@ -1717,140 +1686,69 @@ func _reset_story_interaction_state(context_id: String = "story-transition") -> 
 	runtime_kernel.reset_interaction(host, context_id)
 
 
-func _show_title_screen() -> void:
-	if not _start_native_title_script():
-		_reset_story_interaction_state("title-contract-failed")
+# An explicit developer launch of a scenario can hand the initialized VM
+# back to its application loop. A normal game stays inside main throughout.
+func _show_title_screen() -> bool:
+	return _begin_native_application("Starting", "native-application-resume")
+
+
+func _begin_native_application(entry: String, context: String) -> bool:
+	if not _activate_runtime_entry(entry, [], context):
+		_native_application_running = false
 		is_running = false
 		is_title_mode = false
-		if title_panel != null:
-			title_panel.hide()
-		if host_window_layer != null:
-			host_window_layer.hide()
-		if host_window_canvas != null:
-			for child in host_window_canvas.get_children():
-				host_window_canvas.remove_child(child)
-				child.queue_free()
-		host_sprite_controls.clear()
-		var error_text := "Entis 兼容性错误：无法启动原版 Title()。"
 		if message_label != null:
 			message_label.show()
-			message_label.text = error_text
-		push_error("[AdvPlayer] " + error_text)
-		return
-	print("[AdvPlayer] Switched to original CSX Title() screen.")
-
-
-func _start_native_title_script() -> bool:
-	if not _activate_runtime_entry("Title", [], "native-title"):
+			message_label.text = "Entis 兼容性错误：无法启动原版入口 %s。" % entry
 		return false
-	if host_window_layer != null:
-		host_window_layer.visible = true
-	if host_window_canvas != null:
-		for old_child in host_window_canvas.get_children():
-			host_window_canvas.remove_child(old_child)
-			old_child.queue_free()
-	host_sprite_controls.clear()
-	native_appreciation_mode = false
+	_native_application_running = true
+	is_running = true
+	_update_native_application_presentation()
+	return true
+
+
+func _update_native_application_presentation() -> void:
+	if not _native_application_running or vm == null:
+		return
+	# These flags select existing renderer and input adapters only. No
+	# function calls, return values or control flow are chosen here.
+	is_title_mode = not _native_stack_contains("ScenarioLoop")
+	native_appreciation_mode = is_title_mode and _native_stack_contains("Appreciation")
 	if title_panel != null:
-		title_panel.visible = true
-	native_title_result_handled = false
-	native_title_load_pending = false
-	is_title_mode = true
-	is_running = true
-	return true
+		title_panel.visible = is_title_mode
+	if is_title_mode and host_window_layer != null:
+		host_window_layer.show()
 
 
-func _start_native_appreciation_script() -> bool:
-	if not _activate_runtime_entry("Appreciation", [], "native-appreciation"):
-		return false
-	if host_window_layer != null:
-		host_window_layer.visible = true
-	if host_window_canvas != null:
-		for old_child in host_window_canvas.get_children():
-			host_window_canvas.remove_child(old_child)
-			old_child.queue_free()
-	host_sprite_controls.clear()
-	native_title_result_handled = false
-	native_appreciation_mode = true
-	is_title_mode = true
-	is_running = true
-	print("[AdvPlayer] Switched to original CSX Appreciation() screen.")
-	return true
-
-
-func _close_native_appreciation() -> void:
-	if not native_appreciation_mode:
+func _finish_native_application() -> void:
+	is_running = false
+	if not vm.last_error.is_empty():
 		return
-	_start_native_title_script()
+	# The original application completed normally; it has already run
+	# its cleanup when launched at main.
+	get_tree().quit(0)
 
 
-func _process_native_title(now_usec: int = -1) -> void:
+func _process_native_application_menu(now_usec: int) -> void:
 	if vm == null or host == null:
 		return
 	_sync_host_window_canvas()
-	var tick := now_usec if now_usec >= 0 else Time.get_ticks_usec()
-	var slice := runtime_kernel.run_slice(vm, host, tick, NATIVE_TITLE_STEPS_PER_FRAME, false,
-		_try_resume_native_title_load, _try_resume_native_title_load)
-	if slice.reason == NativeRuntimeKernel.Stop.HANDOFF:
-		return
+	var slice := runtime_kernel.run_slice(vm, host, now_usec, NATIVE_TITLE_STEPS_PER_FRAME, false)
 	if slice.reason == NativeRuntimeKernel.Stop.ERROR:
 		is_running = false
 		message_label.show()
-		message_label.text = "[color=#e06c75]标题脚本执行中断: %s[/color]" % vm.last_error
+		message_label.text = "[color=#e06c75]原版入口执行中断: %s[/color]" % vm.last_error
 		var frames: Array[String] = []
 		for frame: Variant in vm.call_stack:
 			frames.append(str(frame.name))
-		push_error("[AdvPlayer] Native screen stopped at 0x%X (%s): %s" % [vm.ip, " > ".join(frames), vm.last_error])
+		push_error("[AdvPlayer] Native application stopped at 0x%X (%s): %s" % [vm.ip, " > ".join(frames), vm.last_error])
 		return
-	# When Sleep prevented every step, the pre-batch projection above is
-	# still current. Keep the second pass after any executed VM work.
+	if vm.is_halted:
+		_finish_native_application()
+		return
+	_update_native_application_presentation()
 	if slice.steps > 0:
 		_sync_host_window_canvas()
-	if vm.is_halted:
-		if native_appreciation_mode:
-			_start_native_title_script()
-		else:
-			_handle_native_title_return()
-
-
-func _try_resume_native_title_load() -> bool:
-	if not is_title_mode or native_appreciation_mode or vm == null:
-		native_title_load_pending = false
-		return false
-	if not native_title_load_pending and not _native_stack_contains("EnterLoad"):
-		return false
-	var sc_obj: Variant = vm.globals_by_name.get("scObj", null)
-	if not sc_obj is CsxVMReader.CsxInstance:
-		return false
-	var is_load: Variant = sc_obj.get_field("isLoad")
-	if is_load != -1:
-		native_title_load_pending = false
-		return false
-	native_title_load_pending = true
-	for active_load_frame in ["EnterLoad", "Load", "NormalLoad", "QuickLoad", "LoadSaveWindow::loadsave", "LoadSaveWindow::run", "Confirm"]:
-		if _native_stack_contains(active_load_frame):
-			return false
-	native_title_load_pending = false
-	_resume_loaded_scenario_from_current_state("native-title-load")
-	return true
-
-
-func _handle_native_title_return() -> void:
-	if native_title_result_handled:
-		return
-	native_title_result_handled = true
-	var result := int(vm.last_return_value) if vm.last_return_value is int or vm.last_return_value is float else 0
-	match result:
-		1:
-			_on_title_start_game()
-		3:
-			if not _start_native_appreciation_script():
-				push_warning("[AdvPlayer] 原版 CSX Appreciation() 不可用，鉴赏未打开。")
-				_show_title_screen()
-		_:
-			# A zero result is used by native sub-flows such as cancel/back.
-			# Re-enter Title() to return to its original command loop.
-			_start_native_title_script()
 
 
 func _sync_host_window_canvas() -> bool:
@@ -1884,14 +1782,13 @@ func _sync_host_window_canvas() -> bool:
 		for wrapper in host_sprite_controls.values():
 			if is_instance_valid(wrapper) and wrapper.has_meta("native_simple_projection"):
 				wrapper.remove_meta("native_simple_projection")
-	var filter_title_depth := is_title_mode and not native_appreciation_mode
+	var filter_title_depth := false
 	var seen: Dictionary = {}
 	var modal_frames: Array = vm.native_modal_frames()
-	var modal_name: String = modal_frames.back().name if not modal_frames.is_empty() else ""
 	var restore_focus := _track_native_modal_focus(window, modal_frames)
 	var native_surface_has_input := _native_window_ready_for_input(window)
 	var front_modal: Variant = modal_frames.back() if not modal_frames.is_empty() else null
-	_sync_host_sprite_children(window.root_sprites, host_window_canvas, seen, filter_title_depth, native_surface_has_input, modal_name, false, native_surface_has_input, front_modal)
+	_sync_host_sprite_children(window.root_sprites, host_window_canvas, seen, filter_title_depth, native_surface_has_input, vm.native_modal_surfaces(front_modal), false, native_surface_has_input, front_modal)
 	var has_story_tree := not is_title_mode and not window.root_sprites.is_empty()
 	_set_story_window_compositor_active(has_story_tree)
 	if not is_title_mode:
@@ -2099,8 +1996,9 @@ func _sync_host_native_cg_tone_material(native_texture: TextureRect) -> void:
 	if tone_material == null or tone_material.shader == null:
 		_clear_host_native_cg_tone_material(native_texture)
 		return
-	var use_tone_lut := bool(tone_material.get_shader_parameter("use_tone_lut"))
-	var filter_mode := int(tone_material.get_shader_parameter("filter_mode"))
+	var use_tone_lut: bool = (tone_material.get_shader_parameter("use_tone_lut") == true)
+	var raw_mode: Variant = tone_material.get_shader_parameter("filter_mode")
+	var filter_mode := int(raw_mode) if raw_mode is int or raw_mode is float else 0
 	if not use_tone_lut and filter_mode == 0:
 		_clear_host_native_cg_tone_material(native_texture)
 		return
@@ -2345,30 +2243,28 @@ func _get_host_cursor_position() -> Vector2i:
 	return NativeCanvasLayout.logical_cursor(get_viewport_rect().size, get_global_mouse_position())
 
 
-func _sync_host_sprite_children(sprites: Array, parent: Control, seen: Dictionary, filter_title_depth: bool, ancestors_enabled: bool = true, modal_name: String = "", inside_modal: bool = false, native_surface_has_input: bool = true, front_window_modal: Variant = null) -> void:
+func _sync_host_sprite_children(sprites: Array, parent: Control, seen: Dictionary, filter_title_depth: bool, ancestors_enabled: bool = true, modal_surfaces: Array[CsxHostClass.HostSprite] = [], inside_modal: bool = false, native_surface_has_input: bool = true, front_window_modal: Variant = null) -> void:
 	# Keep painting and mouse hit order consistent with the source depth.
 	var ordered := NativeBitmapCompositor.ordered_for_paint(sprites)
-	if front_window_modal != null:
-		NativeUiModal.put_confirm_veil_behind_dialog(front_window_modal, ordered)
 	var next_index := parent.get_child_count()
 	for child in parent.get_children():
 		if child.has_meta("native_sprite_id"):
 			next_index = child.get_index()
 			break
 	for sprite: CsxHostClass.HostSprite in ordered:
-		_sync_host_sprite(sprite, parent, seen, filter_title_depth, ancestors_enabled, modal_name, inside_modal, native_surface_has_input)
+		_sync_host_sprite(sprite, parent, seen, filter_title_depth, ancestors_enabled, modal_surfaces, inside_modal, native_surface_has_input)
 		var wrapper: Control = host_sprite_controls[sprite.get_instance_id()]
 		if wrapper.get_index() != next_index:
 			parent.move_child(wrapper, next_index)
 		next_index += 1
 
 
-func _sync_host_sprite(sprite: CsxHostClass.HostSprite, parent: Control, seen: Dictionary, filter_title_depth: bool, ancestors_enabled: bool = true, modal_name: String = "", inside_modal: bool = false, native_surface_has_input: bool = true) -> void:
-	var enters_modal := not modal_name.is_empty() and not inside_modal and NativeUiModal.matches_surface(modal_name, sprite)
+func _sync_host_sprite(sprite: CsxHostClass.HostSprite, parent: Control, seen: Dictionary, filter_title_depth: bool, ancestors_enabled: bool = true, modal_surfaces: Array[CsxHostClass.HostSprite] = [], inside_modal: bool = false, native_surface_has_input: bool = true) -> void:
+	var enters_modal := not inside_modal and modal_surfaces.has(sprite)
 	var tree_enabled := ancestors_enabled and sprite.is_locally_input_enabled()
 	if enters_modal:
-		tree_enabled = native_surface_has_input and NativeUiModal.accepts_input(modal_name, sprite)
-	var modal_allows := modal_name.is_empty() or inside_modal or enters_modal
+		tree_enabled = native_surface_has_input and NativeUiModal.accepts_input(sprite, sprite)
+	var modal_allows := modal_surfaces.is_empty() or inside_modal or enters_modal
 	var input_enabled := tree_enabled and modal_allows
 	var instance_id := sprite.get_instance_id()
 	seen[instance_id] = true
@@ -2408,7 +2304,7 @@ func _sync_host_sprite(sprite: CsxHostClass.HostSprite, parent: Control, seen: D
 	# Topology/order and picked-surface ownership must still be reconciled when
 	# a local view is unchanged: source arrays can mutate in place during a load.
 	if not sprite.children.is_empty():
-		_sync_host_sprite_children(sprite.children, wrapper, seen, filter_title_depth, tree_enabled, modal_name, modal_allows, native_surface_has_input)
+		_sync_host_sprite_children(sprite.children, wrapper, seen, filter_title_depth, tree_enabled, modal_surfaces, modal_allows, native_surface_has_input)
 
 
 func _simple_story_projection_unchanged(wrapper: Control, sprite: CsxHostClass.HostSprite, filter_title_depth: bool, input_enabled: bool) -> bool:
@@ -2454,7 +2350,7 @@ static func _projection_texture_id(texture: Texture2D) -> int:
 	return texture.get_instance_id() if texture != null else 0
 
 
-func _apply_host_sprite_projection(wrapper: Control, sprite: CsxHostClass.HostSprite, is_root: bool, filter_title_depth: bool, input_enabled: bool) -> void:
+func _apply_host_sprite_projection(wrapper: Control, sprite: CsxHostClass.HostSprite, _is_root: bool, _filter_title_depth: bool, input_enabled: bool) -> void:
 	_sync_host_sprite_surface(wrapper, sprite)
 	wrapper.position = Vector2(sprite.position - sprite.rev_center)
 	wrapper.pivot_offset = Vector2(sprite.rev_center)
@@ -2480,7 +2376,7 @@ func _apply_host_sprite_projection(wrapper: Control, sprite: CsxHostClass.HostSp
 	if native_back_color != null:
 		native_back_color.visible = sprite.has_visible_back_fill()
 		native_back_color.color = NativeBitmapCompositor.packed_rgb(sprite.back_color)
-	wrapper.visible = _host_sprite_projection_visible(sprite, is_root, filter_title_depth)
+	wrapper.visible = sprite.is_visible
 	wrapper.modulate.a = NativeBitmapCompositor.opacity_for_transparency(sprite.transparency)
 	var native_button: TextureButton = wrapper.get_node_or_null("NativeButton")
 	if native_button != null:
@@ -2813,22 +2709,6 @@ func _sync_host_sprite_surface(wrapper: Control, sprite: CsxHostClass.HostSprite
 	wrapper.set_meta("native_projection_kind", kind)
 
 
-func _host_sprite_projection_visible(sprite: CsxHostClass.HostSprite, is_root: bool, filter_title_depth: bool) -> bool:
-	if not sprite.is_visible or not is_root:
-		return sprite.is_visible
-	if native_appreciation_mode and sprite.z_order >= 52000:
-		return false
-	if not filter_title_depth or sprite.z_order >= 52000:
-		return true
-	# Title exceptions are irrelevant to Story and to child sprites. Scope
-	# their subtree and stack scans here rather than once for every wrapper.
-	if str(sprite.fields.get("form_page_id", "")).begins_with("ID_PAGE_"):
-		return true
-	# Some original dialogs use an unmarked parent root. Retain that root
-	# by its registered form subtree, not dimensions or a button guess.
-	return NativeUiModal.subtree_has_surface(_native_modal_name(), sprite)
-
-
 func _format_host_message(sprite: CsxHostClass.HostSprite, label: RichTextLabel) -> String:
 	var content := _escape_native_message_brackets(sprite.display_text())
 	if sprite.message_pending and sprite.message_fade_ms > 0:
@@ -2940,14 +2820,6 @@ func _on_host_sprite_focus_entered(sprite: CsxHostClass.HostSprite) -> void:
 func _on_host_sprite_button_pressed(sprite: CsxHostClass.HostSprite) -> void:
 	if not _can_deliver_native_sprite_input(sprite) or sprite.btn_state == "disabled":
 		return
-	if native_appreciation_mode and sprite.btn_id == "ID_CLOSE":
-		_close_native_appreciation()
-		return
-	if is_title_mode and not native_appreciation_mode:
-		match sprite.btn_id:
-			"ID_EXITGAME":
-				get_tree().quit(0)
-				return
 	if host != null and not sprite.btn_id.is_empty():
 		var cursor_position := _host_sprite_logical_center(sprite)
 		if last_host_input_was_pointer:
@@ -2969,61 +2841,6 @@ func _queue_host_sprite_command(sprite: CsxHostClass.HostSprite, cursor: Vector2
 		if not sprite.full_btn_id.is_empty() or sprite.btn_id in ["ID_REC", "ID_PAGE1", "ID_PAGE2", "ID_TAG"]:
 			sprite.set_button_state("pushed")
 	return queued
-
-
-func _native_story_menu_modal_active() -> bool:
-	return not is_title_mode and not _native_modal_name().is_empty()
-
-
-## True means the verified native path owns this Story menu request. A
-## temporarily unavailable control must not open a second Godot UI.
-func _try_open_native_story_menu(command_id: String, diagnose_unavailable: bool = false) -> bool:
-	if is_title_mode or not story_window_compositor_active or host == null or vm == null or vm.data_vars.size() <= 4:
-		return false
-	var native_entry: String = NativeUiModal.STORY_MENU.get(command_id, "")
-	if native_entry.is_empty() or not vm.has_function(native_entry):
-		return false
-	var window := vm.native_ui_host_window() as CsxHostClass.HostWindow
-	if window == null:
-		return false
-	var window_id := window.get_instance_id()
-	if host.has_pending_commands_for_window(window_id) or host.is_native_command_dispatch_pending(window_id):
-		return true
-	if _is_story_paused() or not _native_stack_contains("AdvScreen::hitret") or not host.is_waiting_input:
-		return true
-
-	var targets: Array[CsxHostClass.HostSprite] = []
-	_collect_native_story_menu_targets(window.root_sprites, command_id, targets)
-	# Leave ambiguous, hidden, or disabled requests to the original UI. A
-	# Godot overlay must not bypass a restriction of the native control.
-	if targets.size() != 1:
-		if diagnose_unavailable:
-			push_warning("Original Story command %s has %d authored controls in the active window; expected exactly one." % [command_id, targets.size()])
-		return true
-	var sprite := targets[0]
-	var wrapper := host_sprite_controls.get(sprite.get_instance_id(), null) as Control
-	var button := wrapper.get_node_or_null("NativeButton") as TextureButton if is_instance_valid(wrapper) else null
-	if (sprite.get_root_window() == window and sprite.is_effectively_input_enabled() and button != null
-			and not button.disabled and button.is_visible_in_tree()
-			and button.mouse_filter != Control.MOUSE_FILTER_IGNORE):
-		# Match the projected button's input eligibility, not a parent
-		# transition alpha. The original Story menu can be interactive while
-		# an ancestor is fading. An alternate entry uses the target's position.
-		_queue_host_sprite_command(sprite, _host_sprite_logical_center(sprite))
-	elif diagnose_unavailable and button == null:
-		push_warning("Original Story command %s has no projected control; no replacement UI is provided." % command_id)
-	return true
-
-
-func _collect_native_story_menu_targets(sprites: Array, command_id: String, targets: Array[CsxHostClass.HostSprite], inside_menu: bool = false) -> void:
-	for sprite: CsxHostClass.HostSprite in sprites:
-		var is_menu_branch: bool = inside_menu or sprite.fields.get("form_page_id") == "ID_PAGE_ADV_MENU"
-		if is_menu_branch and sprite.is_button and sprite.btn_id == command_id:
-			targets.append(sprite)
-		if targets.size() < 2:
-			_collect_native_story_menu_targets(sprite.children, command_id, targets, is_menu_branch)
-		if targets.size() >= 2:
-			return
 
 
 func _host_sprite_logical_center(sprite: CsxHostClass.HostSprite) -> Vector2i:
@@ -3182,14 +2999,7 @@ func _disconnect_host_callback(signal_name: String, method_name: String) -> void
 		source_signal.disconnect(callback)
 
 
-func _open_config_modal() -> void:
-	if _native_story_menu_modal_active() or _native_stack_contains("ConfigWindow::run") or _try_open_native_story_menu("ID_CONFIG", true):
-		return
-	_report_missing_native_surface("Story:ConfigWindow")
-
-
 func _exit_title_to_game() -> void:
-	native_title_load_pending = false
 	is_title_mode = false
 	title_panel.visible = false
 	if host_window_layer != null:
@@ -3218,6 +3028,7 @@ func _resume_loaded_scenario_from_current_state(context_id: String) -> bool:
 		is_running = false
 		return false
 	var current_sc: String = saved_scenario_call
+	_native_application_running = false
 	if not _activate_runtime_entry("ScenarioLoop", [current_sc], context_id):
 		var error_text := "读档后无法启动 ScenarioLoop: %s" % vm.last_error
 		push_error("[AdvPlayer] " + error_text)
@@ -3235,23 +3046,6 @@ func _resume_loaded_scenario_from_current_state(context_id: String) -> bool:
 	return true
 
 
-func _on_title_start_game() -> void:
-	if not _activate_runtime_entry("ScenarioLoop", [start_scenario], "new-game"):
-		return
-	_exit_title_to_game()
-	is_running = true
-	print("[AdvPlayer] Started new game with scenario '%s'." % start_scenario)
-
-
-func _report_missing_native_surface(surface: String) -> void:
-	last_missing_native_surface = surface
-	push_warning("[Entis] Authored UI unavailable in this context: %s; no substitute interface was opened." % surface)
-
-
-func _open_save_load_modal(mode: String = "load") -> void:
-	if _native_story_menu_modal_active() or _try_open_native_story_menu("ID_SAVE" if mode == "save" else "ID_LOAD"):
-		return
-	_report_missing_native_surface("LoadSaveWindow:%s" % mode)
 
 
 func get_slot_info(slot: int) -> Dictionary:

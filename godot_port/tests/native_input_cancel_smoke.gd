@@ -2,7 +2,6 @@ extends "res://tests/smoke_test_base.gd"
 
 const Host = preload("res://scripts/csx_host.gd")
 const VM = preload("res://scripts/csx_vm.gd")
-const Kernel = preload("res://scripts/native_runtime_kernel.gd")
 
 func _init() -> void:
 	call_deferred("_run")
@@ -13,7 +12,7 @@ func _run() -> void:
 	var background := Host.HostWindow.new(host)
 	var filter := Host.HostInputFilter.new(host)
 	filter.input_assignments = {
-		"button:1": [{"device": "keyboard", "key": KEY_ESCAPE}],
+		"button:41": [{"device": "keyboard", "key": KEY_ESCAPE}],
 		"button:5": [{"device": "keyboard", "key": KEY_Q}],
 	}
 	filter.open_filter(0, foreground)
@@ -25,67 +24,65 @@ func _run() -> void:
 	expect(filter.get_joy_button_pushed(5) == 0, "Releasing Q is not another press")
 	var vm := VM.new(host)
 	vm.data_vars = [{}, {}, {}, {}, {"value": foreground}]
-	var config := VM.StackFrame.new("ConfigWindow::run")
-	vm.call_stack = [config]
+	var root_frame := VM.StackFrame.new("Root")
+	var config := VM.StackFrame.new("AnArbitraryFormMethod")
+	var config_page := Host.HostSprite.new(3, host)
+	config_page.fields["form_page_id"] = "ARBITRARY_AUTHORED_PAGE"
+	foreground.add_sprite(2, config_page)
+	config.authored_form_ref = weakref(config_page)
+	var impostor := VM.StackFrame.new("ConfigWindow::run")
+	vm.call_stack = [root_frame, impostor]
+	expect(vm.front_native_modal_frame() == null, "A familiar function name without a form cannot claim input")
+	vm.call_stack = [root_frame, config]
+	expect(vm.front_native_modal_frame() == config, "An attached authored form is owned without a game-specific name")
+	# Modal Down uses the same index as the Story scheduler's legacy
+	# synthetic advance query, but must never park or consume that tick.
+	host.advance_ticks = 1
+	host.is_waiting_input = false
+	expect(vm._dispatch_input_filter_method(filter, "GetJoyButtonPushed", [1]) == 0 and host.advance_ticks == 1 and not host.is_waiting_input, "Modal Down must not consume a Story tick or park the scheduler")
+	host.advance_ticks = 0
 	var owner := foreground.get_instance_id()
-	host.queue_scoped_input_press(owner, config, 5)
+	var tap := InputEventKey.new()
+	tap.pressed = true
+	tap.keycode = KEY_ESCAPE
+	var cancel := filter.authored_button_index_for_press(tap)
+	expect(cancel == 41, "Esc must use the actual authored index, not a canned value")
+	filter.input_assignments["button:23"] = [{"device": "keyboard", "key": KEY_ESCAPE}]
+	expect(filter.authored_button_index_for_press(tap) == -1, "An ambiguous physical edge must not guess a modal binding")
+	filter.input_assignments.erase("button:23")
+	host.queue_scoped_input_press(owner, config, cancel, filter)
+	var unrelated_filter := Host.HostInputFilter.new(host)
+	expect(vm._dispatch_input_filter_method(unrelated_filter, "GetJoyButtonPushed", [cancel]) == 0, "A different filter on the owner frame cannot drain the press")
 	expect(vm._dispatch_window_method(background, "GetJoyButtonPushed", [2]) == 0, "A background window must not take the modal cancel")
-	expect(vm._dispatch_input_filter_method(filter, "GetJoyButtonPushed", [4]) == 0, "Wrong original filter index cannot drain cancel")
-	expect(vm._dispatch_input_filter_method(filter, "GetJoyButtonPushed", [5]) == 1, "A quick Esc tap must reach the owning original filter")
-	expect(vm._dispatch_input_filter_method(filter, "GetJoyButtonPushed", [5]) == 0, "Captured cancel must be consumed once")
-	host.queue_scoped_input_press(owner, config, 5)
+	expect(vm._dispatch_input_filter_method(filter, "GetJoyButtonPushed", [5]) == 0, "Wrong original filter index cannot drain cancel")
+	expect(vm._dispatch_input_filter_method(filter, "GetJoyButtonPushed", [cancel]) == 1, "A quick Esc tap must reach the owning original filter")
+	expect(vm._dispatch_input_filter_method(filter, "GetJoyButtonPushed", [cancel]) == 0, "Captured cancel must be consumed once")
+	host.queue_scoped_input_press(owner, config, cancel)
 	host.begin_command_scope("new-scene")
-	expect(vm._dispatch_input_filter_method(filter, "GetJoyButtonPushed", [5]) == 0, "Cancel must not cross a command scope")
+	expect(vm._dispatch_input_filter_method(filter, "GetJoyButtonPushed", [cancel]) == 0, "Cancel must not cross a command scope")
 
-	var popup := VM.StackFrame.new("ConfigWindow::voiceDetails")
-	vm.call_stack = [config, popup]
-	host.queue_scoped_input_press(owner, popup, 5)
+	var popup := VM.StackFrame.new("AnotherArbitraryFormMethod")
+	var popup_page := Host.HostSprite.new(5, host)
+	# Equal names are not equal surfaces.
+	popup_page.fields["form_page_id"] = config_page.fields["form_page_id"]
+	foreground.add_sprite(3, popup_page)
+	popup.authored_form_ref = weakref(popup_page)
+	vm.call_stack = [root_frame, config, popup]
+	expect(vm.native_modal_frames() == [config, popup], "Exact surfaces are stacked independently")
+	host.queue_scoped_input_press(owner, popup, cancel)
 	expect(vm._dispatch_window_method(foreground, "GetJoyButtonPushed", [2]) == 0, "The parent's cancel poll must not consume the popup press")
-	expect(vm._dispatch_input_filter_method(filter, "GetJoyButtonPushed", [5]) == 1, "The owning popup frame receives its press")
-	expect(vm._dispatch_input_filter_method(filter, "GetJoyButtonPushed", [5]) == 0, "A consumed popup press must not repeat")
-	host.queue_scoped_input_press(owner, popup, 5)
+	expect(vm._dispatch_input_filter_method(filter, "GetJoyButtonPushed", [cancel]) == 1, "The owning popup frame receives its press")
+	expect(vm._dispatch_input_filter_method(filter, "GetJoyButtonPushed", [cancel]) == 0, "A consumed popup press must not repeat")
+	host.queue_scoped_input_press(owner, popup, cancel)
 	vm.call_stack.pop_back()
 	popup = null
-	expect(vm._dispatch_input_filter_method(filter, "GetJoyButtonPushed", [5]) == 0, "The returned popup cannot cancel its parent")
+	expect(vm._dispatch_input_filter_method(filter, "GetJoyButtonPushed", [cancel]) == 0, "The returned popup cannot cancel its parent")
 
-	var kernel := Kernel.new()
-	var adv := VM.CsxInstance.new("AdvScreen")
-	var box := VM.CsxInstance.new("MessageFrame")
-	adv.set_field("msgFrame", box)
-	var scope := VM.StackFrame.new("AdvScreen::hitret")
-	scope.this_obj = adv
-	scope.set_local("isShow", -1)
-	var reveal := VM.StackFrame.new("TestHitret")
-	var unrelated := VM.StackFrame.new("ScenarioLoop")
-	vm.call_stack = [unrelated, reveal]
-	box.set_field("isShow", 0)
-	expect(not kernel.submit_dialogue_reveal(vm, host), "Unrelated TestHitret cannot capture a pointer press")
-	vm.call_stack = [scope, reveal]
-	box.set_field("isShow", -1)
-	expect(not kernel.submit_dialogue_reveal(vm, host), "Already visible dialogue cannot capture a reveal press")
-	box.set_field("isShow", 0)
-	scope.set_local("isShow", 0)
-	expect(not kernel.submit_dialogue_reveal(vm, host), "An originally hidden frame is not in the close-button path")
-	scope.set_local("isShow", -1)
-	expect(kernel.submit_dialogue_reveal(vm, host), "The authored dialogue hide wait must capture one pointer press")
-	var inner := VM.StackFrame.new("GetCommand")
-	vm.call_stack.append(inner)
-	expect(vm._dispatch_input_filter_method(filter, "GetJoyButtonPushed", [5]) == 0, "A callee cannot consume the owner's reveal press")
-	vm.call_stack.pop_back()
-	expect(vm._dispatch_input_filter_method(filter, "GetJoyButtonPushed", [4]) == 0, "The alternate authored index does not drain the queued pointer press")
-	expect(vm._dispatch_input_filter_method(filter, "GetJoyButtonPushed", [5]) == 1, "Only the authored InputFilter 5 poll consumes the press")
-	expect(vm._dispatch_input_filter_method(filter, "GetJoyButtonPushed", [5]) == 0, "A captured reveal is consumed once")
-	expect(kernel.submit_dialogue_reveal(vm, host), "A fresh press can be queued while the authored wait exists")
-	host.begin_command_scope("story-next-scene")
-	expect(vm._dispatch_input_filter_method(filter, "GetJoyButtonPushed", [5]) == 0, "Reveal must not cross a command scope")
-	vm.call_stack = [config]
+	vm.call_stack = [root_frame, config]
 
 	var story_button := Host.HostSprite.new(1, host)
 	var config_button := Host.HostSprite.new(2, host)
-	var config_page := Host.HostSprite.new(3, host)
-	config_page.fields["form_page_id"] = "ID_PAGE_CONFIG"
 	foreground.add_sprite(1, story_button)
-	foreground.add_sprite(2, config_page)
 	config_page.add_sprite(3, config_button)
 	expect(host.push_command("STALE_STORY", "", 0, 0, null, foreground, host.current_command_scope(), "", story_button), "Fixture must enqueue a stale background event")
 	expect(host.push_command("FRONT_CONFIG", "", 0, 0, null, foreground, host.current_command_scope(), "", config_button), "Fixture must enqueue the foreground event")
