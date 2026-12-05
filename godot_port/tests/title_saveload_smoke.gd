@@ -452,24 +452,26 @@ func _run() -> void:
 		await _finish(1)
 		return
 	_click(reload_continue_button)
-	var accepted_native_window: CsxHostClass.HostWindow
 	var accepted_native_load_root: CsxHostClass.HostSprite
-	for frame in range(180):
+	var accepted_slot_button: TextureButton
+	var accepted_card_deadline := Time.get_ticks_msec() + 6000
+	while Time.get_ticks_msec() < accepted_card_deadline:
 		await process_frame
-		var candidate_window: Variant = player.vm.data_vars[4].get("value", null) if player.vm.data_vars.size() > 4 else null
-		if _native_stack_has(player.vm.call_stack, "LoadSaveWindow::run") and candidate_window is CsxHostClass.HostWindow:
-			accepted_native_window = candidate_window
-			accepted_native_load_root = _find_host_sprite_by_form_page(candidate_window.root_sprites, "ID_PAGE_LOAD")
-		if accepted_native_load_root != null:
+		var candidate_window: Variant = player.vm.native_ui_host_window()
+		if not _native_stack_has(player.vm.call_stack, "LoadSaveWindow::run") or not candidate_window is CsxHostClass.HostWindow:
+			continue
+		accepted_native_load_root = _find_host_sprite_by_form_page(candidate_window.root_sprites, "ID_PAGE_LOAD")
+		if accepted_native_load_root == null:
+			continue
+		var slot_page := accepted_native_load_root.find_form_item("ID_SELECT04")
+		var slot := slot_page.find_form_item("ID_SELECT") if slot_page != null else null
+		if slot == null or not player._can_deliver_native_sprite_input(slot):
+			continue
+		var wrapper: Control = player.host_sprite_controls.get(slot.get_instance_id(), null)
+		accepted_slot_button = wrapper.get_node_or_null("NativeButton") if wrapper != null else null
+		if accepted_slot_button != null and accepted_slot_button.is_visible_in_tree() and not accepted_slot_button.disabled:
 			break
-	if accepted_native_load_root == null:
-		printerr("FAIL Native Continue did not open the LoadSaveWindow load page")
-		await _finish(1)
-		return
-	var accepted_slot_page: CsxHostClass.HostSprite = accepted_native_load_root.find_form_item("ID_SELECT04")
-	var accepted_slot_sprite: CsxHostClass.HostSprite = accepted_slot_page.find_form_item("ID_SELECT") if accepted_slot_page != null else null
-	var accepted_slot_wrapper: Control = player.host_sprite_controls.get(accepted_slot_sprite.get_instance_id(), null) if accepted_slot_sprite != null else null
-	var accepted_slot_button: TextureButton = accepted_slot_wrapper.get_node_or_null("NativeButton") if accepted_slot_wrapper != null else null
+		accepted_slot_button = null
 	if accepted_slot_button == null or accepted_slot_button.disabled:
 		printerr("FAIL Native LoadSaveWindow must enable the populated Save003 slot")
 		await _finish(1)
