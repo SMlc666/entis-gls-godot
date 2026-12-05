@@ -51,27 +51,19 @@ func _live_audio_objects(media: Array[WeakRef]) -> Array[String]:
 	return objects
 
 
-func _check_live(game: String, enabled: bool, full: bool, force_no_skip := false) -> Dictionary:
+func _check_live(game: String, full: bool, force_no_skip := false) -> Dictionary:
 	var player: Node = load("res://scenes/adv_player.tscn").instantiate()
-	var initially_off: bool = not player.mei_stream_pcm16_enabled
-	_check(initially_off, "experimental generator must default off")
-	player.mei_stream_pcm16_enabled = enabled
 	player.game_dir = game
 	player.start_in_title = true
 	var saves := Support.configure_player_saves(player, "native_mei_advplayer_stream")
 	root.add_child(player)
 	_check(await _wait_movie(player), "original Title starts original PlayMovie entry")
 	if force_no_skip and player.host != null:
-		if enabled:
-			var original_transport: Callable = player.host.movie_background_transport_provider
-			player.host.movie_background_transport_provider = func(ticket: Host.MovieTransportTicket):
-				if ticket.kind == Host.MovieTransportTicket.Kind.PLAY:
-					ticket.mode |= player.MEI_PLAY_FLAG_NO_SKIP_FRAME
-				return original_transport.call(ticket)
-		else:
-			player.host.movie_requested.disconnect(player._on_movie_requested)
-			player.host.movie_requested.connect(func(path, mode, rewind, ending, repeat, owner):
-				player._on_movie_requested(path, mode | player.MEI_PLAY_FLAG_NO_SKIP_FRAME, rewind, ending, repeat, owner))
+		var original_transport: Callable = player.host.movie_background_transport_provider
+		player.host.movie_background_transport_provider = func(ticket: Host.MovieTransportTicket):
+			if ticket.kind == Host.MovieTransportTicket.Kind.PLAY:
+				ticket.mode |= player.MEI_PLAY_FLAG_NO_SKIP_FRAME
+			return original_transport.call(ticket)
 	var scheduled := false
 	var began := Time.get_ticks_usec()
 	var deadline := began + 20000000
@@ -90,15 +82,12 @@ func _check_live(game: String, enabled: bool, full: bool, force_no_skip := false
 	first_hash.start(HashingContext.HASH_SHA256)
 	first_hash.update(first_rgba)
 	var stream: PCM = player._mei_stream_audio
-	var legacy_pcm_bytes := int(player.mei_movie_decoded.get("audio_data", PackedByteArray()).size())
-	var legacy_duration: float = player.mei_audio_player.stream.get_length() if player.mei_audio_player.stream is AudioStreamWAV else -1.0
-	var started_stream := stream != null
-	var got_detached_wav := player.mei_audio_player.stream is AudioStreamWAV
 	var observed_audio: Array[WeakRef] = []
 	for child: Node in player.get_children():
 		if child is AudioStreamPlayer:
 			_observe_audio_lifetime(child, observed_audio)
-	_check(started_stream == enabled and got_detached_wav != enabled, "only explicit opt-in uses bounded generator on the authored loose file")
+	_check(stream != null and not player.mei_audio_player.stream is AudioStreamWAV
+		and player.mei_movie_decoded.get("audio_data", PackedByteArray()).is_empty(), "default MEI playback uses bounded PCM only")
 	_check(player._native_cursor_mouse_mode == Input.MOUSE_MODE_HIDDEN, "authored PlayMovie retains the cursor contract")
 	if stream != null:
 		_check(stream.phase == PCM.Phase.PLAYING and stream.decoder_reserved_bytes > 0 and stream.sink.accounted_ring_bytes() > 0, "real mixer consumes a preprimed, budgeted streaming source")
@@ -131,10 +120,6 @@ func _check_live(game: String, enabled: bool, full: bool, force_no_skip := false
 			previous = index
 		if stream != null and player.mei_movie_active:
 			lag_samples.append((stream.media_seconds() - player._mei_frame_position_seconds(index)) * 1000.0)
-		elif full and player.mei_movie_active and player.mei_audio_player.playing:
-			var legacy_seconds: float = player.mei_audio_player.get_playback_position()
-			legacy_seconds += AudioServer.get_time_since_last_mix() - AudioServer.get_output_latency()
-			lag_samples.append((legacy_seconds - player._mei_frame_position_seconds(index)) * 1000.0)
 	_check(displays > 2 and (not no_skip or maximum_jump == 1), "real pixels progress; authored NoSkip cannot jump displayed indexes")
 	var retired_seek_us := -1
 	var seek_dispatch_us := -1
@@ -211,20 +196,16 @@ func _check_live(game: String, enabled: bool, full: bool, force_no_skip := false
 		owner = null
 	elif full:
 		_check(not player.mei_movie_active and previous == 2519, "natural EOF reaches the last stored opening image before the authored continuation")
-		if enabled:
+		if stream != null:
 			_check(stream != null and stream.sink.consumed_until == 5556600, "natural EOF drains all known opening PCM samples")
-		else:
-			_check(legacy_pcm_bytes == 22226400 and absf(legacy_duration - 126.0) < 0.001,
-				"legacy WAV is the complete studio PCM clip, independent of physical mixer timing")
 	lag_samples.sort()
 	var stats := {
-		"experimental": enabled, "flags": flags, "no_skip": no_skip, "test_override_no_skip": force_no_skip, "startup_us": started - began,
+		"streaming_pcm": true, "flags": flags, "no_skip": no_skip, "test_override_no_skip": force_no_skip, "startup_us": started - began,
 		"first_rgba_sha256": first_hash.finish().hex_encode(), "displayed_indexes": displays,
 		"skipped_before_terminal": skipped, "max_index_step": maximum_jump,
 		"source_av_lag_p95_ms": lag_samples[floori(0.95 * (lag_samples.size() - 1))] if not lag_samples.is_empty() else 0.0,
 		"source_av_lag_max_ms": lag_samples.back() if not lag_samples.is_empty() else 0.0,
 		"consumed_samples": consumed_samples_at_terminal, "ring_underruns": playback_underruns,
-		"legacy_pcm_bytes": legacy_pcm_bytes, "legacy_wav_duration": legacy_duration,
 		"late_seek_dispatch_us": seek_dispatch_us, "late_seek_poll_us": retired_seek_us, "late_seek_max_tick_us": seek_max_tick_us,
 		"late_seek_pcm_streamed": seek_pcm_streamed
 	}
@@ -266,14 +247,5 @@ func _run() -> void:
 		printerr("Pass the original read-only game directory.")
 		quit(2)
 		return
-	if args.has("--full-wav"):
-		await _check_live(game, false, true, args.has("--noskip"))
-	elif args.has("--full"):
-		await _check_live(game, true, true, args.has("--noskip"))
-	elif args.has("--noskip"):
-		await _check_live(game, true, false, true)
-	else:
-		var legacy := await _check_live(game, false, false)
-		var experimental := await _check_live(game, true, false)
-		_check(legacy["first_rgba_sha256"] == experimental["first_rgba_sha256"] and legacy["flags"] == experimental["flags"], "developer switch leaves first original frame and authored play flags unchanged")
+	await _check_live(game, args.has("--full"), args.has("--noskip"))
 	quit(int(not failures.is_empty()))

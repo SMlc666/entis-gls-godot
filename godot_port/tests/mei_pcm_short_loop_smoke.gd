@@ -60,7 +60,8 @@ func _run() -> void:
 		_stop("could not inspect the actual mixer ring", player, sink, bus)
 		return
 	var capacity := sink._capacity
-	var end := first + capacity
+	var first_run := sink._watermarks.high
+	var end := first + first_run
 	var period := 1 if "--single" in OS.get_cmdline_user_args() else 19
 	var loop_first := end - period
 	if capacity <= 8192 or not sink.configure(player, 2, rate, 2, first, end):
@@ -83,7 +84,7 @@ func _run() -> void:
 			_stop("could not fill the initial exact source interval", player, sink, bus)
 			return
 	if sink.begin_cached_loop_s16le(3, loop_first, window.pcm, BLOCK, pack) != Sink.Submit.BACK_PRESSURE \
-			or sink.generation != 2 or sink.transport_submitted != capacity or sink._short_loop_period != 0 \
+			or sink.generation != 2 or sink.transport_submitted != first_run or sink._short_loop_period != 0 \
 			or sink.loop_first_sample != -1:
 		_stop("full engine ring partially promoted the future cache writer", player, sink, bus)
 		return
@@ -98,7 +99,7 @@ func _run() -> void:
 	var last_iteration := 0
 	var storage_size := 0
 	var deadline := Time.get_ticks_usec() + 5_000_000
-	while Time.get_ticks_usec() < deadline and sink.transport_consumed < capacity + CHECK_CYCLIC_FRAMES + BLOCK:
+	while Time.get_ticks_usec() < deadline and sink.transport_consumed < first_run + CHECK_CYCLIC_FRAMES + BLOCK:
 		if not activated:
 			var result := sink.begin_cached_loop_s16le(3, loop_first, window.pcm, BLOCK, pack)
 			if result == Sink.Submit.ACCEPTED:
@@ -123,7 +124,7 @@ func _run() -> void:
 				if result != Sink.Submit.ACCEPTED:
 					_stop("exact cached period refused a bounded refill", player, sink, bus)
 					return
-			var relative := sink.transport_submitted - capacity
+			var relative := sink.transport_submitted - first_run
 			@warning_ignore("integer_division")
 			var expected_queued := 1 + (relative - 1) / period
 			if sink.queued_loop_index != expected_queued or sink._short_loop_tiled.size() != storage_size:
@@ -140,11 +141,11 @@ func _run() -> void:
 		if have > 0:
 			captured.append_array(capture.get_buffer(have))
 		await process_frame
-	if not activated or capture.get_discarded_frames() != 0 or sink.transport_consumed < capacity + CHECK_CYCLIC_FRAMES:
+	if not activated or capture.get_discarded_frames() != 0 or sink.transport_consumed < first_run + CHECK_CYCLIC_FRAMES:
 		_stop("actual mixer capture did not cover the requested output window", player, sink, bus)
 		return
 	@warning_ignore("integer_division")
-	var align := capacity / 4
+	var align := first_run / 4
 	var at := -1
 	for i in range(captured.size() - 16):
 		if captured[i].distance_squared_to(_pair(first + align)) > 1.0e-10:
@@ -157,13 +158,13 @@ func _run() -> void:
 		if found:
 			at = i
 			break
-	var compared := capacity + CHECK_CYCLIC_FRAMES - align
+	var compared := first_run + CHECK_CYCLIC_FRAMES - align
 	if at < 0 or captured.size() - at < compared:
 		_stop("could not align the independent capture window", player, sink, bus)
 		return
 	for n in range(compared):
 		var position := align + n
-		var sample := first + position if position < capacity else loop_first + (position - capacity) % period
+		var sample := first + position if position < first_run else loop_first + (position - first_run) % period
 		if captured[at + n].distance_squared_to(_pair(sample)) > 1.0e-10:
 			_stop("engine output lost/duplicated PCM at transport sample %d" % position, player, sink, bus)
 			return

@@ -48,9 +48,10 @@ func _run() -> void:
 		_stop("could not inspect engine ring", player, sink, bus)
 		return
 	var cap := sink._capacity
-	var end := first + cap
+	var first_run := sink._watermarks.high
+	var end := first + first_run
 	var loop_first := end - CYCLE
-	if cap <= CYCLE + 4096 or not sink.configure(player, 2, rate, 2, first, end) or not sink.arm_loop(loop_first):
+	if first_run <= CYCLE + BLOCK or not sink.configure(player, 2, rate, 2, first, end) or not sink.arm_loop(loop_first):
 		_stop("could not arm a valid cyclic test interval", player, sink, bus)
 		return
 	while sink.submitted_until < end:
@@ -59,7 +60,7 @@ func _run() -> void:
 			_stop("first complete engine interval was not queued", player, sink, bus)
 			return
 	var next := _packet(loop_first, BLOCK)
-	if sink.submit_loop_start_s16le(3, loop_first, next) != Sink.Submit.BACK_PRESSURE or sink.generation != 2 or sink.queued_loop_index != 0 or sink.transport_submitted != cap:
+	if sink.submit_loop_start_s16le(3, loop_first, next) != Sink.Submit.BACK_PRESSURE or sink.generation != 2 or sink.queued_loop_index != 0 or sink.transport_submitted != first_run:
 		_stop("back pressure promoted a writer or lost retained first interval", player, sink, bus)
 		return
 	var archived := sink._stream
@@ -103,7 +104,7 @@ func _run() -> void:
 	if sink.audible_loop_index < 4 or capture.get_discarded_frames() != 0:
 		_stop("failed to capture four actual audible wraps", player, sink, bus)
 		return
-	var align := cap / 4
+	var align := first_run / 4
 	var marker := _pair(first + align)
 	var at := -1
 	for i in range(captured.size() - 8):
@@ -117,13 +118,13 @@ func _run() -> void:
 		if found:
 			at = i
 			break
-	var strict_count := cap + 3 * CYCLE - align
+	var strict_count := first_run + 3 * CYCLE - align
 	if at < 0 or captured.size() - at < strict_count:
 		_stop("actual mixer capture did not cover each exact boundary", player, sink, bus)
 		return
 	for offset in range(strict_count):
 		var transport := align + offset
-		var source := first + transport if transport < cap else loop_first + ((transport - cap) % CYCLE)
+		var source := first + transport if transport < first_run else loop_first + ((transport - first_run) % CYCLE)
 		if captured[at + offset].distance_squared_to(_pair(source)) > 1.0e-10:
 			_stop("actual audio differs at exact transport sample %d" % transport, player, sink, bus)
 			return

@@ -61,7 +61,7 @@ func _run() -> void:
 		printerr("FAIL native PCM16 upload packing changed mono/stereo samples")
 		quit(1)
 		return
-	if not await _exercise_detached_pcm8() or not await _exercise_native_pcm8_stream():
+	if not await _exercise_native_pcm8_stream():
 		printerr("FAIL native PCM8 movie must normalize within bounded PCM packets")
 		quit(1)
 		return
@@ -101,23 +101,6 @@ func _exercise_pcm16_packet_packing() -> bool:
 	return true
 
 
-func _exercise_detached_pcm8() -> bool:
-	var stream := AudioStreamWAV.new()
-	stream.format = AudioStreamWAV.FORMAT_8_BITS
-	stream.mix_rate = AUDIO_RATE
-	var source := PackedByteArray([0, 1, 127, 128, 129, 255])
-	var job := AdvPlayerForTest.DetachedMeiAudio.new(stream, source, 8, "pcm_u8")
-	if not job.begin():
-		return false
-	var deadline := Time.get_ticks_msec() + 3000
-	while not job.ready() and Time.get_ticks_msec() < deadline:
-		await create_timer(0.001).timeout
-	var completed := job.ready()
-	var prepared := job.finish()
-	return completed and prepared and source == PackedByteArray([0, 1, 127, 128, 129, 255]) \
-		and stream.data == PackedByteArray([128, 129, 255, 0, 1, 127])
-
-
 func _exercise_native_pcm8_stream() -> bool:
 	# Valid independently initialized mono PCM8 chunks; the four cumulative
 	# unsigned bytes are 96, 192, 32, 128 from four +96 differences.
@@ -139,7 +122,6 @@ func _exercise_native_pcm8_stream() -> bool:
 	out.close()
 	var player := PackedMovieHarness.new()
 	player.game_dir = path.get_base_dir()
-	player.mei_stream_pcm16_enabled = true
 	root.add_child(player)
 	var owner := CsxHostClassForTest.HostSprite.new(4, player.host)
 	var ticket := owner.begin_background_movie_open(path.get_file(), 0)
@@ -235,10 +217,10 @@ func _exercise_valid_media(codec: Object) -> bool:
 			return false
 	if not _exercise_mei_local_filter(codec, sound, chunk):
 		return false
-	return await _exercise_background_movie(movie, black, silence)
+	return await _exercise_background_movie(movie, black)
 
 
-func _exercise_background_movie(movie: PackedByteArray, black: PackedByteArray, silence: PackedByteArray) -> bool:
+func _exercise_background_movie(movie: PackedByteArray, black: PackedByteArray) -> bool:
 	var path := ProjectSettings.globalize_path("user://valid-mei-worker-%d.mei" % OS.get_process_id())
 	if FileAccess.file_exists(path):
 		printerr("FAIL generated media worker fixture would overwrite an existing file")
@@ -267,8 +249,8 @@ func _exercise_background_movie(movie: PackedByteArray, black: PackedByteArray, 
 		printerr("FAIL async open: ", opened.get("error", "invalid result"))
 		return false
 	var decoded: Dictionary = opened["decoded"]
-	if decoded.get("audio_data") != silence or decoded.get("first_frame_rgba") != black or decoded.get("frame_record_count") != 3:
-		printerr("FAIL async open produced different generated video or audio")
+	if not decoded.get("audio_data", PackedByteArray()).is_empty() or decoded.get("first_frame_rgba") != black or decoded.get("frame_record_count") != 3:
+		printerr("FAIL prepared open produced different video or contained a whole audio track")
 		return false
 	var frames_job: int = codec.call("queue_mei_background", PackedByteArray(), 0, black, 0, false, 16384, 16384)
 	var prepared := await _await_worker(codec, "poll_mei_background", frames_job)
@@ -318,7 +300,6 @@ func _exercise_packed_movie(loose_movie_path: String) -> bool:
 func _check_pck_pcm(directory: String, name: String) -> bool:
 	var player := PackedMovieHarness.new()
 	player.game_dir = directory
-	player.mei_stream_pcm16_enabled = true
 	root.add_child(player)
 	var owner := CsxHostClassForTest.HostSprite.new(3, player.host)
 	var ticket := owner.begin_background_movie_open(name, 0)
@@ -339,7 +320,6 @@ func _check_pck_pcm(directory: String, name: String) -> bool:
 func _exercise_short_audio_movie(loose_movie_path: String) -> bool:
 	var player := PackedMovieHarness.new()
 	player.game_dir = loose_movie_path.get_base_dir()
-	player.mei_stream_pcm16_enabled = true
 	root.add_child(player)
 	var owner := CsxHostClassForTest.HostSprite.new(3, player.host)
 	var request := owner.begin_background_movie_open(loose_movie_path.get_file(), 0)

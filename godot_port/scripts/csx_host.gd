@@ -2992,7 +2992,7 @@ class HostSprite extends RefCounted:
 	func open_movie(p_filename: String) -> int:
 		filename = p_filename
 		var movie_instance_id := get_instance_id()
-		if host != null and not filename.is_empty() and host.movie_open_pending_owner < 0:
+		if host != null and not filename.is_empty() and host.movie_open_pending_owner == -1:
 			if host.movie_owner_instance_id != -1 and host.movie_owner_instance_id != movie_instance_id:
 				var prior_owner: Variant = host.movie_owner_ref.get_ref() if host.movie_owner_ref != null else null
 				if prior_owner != null:
@@ -3016,7 +3016,7 @@ class HostSprite extends RefCounted:
 
 
 	func begin_background_movie_transport(kind: MovieTransportTicket.Kind, mode: int, rewind: int, ending: int, repeat: bool, resume_ip: int) -> MovieTransportTicket:
-		if host == null or filename.is_empty() or host.movie_open_pending_owner >= 0 or host.movie_owner_instance_id != get_instance_id() or not host.movie_background_transport_provider.is_valid():
+		if host == null or filename.is_empty() or host.movie_open_pending_owner != -1 or host.movie_owner_instance_id != get_instance_id() or not host.movie_background_transport_provider.is_valid():
 			return null
 		var ticket := MovieTransportTicket.new()
 		ticket.kind = kind
@@ -3031,7 +3031,7 @@ class HostSprite extends RefCounted:
 		return ticket if bool(host.movie_background_transport_provider.call(ticket)) else null
 
 	func play_movie(mode: int = 0) -> int:
-		if host == null or filename.is_empty() or host.movie_open_pending_owner >= 0 or host.movie_owner_instance_id != get_instance_id():
+		if host == null or filename.is_empty() or host.movie_open_pending_owner != -1 or host.movie_owner_instance_id != get_instance_id():
 			return 0
 		host.movie_play_result = false
 		host.emit_signal("movie_requested", filename, mode, movie_rewind_frame, movie_end_frame, movie_repeat, get_instance_id())

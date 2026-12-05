@@ -133,7 +133,6 @@ func _run() -> void:
 		return
 	var player := Harness.new()
 	player.game_dir = args[0].get_base_dir()
-	player.mei_stream_pcm16_enabled = true
 	root.add_child(player)
 	var owner := Host.HostSprite.new(19, player.host)
 	var oracle := FileAccess.open(args[1], FileAccess.READ)
@@ -222,6 +221,8 @@ func _run() -> void:
 	player.queue_free()
 	AudioServer.remove_bus(capture_bus)
 	capture = null
+	source = null
+	sink = null
 	await create_timer(0.12).timeout
 	if not report.input_sha_unchanged:
 		quit(1)

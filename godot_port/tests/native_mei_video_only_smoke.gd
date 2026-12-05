@@ -55,10 +55,9 @@ func _seek(player: FixturePlayer, owner: Host.HostSprite, target: int) -> bool:
 	return request != null and request.resolved and request.status == 0 and player.mei_movie_displayed_index == target
 
 
-func _check_fixture(fixture: String, expected: Array, gate: bool) -> void:
+func _check_fixture(fixture: String, expected: Array) -> void:
 	var player := FixturePlayer.new()
 	player.game_dir = fixture.get_base_dir()
-	player.mei_stream_pcm16_enabled = gate
 	root.add_child(player)
 	var owner := Host.HostSprite.new(9, player.host)
 	var opening := owner.begin_background_movie_open(fixture.get_file(), 0)
@@ -69,8 +68,6 @@ func _check_fixture(fixture: String, expected: Array, gate: bool) -> void:
 	var opened := opening != null and owner.finish_background_movie_open(opening) == 1
 	_check(opened and player.mei_movie_bytes.is_empty(), "real video-only fixture uses native deferred OpenMovie")
 	_check(not bool(player.mei_movie_decoded.get("has_audio", true)) and player.mei_audio_player.stream == null and not player._has_mei_audio_clock(), "video-only clip does not fabricate an audio stream, audio metadata or clock")
-	if gate:
-		_check(not player._mei_open_use_wav and player._mei_stream_audio == null, "video-only clip does not retry OpenMovie merely because PCM16 gate is on")
 	if opened:
 		var mode := player.MEI_PLAY_FLAG_NO_SKIP_FRAME | player.MEI_PLAY_FLAG_NO_LOOP_FILTER
 		_check(owner.play_movie(mode) == 1, "native PlayMovie launches silent")
@@ -93,7 +90,7 @@ func _check_fixture(fixture: String, expected: Array, gate: bool) -> void:
 			wanted.append(index)
 			_check(player.displayed.get(index, "") == str(record["display"]), "native framebuffer RGB differs at index %s" % index)
 		_check(not player.mei_movie_active and player.order == wanted, "silent elapsed clock presents all authored NoSkip pictures and terminates")
-		print(JSON.stringify({"experimental_pcm_gate": gate, "published": player.order,
+		print(JSON.stringify({"published": player.order,
 			"original_rgb_matches": player.displayed.size(), "audio_constructed": player.mei_audio_player.stream != null}))
 	owner.close_movie()
 	player._shutdown_runtime_session()
@@ -115,8 +112,7 @@ func _run() -> void:
 		printerr("Missing or wrong official Gamma fixture/witness.")
 		quit(2)
 		return
-	await _check_fixture(fixture, expected, false)
-	await _check_fixture(fixture, expected, true)
+	await _check_fixture(fixture, expected)
 	_check(before == FileAccess.get_sha256(fixture), "read-only official source unchanged")
 	if not failed:
 		print("PASS native video-only open, time, seek, model ownership and all official RGB")

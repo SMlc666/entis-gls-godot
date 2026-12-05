@@ -21,21 +21,18 @@ struct PreparedMovie {
     std::shared_ptr<const codec::ImmutableMeiSource> source;
     codec::MeiIndexMetadata index;
     codec::Result<codec::DecodedMeiFrame> first_frame;
-    MovieBytes pcm;
     uint64_t validation_us = 0;
-    bool pcm_included = true;
 };
 
 using MeiOpenResult = codec::Result<PreparedMovie>;
 using MeiOpenWorker = DecodeWorker<MeiOpenResult>;
 
 inline MeiOpenResult prepare_movie_source(std::shared_ptr<const codec::ImmutableMeiSource> source,
-    bool include_pcm, const MeiOpenWorker::Cancel &cancel) {
+    const MeiOpenWorker::Cancel &cancel) {
     using codec::ErrorCode;
     if (cancel.requested())
         return {{}, {ErrorCode::sink_rejected, "Movie open cancelled."}};
     PreparedMovie movie;
-    movie.pcm_included = include_pcm;
     movie.source = std::move(source);
     const auto begin = std::chrono::steady_clock::now();
     const auto view = movie.source->view();
@@ -46,25 +43,9 @@ inline MeiOpenResult prepare_movie_source(std::shared_ptr<const codec::Immutable
         std::chrono::steady_clock::now() - begin).count();
     movie.validation_us = static_cast<uint64_t>(micros);
     movie.index = std::move(parsed.value);
-#if defined(YZK_CODEC_LOT_NATIVE_PREVIEW)
-    if (movie.index.profile == codec::MeiVideoProfile::lapped_intra)
-        movie.pcm_included = false; // Authored LOT audio uses the shared native stream.
-#endif
-    if (cancel.requested())
-        return {{}, {ErrorCode::sink_rejected, "Movie open cancelled."}};
-    const auto allocate = [](void *opaque, std::size_t count) -> uint8_t * {
-        auto &destination = *static_cast<MovieBytes *>(opaque);
-        destination.resize(count);
-        return destination.data();
-    };
-    if (movie.pcm_included) {
-        const auto audio = codec::detail::decode_mei_audio_preflighted(view, movie.index, {allocate, &movie.pcm});
-        if (!audio)
-            return {{}, audio};
-    } else if (movie.index.has_audio() && ((movie.index.bits_per_sample != 8
-               && movie.index.bits_per_sample != 16) || movie.index.channels > 2)) {
+    if (movie.index.has_audio() && ((movie.index.bits_per_sample != 8
+               && movie.index.bits_per_sample != 16) || movie.index.channels > 2))
         return {{}, {ErrorCode::unsupported, "MEI streaming requires mono/stereo PCM8 or PCM16."}};
-    }
     if (cancel.requested())
         return {{}, {ErrorCode::sink_rejected, "Movie open cancelled."}};
     if (codec::estimate_mei_frame_working_set(view.size, movie.index, 0, 0)
@@ -95,10 +76,10 @@ inline MeiOpenResult open_movie_bytes(codec::ByteView input, const MeiOpenWorker
         offset += count;
     }
     return prepare_movie_source(
-        std::make_shared<const codec::ImmutableMeiSource>(std::move(copied)), false, cancel);
+        std::make_shared<const codec::ImmutableMeiSource>(std::move(copied)), cancel);
 }
 
-inline MeiOpenResult open_movie_file(const std::string &filename, bool include_pcm,
+inline MeiOpenResult open_movie_file(const std::string &filename,
                                      const MeiOpenWorker::Cancel &cancel) {
     using codec::ErrorCode;
     if (cancel.requested())
@@ -127,7 +108,7 @@ inline MeiOpenResult open_movie_file(const std::string &filename, bool include_p
         return {{}, {ErrorCode::invalid_input, "MEI file length changed while reading."}};
 
     return prepare_movie_source(
-        std::make_shared<const codec::ImmutableMeiSource>(std::move(*source)), include_pcm, cancel);
+        std::make_shared<const codec::ImmutableMeiSource>(std::move(*source)), cancel);
 }
 
 } // namespace yzk::media

@@ -18,6 +18,83 @@ class PrimedStream extends AudioStream:
 	func _get_length() -> float:
 		return seconds
 
+# Mixer-only pacing: the sampled amount dequeued between engine ticks can
+# widen the next refill/resume window. The physical ring and memory charge
+# never change during an epoch. No wall time or submitted PCM drives tuning.
+class RefillWatermarks:
+	const BASE_LOW_MS := 70
+	const HIGH_GAP_MS := 50
+	const JITTER_MARGIN_MS := 25
+	const STARVATION_STEP_MS := 35
+	const STABLE_DECAY_MS := 15
+	const STABLE_SOURCE_SECONDS := 3
+
+	var low := 0
+	var high := 0
+	var _rate := 0
+	var _cap := 0
+	var _floor := 0
+	var _gap := 0
+	var _margin := 0
+	var _starvation_step := 0
+	var _decay_step := 0
+	var _extra := 0
+	var _stable_samples := 0
+	var _filling := true
+
+	@warning_ignore("integer_division")
+	func _frames_for_ms(ms: int) -> int:
+		return (_rate * ms + 999) / 1000
+
+	func configure(rate: int, capacity: int, packet_frames: int) -> void:
+		_rate = rate
+		_cap = capacity
+		# A detached loop primer can hold one full ordinary packet beyond
+		# its low target, even when 50 ms is much shorter at a low rate.
+		_gap = clampi(maxi(packet_frames, _frames_for_ms(HIGH_GAP_MS)), 1, capacity - 1)
+		_floor = clampi(_frames_for_ms(BASE_LOW_MS), 1, capacity - _gap)
+		_margin = _frames_for_ms(JITTER_MARGIN_MS)
+		_starvation_step = _frames_for_ms(STARVATION_STEP_MS)
+		_decay_step = _frames_for_ms(STABLE_DECAY_MS)
+		_extra = 0
+		_stable_samples = 0
+		_filling = true
+		_publish()
+
+	func _publish() -> void:
+		# Saturate refinement before a ring can become too small to ever
+		# reach readiness. Maintain hysteresis even at physical capacity.
+		low = mini(_cap - _gap, _floor + _extra)
+		high = low + _gap
+
+	func observe_dequeued(frames: int) -> void:
+		if frames <= 0:
+			return
+		var desired := clampi(2 * mini(frames, _cap) + _margin - _floor, 0, _cap - _gap - _floor)
+		if desired > _extra:
+			_extra = desired
+			_stable_samples = 0
+			_publish()
+			return
+		_stable_samples += frames
+		if _stable_samples >= _rate * STABLE_SOURCE_SECONDS:
+			_extra = maxi(desired, _extra - _decay_step)
+			_stable_samples = 0
+			_publish()
+
+	func note_starvation() -> void:
+		_extra = mini(_extra + _starvation_step, _cap - _gap - _floor)
+		_stable_samples = 0
+		_filling = true
+		_publish()
+
+	func refill_open(buffered: int) -> bool:
+		return buffered < high if _filling else buffered <= low
+
+	func observe_fill(buffered: int) -> void:
+		_filling = buffered < high
+
+
 var state := State.CLOSED
 var failure := ""
 var generation := -1
@@ -44,6 +121,7 @@ var _playback: AudioStreamGeneratorPlayback
 var _capacity := 0
 var _seen_skips := 0
 var _begun := false
+var _watermarks := RefillWatermarks.new()
 
 # Caps only the transient main-thread float packet. The Godot ring has its
 # own independently bounded capacity, and retains no old-generation data.
@@ -85,7 +163,9 @@ func configure(player: AudioStreamPlayer, epoch: int, rate: int, channels_count:
 	_stream.factory = AudioStreamGenerator.new()
 	_stream.factory.mix_rate_mode = AudioStreamGenerator.MIX_RATE_CUSTOM
 	_stream.factory.mix_rate = float(rate)
-	_stream.factory.buffer_length = ring_seconds
+	# Godot reserves one slot in a power-of-two ring. A low-rate
+	# stream must still admit a whole normal 2048-frame reader packet.
+	_stream.factory.buffer_length = maxf(ring_seconds, float(MAX_TRANSFER_FRAMES + 1) / float(rate))
 	_playback = _stream.factory.instantiate_playback() as AudioStreamGeneratorPlayback
 	if _playback == null:
 		_set_failure("Generator did not create its expected playback")
@@ -93,9 +173,10 @@ func configure(player: AudioStreamPlayer, epoch: int, rate: int, channels_count:
 	_stream.playback = _playback
 	_stream.seconds = float(final_frame - start_frame) / float(rate)
 	_capacity = _playback.get_frames_available()
-	if _capacity < MAX_TRANSFER_FRAMES / 2 or _capacity > 131_072:
+	if _capacity < MAX_TRANSFER_FRAMES or _capacity > 131_072:
 		_set_failure("Generator ring capacity is outside the supported bounds")
 		return false
+	_watermarks.configure(rate, _capacity, MAX_TRANSFER_FRAMES)
 	state = State.PRIMING if final_frame > start_frame else State.ENDED
 	return true
 
@@ -109,6 +190,20 @@ func arm_loop(loop_first: int) -> bool:
 		return false # A new period requires an independently staged seek/transport.
 	loop_first_sample = loop_first
 	return true
+
+
+# All raw packets in an authored successor batch are committed by its
+# caller in one main-thread turn. The mixer can only increase free space
+# during that turn. Keep this predicate pure; refusal changes no generation.
+func can_submit_loop_batch(count: int) -> bool:
+	if _playback == null or count <= 0 or count > _capacity or _short_loop_period > 0 \
+			or state in [State.CLOSED, State.ENDED, State.FAILED] \
+			or transport_submitted > MAX_TRANSPORT_FRAMES - count:
+		return false
+	var available := _playback.get_frames_available()
+	var buffered := _capacity - available
+	# It is safe for the last packet to end exactly at the high watermark.
+	return count <= available and buffered + count <= _watermarks.high and _watermarks.refill_open(buffered)
 
 
 func submit_s16le(epoch: int, start_frame: int, pcm: PackedByteArray, pack := Callable()) -> int:
@@ -141,7 +236,12 @@ func _submit_pcm(epoch: int, start_frame: int, pcm: PackedByteArray, pack: Calla
 	if not can_append_transport(transport_submitted, count) or count > end_exclusive - start_frame:
 		_set_failure("PCM delivery exceeds the packet or remaining sample bounds")
 		return Submit.FAILED
-	if _playback.get_frames_available() < count:
+	var available := _playback.get_frames_available()
+	var buffered := _capacity - available
+	# Reader packets stay atomic (including IMA/LOT/PCM8 progress and the
+	# exact final tail). A single indivisible packet may overshoot the soft
+	# high mark, but never by a full transfer or beyond physical capacity.
+	if available < count or not _watermarks.refill_open(buffered):
 		return Submit.BACK_PRESSURE
 	# Pack only after admission. No extra float packet survives backpressure,
 	# and the raw packet remains the independent sample-clock witness.
@@ -166,6 +266,7 @@ func _submit_pcm(epoch: int, start_frame: int, pcm: PackedByteArray, pack: Calla
 		queued_loop_index += 1
 	submitted_until = start_frame + count
 	transport_submitted += count
+	_watermarks.observe_fill(buffered_frames())
 	return Submit.ACCEPTED
 
 
@@ -220,7 +321,7 @@ func begin_cached_loop_s16le(epoch: int, first: int, pcm: PackedByteArray,
 	if period > frame_cap or pcm.size() > MAX_SHORT_LOOP_RAW_BYTES \
 			or pcm.size() != period * channels * 2 or max_frames <= 0 or max_frames > MAX_TRANSFER_FRAMES:
 		return Submit.FAILED
-	var count := mini(_playback.get_frames_available(), max_frames)
+	var count := _cached_upload_count(max_frames)
 	if count <= 0:
 		return Submit.BACK_PRESSURE
 	if not can_append_transport(transport_submitted, count):
@@ -238,6 +339,7 @@ func begin_cached_loop_s16le(epoch: int, first: int, pcm: PackedByteArray,
 	loop_first_sample = first
 	generation = epoch
 	_advance_cached_writer(count)
+	_watermarks.observe_fill(buffered_frames())
 	return Submit.ACCEPTED
 
 
@@ -246,7 +348,7 @@ func fill_cached_loop(epoch: int, max_frames := MAX_TRANSFER_FRAMES) -> int:
 		return Submit.STALE
 	if state == State.FAILED or _playback == null or max_frames <= 0 or max_frames > MAX_TRANSFER_FRAMES:
 		return Submit.FAILED
-	var count := mini(_playback.get_frames_available(), max_frames)
+	var count := _cached_upload_count(max_frames)
 	if count <= 0:
 		return Submit.BACK_PRESSURE
 	if not can_append_transport(transport_submitted, count):
@@ -257,7 +359,16 @@ func fill_cached_loop(epoch: int, max_frames := MAX_TRANSFER_FRAMES) -> int:
 	if not _playback.push_buffer(_short_loop_tiled.slice(offset, offset + count)):
 		return Submit.BACK_PRESSURE
 	_advance_cached_writer(count)
+	_watermarks.observe_fill(buffered_frames())
 	return Submit.ACCEPTED
+
+
+func _cached_upload_count(max_frames: int) -> int:
+	var available := _playback.get_frames_available()
+	var buffered := _capacity - available
+	if not _watermarks.refill_open(buffered):
+		return 0
+	return mini(max_frames, mini(available, _watermarks.high - buffered))
 
 
 func _advance_cached_writer(count: int) -> void:
@@ -287,8 +398,7 @@ func _ready_to_run() -> bool:
 	# to resume as soon as the next exact interval is buffered.
 	if loop_first_sample >= 0 and needed <= 0:
 		needed = end_exclusive - loop_first_sample
-	@warning_ignore("integer_division")
-	var sufficient := _capacity / 2 if _short_loop_period > 0 else mini(_capacity / 2, needed)
+	var sufficient := _watermarks.low if _short_loop_period > 0 else mini(_watermarks.low, needed)
 	return sufficient > 0 and buffered_frames() >= sufficient
 
 
@@ -302,6 +412,9 @@ func start_or_resume() -> bool:
 			_set_failure("AudioStreamPlayer rejected the primed generator playback")
 			return false
 		_begun = true
+	# Audio callbacks already pending at pause may have finalized skip
+	# counters. Those belong to the previous starvation observation.
+	_seen_skips = maxi(_seen_skips, _playback.get_skips())
 	_player.stream_paused = false
 	state = State.PLAYING
 	return true
@@ -310,16 +423,19 @@ func start_or_resume() -> bool:
 func update() -> void:
 	if not _begun or state != State.PLAYING:
 		return
-	transport_consumed = maxi(transport_consumed, clampi(transport_submitted - buffered_frames(), 0, transport_submitted))
+	var previous := transport_consumed
+	transport_consumed = maxi(previous, clampi(transport_submitted - buffered_frames(), 0, transport_submitted))
 	_update_authored_cursor()
 	var current_skips := _playback.get_skips()
 	if current_skips > _seen_skips and (loop_first_sample >= 0 or consumed_until < end_exclusive):
 		underruns += current_skips - _seen_skips
 		_seen_skips = current_skips
+		_watermarks.note_starvation()
 		state = State.STARVED
 		_player.stream_paused = true
 		return
 	_seen_skips = maxi(_seen_skips, current_skips)
+	_watermarks.observe_dequeued(transport_consumed - previous)
 	if loop_first_sample < 0 and consumed_until == end_exclusive:
 		state = State.ENDED
 		_player.stop()
@@ -362,6 +478,7 @@ func close() -> void:
 	_playback = null
 	_stream = null
 	_capacity = 0
+	_watermarks = RefillWatermarks.new()
 	_short_loop_tiled = PackedVector2Array()
 	_short_loop_period = 0
 	_begun = false

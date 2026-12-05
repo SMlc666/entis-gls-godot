@@ -28,7 +28,7 @@ func _run() -> void:
 	player.queue_free()
 	await create_timer(0.1).timeout
 	if ok:
-		print("PASS PCM transport: full ring backpressure and exact partial tail")
+		print("PASS PCM transport: high-water backpressure and exact partial tail")
 	else:
 		printerr("FAIL PCM transport ABI, capacity, or final sample cursor")
 	quit(0 if ok else 1)
@@ -43,7 +43,8 @@ func _exercise(player: AudioStreamPlayer, sink: Sink) -> bool:
 	if native_pack.is_valid() == legacy or not sink.configure(player, 1, 44100, 2, 0, 1):
 		return false
 	var capacity := sink._capacity
-	if not sink.configure(player, 2, 44100, 2, 0, capacity + TAIL) or sink._capacity != capacity:
+	var ceiling := sink._watermarks.high
+	if not sink.configure(player, 2, 44100, 2, 0, ceiling + TAIL) or sink._capacity != capacity:
 		return false
 	var telemetry := {"calls": 0, "frames": 0}
 	var pack := native_pack
@@ -54,23 +55,26 @@ func _exercise(player: AudioStreamPlayer, sink: Sink) -> bool:
 			telemetry.frames = result.size()
 			return result
 	var until := 0
-	while until < capacity:
-		var count := mini(Sink.MAX_TRANSFER_FRAMES, capacity - until)
+	while until < ceiling:
+		var count := mini(Sink.MAX_TRANSFER_FRAMES, ceiling - until)
 		if sink.submit_s16le(2, until, _packet(until, count), pack) != Sink.Submit.ACCEPTED:
 			return false
 		until += count
 	var before := int(telemetry.calls)
-	var final_pcm := _packet(capacity, TAIL)
-	if sink.submit_s16le(2, capacity, final_pcm, pack) != Sink.Submit.BACK_PRESSURE \
-			or sink.submitted_until != capacity or telemetry.calls != before:
+	var final_pcm := _packet(ceiling, TAIL)
+	if sink.submit_s16le(2, ceiling, final_pcm, pack) != Sink.Submit.BACK_PRESSURE \
+			or sink.submitted_until != ceiling or telemetry.calls != before:
 		return false
 	if not sink.start_or_resume():
 		return false
 	var deadline := Time.get_ticks_usec() + 2_000_000
-	while capacity - sink.buffered_frames() < TAIL and Time.get_ticks_usec() < deadline:
+	var status := Sink.Submit.BACK_PRESSURE
+	while status == Sink.Submit.BACK_PRESSURE and Time.get_ticks_usec() < deadline:
 		await process_frame
-	if sink.submit_s16le(2, capacity, final_pcm, pack) != Sink.Submit.ACCEPTED \
-			or sink.submitted_until != capacity + TAIL:
+		sink.update()
+		status = sink.submit_s16le(2, ceiling, final_pcm, pack)
+	if status != Sink.Submit.ACCEPTED \
+			or sink.submitted_until != ceiling + TAIL:
 		return false
 	if not legacy and (int(telemetry.calls) != before + 1 or int(telemetry.frames) != TAIL):
 		return false
@@ -78,4 +82,4 @@ func _exercise(player: AudioStreamPlayer, sink: Sink) -> bool:
 	while sink.state != Sink.State.ENDED and Time.get_ticks_usec() < deadline:
 		sink.update()
 		await process_frame
-	return sink.state == Sink.State.ENDED and sink.consumed_until == capacity + TAIL and sink.underruns == 0
+	return sink.state == Sink.State.ENDED and sink.consumed_until == ceiling + TAIL and sink.underruns == 0

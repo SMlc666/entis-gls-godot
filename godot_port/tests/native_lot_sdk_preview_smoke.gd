@@ -54,7 +54,6 @@ func _run() -> void:
 func _exercise_lot(fixture: String, witness: Dictionary, flags: int) -> void:
 	var player := FixturePlayer.new()
 	player.game_dir = fixture.get_base_dir()
-	player.mei_stream_pcm16_enabled = true
 	root.add_child(player)
 	var owner := Host.HostSprite.new(9, player.host)
 	var opening := owner.begin_background_movie_open(fixture.get_file(), 0)

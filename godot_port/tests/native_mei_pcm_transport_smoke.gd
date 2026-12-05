@@ -133,7 +133,6 @@ func _run() -> void:
 		return
 	var player := Harness.new()
 	player.game_dir = args[0].get_base_dir()
-	player.mei_stream_pcm16_enabled = true
 	root.add_child(player)
 	var owner := Host.HostSprite.new(19, player.host)
 	var oracle := FileAccess.open(args[1], FileAccess.READ)

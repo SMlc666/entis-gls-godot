@@ -1,18 +1,18 @@
-# MEI native streaming PCM candidate
+# Native MEI streaming PCM
 
-The shipping setting is unchanged. Enable `entis/experimental/mei_stream_pcm16`
-in a local qualification project, or set `mei_stream_pcm16_enabled` on an
-AdvPlayer before authored OpenMovie. The historical setting name now covers
-unsigned PCM8 and signed PCM16, mono and stereo. It is currently qualified
-only for the tested Linux builds and requires native transport ABI 1.
-Disable the candidate flag to compare the old WAV baseline. **An opted-in
-movie never changes to WAV**, including on failure, seek, replay or packed
-open. The candidate is not approved as a default by these tests.
+The normal MEI playback path uses only native streaming PCM. There is no
+playback setting for a full-track WAV or a whole decoded audio buffer. A
+matching GDExtension must expose transport ABI 1 and native batch packing;
+unsupported decoders and format combinations fail explicitly. Capability,
+not the platform name, is checked. Performance comparisons use a separate old baseline build rather than
+a fall-through in the current player. Standalone decoding tools may still
+query complete media as independent comparison evidence.
 
 ## Playback contract
 
 - The codec consumes bounded PCM from the same immutable encoded source as
-  video. PCM8 expands to signed mixer samples only in each bounded native
+  video. Background reads combine small sound chunks within bounded work
+  and packet sizes instead of relying on game frame rate. PCM8 expands to signed mixer samples only in each bounded native
   packet. Transform padding contributes no media time. Audio failures are
   reported and stop the affected playback, not played as synthetic silence.
 - Packed and resource-prefixed paths use the engine's FileAccess priority.
@@ -27,7 +27,10 @@ open. The candidate is not approved as a default by these tests.
 - Exact looping can append the next period to the *same running mixer ring*.
   A bounded image checkpoint retains only already-published source pixels,
   their decoded reference anchor and ordered pending pictures. A separate
-  monotonic mixer cursor distinguishes issued samples from source wrap.
+  monotonic mixer cursor uses actual dequeued frames, not submitted data
+  or wall time, and distinguishes the old interval end from the first
+  consumed frame in a new loop. The bounded ring uses adaptive low/high
+  watermarks based on observed dequeue bursts and confirmed starvation.
   Retain only one bounded successor. If the exact successor cannot be ready
   by the boundary, buffer the next exact PCM range without WAV; this is not
   an uninterrupted seam. The source can legitimately have a silent tail.
@@ -61,7 +64,7 @@ test needs to build a PCK or save fixture state. Keep originals read-only.
 - `native_codec_smoke.gd`: generated positive PCM/short-raster cases, PCK
   overlay precedence, bounded native admission and EOF.
 - `native_mei_advplayer_stream_smoke.gd -- ORIGINAL_DIR`: actual Title/Opening
-  comparison, cancellation, packed mixer ownership. Add `--full --noskip`
+  pure PCM, cancellation, packed mixer ownership. Add `--full --noskip`
   for complete stored-image publication and exact audio drain.
 - `native_mei_pcm_transport_smoke.gd -- OPENING SDK_PCM`: original source in
   actual cooperative scope, loop, seek, replay. The forced real media control

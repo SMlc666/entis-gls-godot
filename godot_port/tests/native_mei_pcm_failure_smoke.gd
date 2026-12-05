@@ -13,7 +13,6 @@ func _run() -> void:
 		return
 	var player := FixturePlayer.new()
 	player.game_dir = args[0].get_base_dir()
-	player.mei_stream_pcm16_enabled = true
 	root.add_child(player)
 	var owner := Host.HostSprite.new(9, player.host)
 	var opening := owner.begin_background_movie_open(args[0].get_file(), 0)

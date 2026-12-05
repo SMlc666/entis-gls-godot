@@ -71,14 +71,16 @@ func _run() -> void:
 		if not _check(ticket > 0, "Packed source begins a bounded background open."):
 			return
 	else:
-		ticket = codec.queue_mei_open(file, true)
+		if not _check(codec.queue_mei_open(file, true) < 0, "Native playback must reject an aggregate request."):
+			return
+		ticket = codec.queue_mei_open(file)
 	var opened := await _wait_on(codec, &"poll_mei_open", ticket, 2)
 	var decoded: Dictionary = opened.get("decoded", {})
 	if not _check(opened.get("status") == 1 and decoded.get("video_profile") == "lot"
 			and decoded.get("has_audio") and decoded.get("supports_streaming_pcm")
-			and decoded.get("audio_data", PackedByteArray()).is_empty(), "LOT must not materialize a whole track even when the older caller requests it."):
+			and decoded.get("audio_data", PackedByteArray()).is_empty(), "LOT player preparation never materializes a whole track."):
 		return
-	if not _check(codec.queue_aggregate_prepared_pcm(0) < 0 and not codec.aggregate_prepared_pcm(0).get("ok", false),
+	if not _check(not codec.has_method("queue_aggregate_prepared_pcm") and not codec.has_method("aggregate_prepared_pcm"),
 			"Native aggregate routes must not emit whole LOT audio."):
 		return
 	var prepared: Dictionary = codec.create_prepared_pcm_reader()

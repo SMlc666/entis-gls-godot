@@ -117,7 +117,6 @@ func _run() -> void:
 		return
 	var player := Harness.new()
 	player.game_dir = args[0].get_base_dir()
-	player.mei_stream_pcm16_enabled = true
 	var monitor: Object = ClassDB.instantiate("YzkCodec")
 	if monitor == null or not monitor.has_method("begin_shading_levels"):
 		_fail(player, "canonical native codec and shared renderer lease required")

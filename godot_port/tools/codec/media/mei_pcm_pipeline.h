@@ -4,6 +4,7 @@
 #include "decode_worker.h"
 #include "../core/mei_pcm_stream.h"
 #include <algorithm>
+#include <chrono>
 #include <cstdint>
 #include <filesystem>
 #include <fstream>
@@ -30,6 +31,10 @@ using PcmPumpWorker = yzk::media::DecodeWorker<PcmPacket>;
 inline constexpr std::size_t kPcmNativeBudget = 128U * 1024U * 1024U;
 inline constexpr std::size_t kPacketFrameLimit = 2048;
 inline constexpr std::size_t kChunksPerSeekStep = 32;
+inline constexpr std::size_t kPcmChunkBytes = 512U << 10;
+inline constexpr std::size_t kReadPumpChunks = 128;
+inline constexpr std::size_t kPcmPendingBytes = kPcmChunkBytes + 4 * kPacketFrameLimit;
+
 
 inline PcmPacket pcm_error(std::string message) {
     PcmPacket result;
@@ -96,6 +101,7 @@ struct PcmPumpState {
         const uint64_t local_source = source_is_shared ? 0 : source_bytes;
         if (lease && !lease.resize({local_source, outcome.reserved_bytes - source_bytes, 0, 0}))
             return pcm_error("Process media working-set budget is occupied.");
+        pending.reserve(kPcmPendingBytes);
         reader = std::move(opened.value);
         source_stride = outcome.format.channels * outcome.format.bytes_per_sample();
         return outcome;
@@ -142,33 +148,57 @@ struct PcmPumpState {
                 staged_epoch = 0;
             }
         }
-        if (offset >= pending.size()) {
-            // Do not decode more than one native frame-block for a read.
-            const auto sink = [](void *state, const MeiPcmBlock &block) {
-                auto &pump = *static_cast<PcmPumpState *>(state);
-                // Bound retained transport payload independently of core scratch.
-                if (block.interleaved.size > (512U << 10))
-                    throw std::runtime_error("PCM chunk is too large for the experimental ring.");
-                pump.pending.assign(block.interleaved.data,
-                    block.interleaved.data + block.interleaved.size);
-                pump.offset = 0;
+        const auto target_bytes = frames * source_stride;
+        if (pending.size() - offset < target_bytes && offset != 0) {
+            first += offset / source_stride;
+            pending.erase(pending.begin(), pending.begin() + offset);
+            offset = 0;
+        }
+        // Source containers may have many tiny, individually initialized
+        // chunks. Consolidate a bounded read on the worker so scheduling
+        // one request per game frame doesn't turn 8 kHz into silence.
+        // Compaction touches at most the unpublished prefix of one packet.
+        const auto append = [](void *state, const MeiPcmBlock &block) {
+            auto &pump = *static_cast<PcmPumpState *>(state);
+            if (block.interleaved.size > kPcmChunkBytes ||
+                block.interleaved.size > kPcmPendingBytes - pump.pending.size() ||
+                block.interleaved.size == 0 ||
+                block.interleaved.size % pump.source_stride != 0)
+                throw std::runtime_error("PCM chunk does not fit the bounded queued packet.");
+            if (pump.pending.empty())
                 pump.first = block.first_frame;
-                return true;
-            };
-            const auto pulled = reader->pull({sink, this}, hook);
+            else if (block.first_frame != pump.first + pump.pending.size() / pump.source_stride)
+                throw std::runtime_error("PCM source delivery was not contiguous.");
+            pump.pending.insert(pump.pending.end(), block.interleaved.data,
+                                block.interleaved.data + block.interleaved.size);
+            return true;
+        };
+        using namespace std::chrono;
+        const auto deadline = steady_clock::now() + milliseconds(3);
+        bool reached_end = false;
+        for (std::size_t work = 0; pending.size() - offset < target_bytes && work < kReadPumpChunks; ++work) {
+            if (cancel.requested())
+                return pcm_control(PcmMessage::cancelled, epoch);
+            if (work >= 8 && steady_clock::now() >= deadline)
+                break;
+            const auto pulled = reader->pull({append, this}, hook);
             if (!pulled)
                 return pcm_error(pulled.status.message());
-            if (pulled.value == PcmPull::end)
-                return pcm_control(PcmMessage::end, epoch, reader->next_frame());
             if (pulled.value == PcmPull::cancelled)
                 return pcm_control(PcmMessage::cancelled, epoch);
-            if (pulled.value == PcmPull::advanced_without_pcm)
-                return pcm_control(PcmMessage::progress, epoch, reader->next_frame());
-            if (pulled.value != PcmPull::delivered || pending.empty())
+            if (pulled.value == PcmPull::end) {
+                reached_end = true;
+                break;
+            }
+            if (pulled.value != PcmPull::delivered && pulled.value != PcmPull::advanced_without_pcm)
                 return pcm_error("PCM sink did not receive the requested decoder block.");
         }
+        // A cancelled request leaves gathered samples owned by the same
+        // epoch. A replacement seek explicitly discards them above.
         if (cancel.requested())
             return pcm_control(PcmMessage::cancelled, epoch);
+        if (pending.size() == offset)
+            return pcm_control(reached_end ? PcmMessage::end : PcmMessage::progress, epoch, reader->next_frame());
         auto packet = pcm_control(PcmMessage::samples, epoch, first + offset / source_stride);
         const auto count = std::min(pending.size() - offset, frames * source_stride);
         const auto *data = pending.data() + offset;
