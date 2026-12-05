@@ -1,5 +1,6 @@
 extends Control
 
+const NativeCanvasLayout = preload("res://scripts/native_canvas_layout.gd")
 const NativeUiModal = preload("res://scripts/native_ui_modal.gd")
 const NativeRuntimeKernel = preload("res://scripts/native_runtime_kernel.gd")
 const NativeBitmapCompositor = preload("res://scripts/native_bitmap_compositor.gd")
@@ -1232,9 +1233,9 @@ func _sync_bustup_sprite_views(adv: CsxVMReader.CsxInstance, projected_sprites: 
 
 func _sync_bustup_container_transform(base_sprite: Variant) -> void:
 	var viewport_size := get_viewport_rect().size
-	var logical_scale := minf(viewport_size.x / 800.0, viewport_size.y / 600.0)
-	var canvas_origin := (viewport_size - Vector2(800, 600) * logical_scale) * 0.5
-	bustup_container.position = canvas_origin
+	var layout := NativeCanvasLayout.fit(viewport_size)
+	var logical_scale := layout.x.x
+	bustup_container.position = layout.origin
 	bustup_container.scale = Vector2.ONE * logical_scale
 	if base_sprite is CsxHostClass.HostSprite:
 		bustup_container.position += Vector2(base_sprite.position - base_sprite.rev_center) * logical_scale
@@ -1277,9 +1278,9 @@ func _sync_adv_temp_sprites(adv: CsxVMReader.CsxInstance, projected_sprites: Var
 			_release_adv_temp_renderer_refs()
 		return
 	var viewport_size := get_viewport_rect().size
-	var scale_factor := minf(viewport_size.x / 800.0, viewport_size.y / 600.0)
-	adv_temp_canvas.scale = Vector2.ONE * scale_factor
-	adv_temp_canvas.position = (viewport_size - Vector2(800, 600) * scale_factor) * 0.5
+	var layout := NativeCanvasLayout.fit(viewport_size)
+	adv_temp_canvas.scale = Vector2.ONE * layout.x.x
+	adv_temp_canvas.position = layout.origin
 	var seen: Dictionary = {}
 	if temp_value is Dictionary:
 		var sprites: Array[CsxHostClass.HostSprite] = []
@@ -1372,9 +1373,9 @@ func _sync_adv_cg_sprite(sprite: Variant) -> void:
 	if adv_cg_layer == null or adv_cg_canvas == null or adv_cg_rect == null:
 		return
 	var viewport_size := get_viewport_rect().size
-	var scale_factor := minf(viewport_size.x / 800.0, viewport_size.y / 600.0)
-	adv_cg_canvas.scale = Vector2.ONE * scale_factor
-	adv_cg_canvas.position = (viewport_size - Vector2(800, 600) * scale_factor) * 0.5
+	var layout := NativeCanvasLayout.fit(viewport_size)
+	adv_cg_canvas.scale = Vector2.ONE * layout.x.x
+	adv_cg_canvas.position = layout.origin
 	var native_sprite: CsxHostClass.HostSprite = sprite as CsxHostClass.HostSprite
 	var visible_sprite: bool = native_sprite != null and native_sprite.is_visible and native_sprite.texture != null
 	if is_title_mode or not visible_sprite:
@@ -2750,10 +2751,10 @@ func _sync_host_window_canvas() -> bool:
 	var viewport_size := get_viewport_rect().size
 	if viewport_size != host_window_last_viewport_size:
 		host_window_last_viewport_size = viewport_size
-		var scale_factor := minf(viewport_size.x / 800.0, viewport_size.y / 600.0)
-		host_window_canvas.scale = Vector2.ONE * scale_factor
-		host_window_canvas.position = (viewport_size - Vector2(800, 600) * scale_factor) * 0.5
-		host_window_canvas.size = Vector2(800, 600)
+		var layout := NativeCanvasLayout.fit(viewport_size)
+		host_window_canvas.scale = Vector2.ONE * layout.x.x
+		host_window_canvas.position = layout.origin
+		host_window_canvas.size = NativeCanvasLayout.LOGICAL_SIZE
 	var window_value: Variant = vm.data_vars[4].get("value", null)
 	if not (window_value is CsxHostClass.HostWindow):
 		_set_story_window_compositor_active(false)
@@ -3241,13 +3242,7 @@ static func _transformed_rect_covers_rect(
 
 
 func _get_host_cursor_position() -> Vector2i:
-	var viewport_size := get_viewport_rect().size
-	var scale_factor := minf(viewport_size.x / 800.0, viewport_size.y / 600.0)
-	if scale_factor <= 0.0:
-		return Vector2i.ZERO
-	var canvas_origin := (viewport_size - Vector2(800.0, 600.0) * scale_factor) * 0.5
-	var logical_position := (get_global_mouse_position() - canvas_origin) / scale_factor
-	return Vector2i(roundi(logical_position.x), roundi(logical_position.y))
+	return NativeCanvasLayout.logical_cursor(get_viewport_rect().size, get_global_mouse_position())
 
 
 func _sync_host_sprite_children(sprites: Array, parent: Control, seen: Dictionary, filter_title_depth: bool, ancestors_enabled: bool = true, modal_name: String = "", inside_modal: bool = false, native_surface_has_input: bool = true) -> void:
