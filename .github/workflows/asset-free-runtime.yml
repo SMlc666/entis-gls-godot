@@ -259,13 +259,18 @@ jobs:
         run: |
           set -euo pipefail
           for mode in highway scalar; do
-            enabled=OFF
-            if [[ "$mode" == highway ]]; then enabled=ON; fi
+            options=()
+            expected=ON
+            if [[ "$mode" == scalar ]]; then
+              options=(-DYZK_CODEC_USE_HIGHWAY=OFF)
+              expected=OFF
+            fi
             build="$RUNNER_TEMP/codec-arm64-$mode"
             cmake -S godot_port/tools/codec -B "$build" -G Ninja \
               -DCMAKE_BUILD_TYPE=Release -DYZK_BUILD_GDEXTENSION=OFF \
-              -DYZK_CODEC_CORE_TESTS=ON -DYZK_CODEC_USE_HIGHWAY="$enabled" \
-              -DAU_SOURCE_DIR="$RUNNER_TEMP/codec-arm64-arc"
+              -DYZK_CODEC_CORE_TESTS=ON -DAU_SOURCE_DIR="$RUNNER_TEMP/codec-arm64-arc" \
+              "${options[@]}"
+            grep -Fxq "YZK_CODEC_USE_HIGHWAY:BOOL=$expected" "$build/CMakeCache.txt"
             cmake --build "$build" --target codec_check_targets --parallel 4
             ctest --test-dir "$build" --output-on-failure --timeout 120
           done

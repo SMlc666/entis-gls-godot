@@ -102,6 +102,7 @@ if [[ "$event_name" != workflow_dispatch ]]; then
               godot_port/tests/codec_decode_worker_test.cc|godot_port/tests/codec_mei_prefetch_test.cc|\
               godot_port/tests/run_native_media_worker_smoke.sh|godot_port/tests/native_save_writer_smoke.gd|godot_port/tests/mio_pcm8_playback_smoke.gd*|\
               godot_port/tests/codec_defined_integer_test.cc|godot_port/tests/codec_asan_loader.c|\
+              godot_port/tests/codec_mei_*_test.cc|godot_port/tests/codec_mei_highway_targets.h|\
               godot_port/tests/run_asset_free_ci_smoke.sh|\
               godot_port/tests/codec_golden/*)
                 codec_changed=true ;;

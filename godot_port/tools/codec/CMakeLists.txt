@@ -31,7 +31,7 @@ endif()
 # examples, contrib or any benchmark/install artifacts.
 set(_yzk_highway_default OFF)
 if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND NOT CMAKE_CROSSCOMPILING
-    AND CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$")
+    AND CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64|aarch64|arm64|ARM64)$")
   set(_yzk_highway_default ON)
 endif()
 option(YZK_CODEC_USE_HIGHWAY "Use pinned Google Highway for MEI portable SIMD"
