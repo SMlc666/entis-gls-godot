@@ -31,6 +31,17 @@ func _run() -> void:
 	if not _require(player.is_initialized, "AdvPlayer must initialize"): return
 	if not _require(TestSupport.uses_isolated_saves(player.host, test_save_dir), "AdvPlayer initialization must use isolated test saves"): return
 
+	var exit_requested := OS.get_cmdline_user_args().has("--verify-exit")
+	if not exit_requested:
+		# Seed through the original clear operation before Title builds its
+		# buttons; don't restart a still-running native application.
+		var logo_deadline := Time.get_ticks_msec() + 12000
+		while not _native_stack_has(player.vm.call_stack, "Logo") and Time.get_ticks_msec() < logo_deadline:
+			await process_frame
+		if not _require(_native_stack_has(player.vm.call_stack, "Logo"), "Seed the isolated gallery before the title is authored"): return
+		var unlock: Dictionary = player.vm.call_function_sync("OnGameClear", [], 100000)
+		if not _require(unlock.get("ok", false), "Original OnGameClear unlocks the isolated gallery"): return
+
 	frames = 0
 	var native_window = null
 	var start_sprite = null
@@ -325,8 +336,8 @@ func _run() -> void:
 		if not _native_stack_has(player.vm.call_stack, "LoadSaveWindow::run") and _native_stack_has(player.vm.call_stack, "GetCommand"):
 			break
 	if not _require(not _native_stack_has(player.vm.call_stack, "LoadSaveWindow::run") and player.is_title_mode, "The original physical Esc must return from LoadSaveWindow to Title()"): return
-	var exit_requested := OS.get_cmdline_user_args().has("--verify-exit")
 	if exit_requested:
+		if not _require(_find_button_sprite(native_window.root_sprites, "ID_APPRECIATION") == null, "An uncleared profile cannot unlock the gallery"): return
 		var exit_button: TextureButton
 		var exit_deadline := Time.get_ticks_msec() + 6000
 		while Time.get_ticks_msec() < exit_deadline:
@@ -367,11 +378,7 @@ func _run() -> void:
 
 	if not _require(player.host_window_layer.find_child("NativeTitleGalleryEntry", true, false) == null,
 		"Original Title may not contain a Godot-owned gallery shortcut"): return
-	if not _require(_find_button_sprite(native_window.root_sprites, "ID_APPRECIATION") == null,
-		"A fresh isolated save must not unlock the original gallery button"): return
-	var unlock: Dictionary = player.vm.call_function_sync("OnGameClear", [], 100000)
-	if not _require(unlock.get("ok", false) and player._show_title_screen(),
-		"Use the original clear state to reopen the authored unlocked menu"): return
+
 	var gallery_entry: TextureButton = null
 	var gallery_deadline := Time.get_ticks_msec() + 35000
 	while Time.get_ticks_msec() < gallery_deadline:
