@@ -53,13 +53,27 @@ bool check_case(DeterministicRandom &rng, unsigned index) {
         return false;
 
     const std::uint32_t chunks = 1 + rng.next() % 64;
-    const auto mio = make_mio(chunks);
-    const auto mei = make_mei(chunks);
-    Bytes expected(8 * chunks, 0), mio_pcm, mei_pcm;
+    const std::uint32_t pcm8_channels = index % 3;
+    const auto mio = pcm8_channels ? make_mio_pcm8(pcm8_channels, chunks) : make_mio(chunks);
+    const auto mei = make_mei(chunks, pcm8_channels);
+    Bytes expected, mio_pcm, mei_pcm;
+    if (pcm8_channels) {
+        expected.reserve(4 * chunks * pcm8_channels);
+        for (std::uint32_t chunk = 0; chunk < chunks; ++chunk) {
+            for (std::uint32_t sample = 1; sample <= 4; ++sample) {
+                for (std::uint32_t channel = 0; channel < pcm8_channels; ++channel) {
+                    expected.push_back(static_cast<std::uint8_t>(sample * 96));
+                }
+            }
+        }
+    } else {
+        expected.resize(8 * chunks, 0);
+    }
     const auto audio = decode_mio(view(mio), {collect_pcm, &mio_pcm});
-    return audio && audio.value.channels == 1 && audio.value.sample_rate == 8000
-        && audio.value.bits_per_sample == 16 && mio_pcm == expected
-        && decode_mei_audio(view(mei), {collect_pcm, &mei_pcm})
+    return audio && audio.value.channels == (pcm8_channels ? pcm8_channels : 1)
+        && audio.value.sample_rate == 8000
+        && audio.value.bits_per_sample == (pcm8_channels ? 8 : 16)
+        && mio_pcm == expected && decode_mei_audio(view(mei), {collect_pcm, &mei_pcm})
         && mei_pcm == expected;
 }
 

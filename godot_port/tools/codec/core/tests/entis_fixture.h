@@ -97,10 +97,10 @@ inline void append_sound_chunks_pcm8(Bytes &stream, std::uint32_t chunk_count,
         append(stream, chunk);
 }
 
-inline Bytes make_mio_pcm8(std::uint32_t channels) {
+inline Bytes make_mio_pcm8(std::uint32_t channels, std::uint32_t chunk_count = 2) {
     Bytes stream;
-    append_sound_chunks_pcm8(stream, 2, channels);
-    return container("Music Interleaved and Orthogonal", sound_info_pcm8(2, channels), stream);
+    append_sound_chunks_pcm8(stream, chunk_count, channels);
+    return container("Music Interleaved and Orthogonal", sound_info_pcm8(chunk_count, channels), stream);
 }
 
 inline Bytes movie_frame(std::uint8_t flags, const Bytes &tail) {
