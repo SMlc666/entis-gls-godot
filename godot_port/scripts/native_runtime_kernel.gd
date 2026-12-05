@@ -91,10 +91,10 @@ func submit_command(host: Host, id: String, full_id: String, notification: int, 
 	return accepted
 
 
-func submit_modal_cancel(host: Host, window: Host.HostWindow, frame: VM.StackFrame, index: int) -> void:
-	if host == null or window == null or frame == null or index < 0 or host.runtime_shutdown:
+func submit_modal_cancel(host: Host, window: Host.HostWindow, frame: VM.StackFrame, filter: Host.HostInputFilter, index: int) -> void:
+	if host == null or window == null or frame == null or filter == null or filter.host != host or index < 0 or host.runtime_shutdown:
 		return
-	host.queue_scoped_input_press(window.get_instance_id(), frame, index)
+	host.queue_scoped_input_press(window.get_instance_id(), frame, index, filter)
 	if _trace_capacity > 0:
 		_record({"kind": "cancel", "scope": host.current_command_scope(), "window": _alias(window), "index": index})
 

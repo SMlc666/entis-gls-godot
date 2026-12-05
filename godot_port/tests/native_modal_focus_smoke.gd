@@ -81,7 +81,7 @@ func _title() -> void:
 	# driven from Story Config below.
 	await create_timer(0.4).timeout
 	_tap(KEY_ESCAPE)
-	if not _expect(await _wait(func() -> bool: return not _stack(CONFIG) and player.is_title_mode and _is_interactive(_button(_find("ID_START")))), "Original Title menu input must recover after closing Config"):
+	if not _expect(await _wait(func() -> bool: return not _stack(CONFIG) and player.is_title_mode and _is_interactive(_button(_find("ID_START")))), "Original Title menu input must recover after closing Config: " + _describe_state()):
 		return
 	title_start = _find("ID_START")
 	if not _expect(_activate(_find("ID_CONTINUE")), "Open native Title Continue"):

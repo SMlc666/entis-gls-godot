@@ -110,6 +110,7 @@ var story_advance_owns_left_press := false
 var skip_input_pending: bool = false
 var _scoped_input_press_owner: int = -1
 var _scoped_input_press_frame: WeakRef
+var _scoped_input_press_filter: WeakRef
 var _scoped_input_press_index := -1
 var advance_query_count: int = 0
 # -1 is a legacy wait with no known HostWindow owner.
@@ -629,6 +630,31 @@ class HostInputFilter extends RefCounted:
 			if button_code > 0:
 				return {"device": "mouse", "key": button_code}
 		return {}
+
+	## Convert a platform edge into the unique authored filter query.
+	## Repeated/ambiguous bindings cannot be made into a scoped cancel.
+	func authored_button_index_for_press(event: InputEvent) -> int:
+		if not event.is_pressed() or event.is_echo():
+			return -1
+		var device: String
+		var key: int
+		if event is InputEventKey:
+			device = "keyboard"
+			key = event.keycode if event.keycode != KEY_NONE else event.physical_keycode
+		elif event is InputEventMouseButton:
+			device = "mouse"
+			key = event.button_index
+		else:
+			return -1
+		var index := -1
+		for binding: String in input_assignments:
+			for assignment: Dictionary in input_assignments[binding]:
+				if assignment.get("device") == device and assignment.get("key") == key:
+					var candidate := binding.trim_prefix("button:").to_int()
+					if index != -1 and candidate != index:
+						return -1
+					index = candidate
+		return index
 
 	func _is_assignment_pressed(assignment: Dictionary) -> bool:
 		match str(assignment.get("device", "")):
@@ -3270,11 +3296,12 @@ class HostFile extends RefCounted:
 
 ## One native input edge leased to an exact window, CSX frame and filter index.
 ## begin_command_scope clears it before a new owner can read it.
-func queue_scoped_input_press(window_id: int, frame: RefCounted, index: int) -> void:
+func queue_scoped_input_press(window_id: int, frame: RefCounted, index: int, filter: HostInputFilter = null) -> void:
 	if runtime_shutdown or window_id == -1 or frame == null or index < 0:
 		return
 	_scoped_input_press_owner = window_id
 	_scoped_input_press_frame = weakref(frame)
+	_scoped_input_press_filter = weakref(filter) if filter != null else null
 	_scoped_input_press_index = index
 	if is_waiting_input and (_input_wait_window_id == -1 or _input_wait_window_id == window_id):
 		is_waiting_input = false
@@ -3287,12 +3314,13 @@ func has_pending_scoped_input_press() -> bool:
 func clear_scoped_input_press() -> void:
 	_scoped_input_press_owner = -1
 	_scoped_input_press_frame = null
+	_scoped_input_press_filter = null
 	_scoped_input_press_index = -1
 
 
 # Scoped to both the original frame and exact device query. Raw input.xml
 # indexes and regular advance/skip latches are unaffected.
-func consume_scoped_input_press(window_id: int, frame: RefCounted, index: int) -> bool:
+func consume_scoped_input_press(window_id: int, frame: RefCounted, index: int, filter: HostInputFilter = null) -> bool:
 	if _scoped_input_press_frame == null:
 		return false
 	var expected: Variant = _scoped_input_press_frame.get_ref()
@@ -3300,6 +3328,8 @@ func consume_scoped_input_press(window_id: int, frame: RefCounted, index: int) -
 		clear_scoped_input_press()
 		return false
 	if window_id != _scoped_input_press_owner or expected != frame or index != _scoped_input_press_index:
+		return false
+	if _scoped_input_press_filter != null and _scoped_input_press_filter.get_ref() != filter:
 		return false
 	clear_scoped_input_press()
 	return true

@@ -104,6 +104,7 @@ class CsxRef extends RefCounted:
 
 
 class CsxInstance extends RefCounted:
+	var authored_form_ref: WeakRef
 	const MAX_FIELD_INDEX := 65535
 	const MAX_FIELDS := 65536
 	var type_name: String
@@ -171,6 +172,9 @@ class StackFrame extends RefCounted:
 	var last_new_var_name: String = ""
 	var last_new_stack_size: int = -1
 	var has_native_command_poll := false
+	var authored_form_ref: WeakRef
+	var has_owned_modal_surface := false
+	var authored_input_filter_ref: WeakRef
 
 	func _init(p_name: String, p_return_ip: int = -1, p_this: Variant = null) -> void:
 		name = p_name
@@ -1609,7 +1613,7 @@ func step() -> bool:
 			var frame: StackFrame = call_stack.pop_back()
 			# The visible parent can return before its original script has
 			# resumed its input poll (and may still flush the window queue).
-			if not is_synchronous_call and NativeUiModal.is_modal(frame.name):
+			if not is_synchronous_call and frame.has_owned_modal_surface:
 				var window := native_ui_host_window()
 				if window != null:
 					window.suspend_command_ingress_until_poll()
@@ -2214,20 +2218,63 @@ func _report_unsupported_host_method(owner_host: Variant, capability: String) ->
 		last_error = "当前未实现宿主能力: %s" % capability
 
 
-func front_native_modal_frame() -> StackFrame:
-	for index in range(call_stack.size() - 1, -1, -1):
-		var frame := call_stack[index]
-		if NativeUiModal.is_modal(frame.name):
-			return frame
+## A nested continuation scopes input only when it owns an authored form
+## actually attached to this window. A method can inherit the form its
+## receiver built earlier; a nested local form can take independent ownership.
+func _authored_frame_surface(frame: StackFrame) -> CsxHostClass.HostSprite:
+	if frame.authored_form_ref != null:
+		var local := frame.authored_form_ref.get_ref() as CsxHostClass.HostSprite
+		if local != null:
+			return local
+	if frame.this_obj is CsxInstance and frame.this_obj.authored_form_ref != null:
+		return frame.this_obj.authored_form_ref.get_ref() as CsxHostClass.HostSprite
 	return null
+
+
+func front_native_modal_frame() -> StackFrame:
+	var frames := native_modal_frames()
+	return frames.back() if not frames.is_empty() else null
+
+
+func native_modal_surface(frame: StackFrame) -> CsxHostClass.HostSprite:
+	if frame == null:
+		return null
+	var form := _authored_frame_surface(frame)
+	var window := native_ui_host_window()
+	return form if form != null and window != null and form.get_root_window() == window else null
 
 
 func native_modal_frames() -> Array[StackFrame]:
 	var frames: Array[StackFrame] = []
-	for frame: StackFrame in call_stack:
-		if NativeUiModal.is_modal(frame.name):
+	if is_synchronous_call or call_stack.is_empty():
+		return frames
+	var seen := {}
+	# The entry continuation owns baseline UI, never a dialog over itself.
+	var entry_form := native_modal_surface(call_stack.front())
+	if entry_form != null:
+		seen[entry_form.get_instance_id()] = true
+	for index in range(1, call_stack.size()):
+		var frame := call_stack[index]
+		var form := native_modal_surface(frame)
+		if form != null and not seen.has(form.get_instance_id()):
+			seen[form.get_instance_id()] = true
+			frame.has_owned_modal_surface = true
 			frames.append(frame)
 	return frames
+
+
+func _record_authored_frame_form(sprite: CsxHostClass.HostSprite) -> void:
+	if is_synchronous_call or call_stack.is_empty():
+		return
+	var frame := call_stack.back() as StackFrame
+	if frame.authored_form_ref == null:
+		frame.authored_form_ref = weakref(sprite)
+	if frame.this_obj is CsxInstance and frame.this_obj.fields.values().has(sprite):
+		var receiver := frame.this_obj as CsxInstance
+		var previous: Variant = receiver.authored_form_ref.get_ref() if receiver.authored_form_ref != null else null
+		# Don't replace an existing receiver-level surface with a child form.
+		if previous == null or not is_instance_valid(previous):
+			receiver.authored_form_ref = weakref(sprite)
 
 
 func native_ui_host_window() -> CsxHostClass.HostWindow:
@@ -2258,25 +2305,25 @@ func native_dialogue_reveal_wait_frame() -> StackFrame:
 	return null
 
 
-func _consume_scoped_ui_filter_press(window: CsxHostClass.HostWindow, index: int) -> bool:
+func _consume_scoped_ui_filter_press(window: CsxHostClass.HostWindow, index: int, filter: CsxHostClass.HostInputFilter) -> bool:
 	if host == null or not host.has_pending_scoped_input_press() or call_stack.is_empty() or is_synchronous_call:
 		return false
 	var frame := call_stack.back() as StackFrame
 	var modal := front_native_modal_frame()
 	if modal != null:
 		return (
-			frame == modal and NativeUiModal.cancel_index(modal.name) == index
-			and host.consume_scoped_input_press(window.get_instance_id(), frame, index)
+			frame == modal
+			and host.consume_scoped_input_press(window.get_instance_id(), frame, index, filter)
 		)
 	return (
 		index == DIALOGUE_REVEAL_INPUT_INDEX and frame == native_dialogue_reveal_wait_frame()
-		and host.consume_scoped_input_press(window.get_instance_id(), frame, index)
+		and host.consume_scoped_input_press(window.get_instance_id(), frame, index, filter)
 	)
 
 
-func _modal_allows_queued_source(source_id: int, window: CsxHostClass.HostWindow, modal_name: String) -> bool:
+func _modal_allows_queued_source(source_id: int, window: CsxHostClass.HostWindow, modal: StackFrame) -> bool:
 	var source := instance_from_id(source_id) as CsxHostClass.HostSprite if is_instance_id_valid(source_id) else null
-	return source != null and source.get_root_window() == window and NativeUiModal.accepts_input(modal_name, source)
+	return source != null and source.get_root_window() == window and NativeUiModal.accepts_input(native_modal_surface(modal), source)
 
 
 func _dispatch_input_filter_method(flt: CsxHostClass.HostInputFilter, method: String, args: Array) -> Variant:
@@ -2305,7 +2352,12 @@ func _dispatch_input_filter_method(flt: CsxHostClass.HostInputFilter, method: St
 			var key := int(args[0]) if args.size() > 0 else 0
 			var dev := int(args[1]) if args.size() > 1 else 0
 			var window := native_ui_host_window()
-			if flt.host != null and window != null and _consume_scoped_ui_filter_press(window, key):
+			if not call_stack.is_empty() and not is_synchronous_call and flt.host == host:
+				var current := call_stack.back() as StackFrame
+				if current.has_owned_modal_surface:
+					if current.authored_input_filter_ref == null or current.authored_input_filter_ref.get_ref() != flt:
+						current.authored_input_filter_ref = weakref(flt)
+			if flt.host != null and window != null and _consume_scoped_ui_filter_press(window, key, flt):
 				return 1
 			# The UI already supplied the semantic advance for this press.
 			# Do not also deliver the physical mouse binding into Hitret
@@ -2646,7 +2698,10 @@ func _dispatch_resource_manager_method(manager: CsxHostClass.HostResourceManager
 			var parent_spr = args[0] if not args.is_empty() else null
 			var page_id: String = str(args[1]) if args.size() > 1 else ""
 			if parent_spr is CsxHostClass.HostSprite:
-				return _resource_error_code(manager.create_form_page(parent_spr, page_id))
+				var result := manager.create_form_page(parent_spr, page_id)
+				if result == 1:
+					_record_authored_frame_form(parent_spr)
+				return _resource_error_code(result)
 			return 1
 		_:
 			_report_unsupported_host_method(manager.host, "HostResourceManager.%s" % method)
@@ -2695,8 +2750,8 @@ func _dispatch_file_method(file: CsxHostClass.HostFile, method: String, args: Ar
 			return null
 
 
-func _allows_deferred_window_detach(frame_name: String, page_id: String) -> bool:
-	return NativeUiModal.defers_active_exit(frame_name, page_id)
+func _allows_deferred_window_detach(frame: StackFrame, sprite: CsxHostClass.HostSprite) -> bool:
+	return native_modal_surface(frame) == sprite and front_native_modal_frame() == frame
 
 
 func _has_live_activation(sprite: CsxHostClass.HostSprite) -> bool:
@@ -2713,7 +2768,7 @@ func _defer_window_detach(window: CsxHostClass.HostWindow, value: Variant) -> bo
 	var frame := call_stack.back() as StackFrame
 	if (
 		sprite == null or sprite.root_window != window or not window.root_sprites.has(sprite)
-		or not _allows_deferred_window_detach(frame.name, str(sprite.fields.get("form_page_id", "")))
+		or not _allows_deferred_window_detach(frame, sprite)
 		or not _has_live_activation(sprite) or sprite.activation_action_type != 0
 		or not sprite.activation_fade_enabled or sprite.activation_end_alpha != 256
 		or not is_finite(sprite.activation_duration_ms)
@@ -2776,7 +2831,7 @@ func _resume_timed_modal_command() -> bool:
 		return false
 	var result := 0
 	if host.has_pending_commands_for_window(win.get_instance_id()):
-		result = win.get_command(pending.output, 0, pending.consume, _modal_allows_queued_source.bind(win, modal.name))
+		result = win.get_command(pending.output, 0, pending.consume, _modal_allows_queued_source.bind(win, modal))
 	if result == 0 and _runtime_monotonic_usec() < pending.deadline_usec:
 		return true
 	_pending_modal_command = null
@@ -2848,7 +2903,7 @@ func _dispatch_window_method(win: CsxHostClass.HostWindow, method: String, args:
 			var guard := Callable()
 			if modal != null and win == native_ui_host_window():
 				modal.has_native_command_poll = true
-				guard = _modal_allows_queued_source.bind(win, modal.name)
+				guard = _modal_allows_queued_source.bind(win, modal)
 			var wait_ms := _to_int(args[1]) if args.size() > 1 else -1
 			var consume := _to_int(args[2]) if args.size() > 2 else 1
 			var output: Variant = args[0] if args.size() > 0 else null
