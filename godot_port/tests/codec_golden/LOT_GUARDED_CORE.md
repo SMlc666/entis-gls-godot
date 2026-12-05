@@ -122,3 +122,86 @@ limits. The soundtrack replays an actual worker decode once and checks
 authored PCM, including chunk edges and EOF. It does not claim native
 compressed audio seek/resume, a device clock, a Godot multimedia path,
 or additional release-enabled formats. No test prints raw assets.
+
+## Fixture-only Godot publication bridge
+
+The research branch can build a **different library and class**,
+`libyzk_lot_fixture_witness.so` / `YzkLotFixtureWitness`. It is not part of
+the game project, stock extension, Android build, or CI release. Explicit
+Linux x86-64-only opt-in still requires `YZK_BUILD_GDEXTENSION=OFF`,
+`YZK_CODEC_LOT_CORE_API=ON` and the three hash-pinned D worker headers.
+Combining LOT with the stock `YZK_BUILD_GDEXTENSION=ON` remains a fatal
+configuration error. The supplemental test binary also checks the exact
+SDK-positive source SHA-256 **before** calling `LotMovie::open`. It rejects
+ordinary DCT, unqualified LOT geometry, and all game-supplied inputs.
+Do not copy the fixture's content hashes, fixed seven-picture shape or
+small display queue as production admission rules.
+
+Build using the previously pinned `arc_unpacker` and `godot-cpp` trees
+and the unchanged D media headers from `ed578e1`:
+
+```sh
+cmake -S godot_port/tools/codec -B "$BUILD" -DCMAKE_BUILD_TYPE=Release \
+  -DYZK_BUILD_GDEXTENSION=OFF -DYZK_CODEC_LOT_CORE_API=ON \
+  -DYZK_LOT_GODOT_WITNESS=ON -DYZK_LOT_WORKER_TRANSPORT_DIR="$D_MEDIA" \
+  -DAU_SOURCE_DIR="$AU_SOURCE" -DGODOTCPP_SOURCE_DIR="$GODOTCPP_SOURCE"
+cmake --build "$BUILD" --target yzk_lot_fixture_witness
+python3 -B godot_port/tests/codec_golden/verify_lot_godot_witness.py \
+  --godot "$GODOT_4_7" --extension "$BUILD/libyzk_lot_fixture_witness.so" \
+  --ordinary-sdk-control "$SDK_CASE_02" --case 4="$SDK_CASE_04"
+```
+
+Repeat `--case ID=PATH` for the six other listed SDK fixtures. The script
+creates the actual `*.gdextension` from a non-discoverable template in an
+isolated Godot project and sets private user-data/cache roots. An explicit
+`.gdignore` keeps the fixture project out of the ordinary Godot editor's
+scan. The script changes no
+source fixtures, and compares normalized RGB hashes to the independent
+Win32 SDK captures. Each run queues a detached fixture open, drops the
+GDScript input copy, queues all seven exact stored-frame seeks, and applies
+their decoded data to a Godot `ImageTexture` on a `TextureRect`. It verifies
+the stored target / following anchor / ready tail around both I frames.
+It cancels, supersedes and closes three separate, already-decoded real
+worker generations; the canceled frames never publish. The source lease
+and active worker charge retire on close; the displayed CPU publication
+charge survives until the texture owner is dropped. The ledger finally
+returns to zero. Valid DCT case 02 is explicitly refused by this bridge,
+not by the stock codec.
+
+Official Godot 4.7 Linux headless release: 21/21 combinations for seven
+fixtures and filters 0, 1024, 2048; 168 matching SDK RGB publications
+(seven targets plus one replacement each); 21 each active cancellation,
+supersession and close. Case 25 retains its correct soundtrack metadata;
+the bridge intentionally neither decodes nor plays it. The headless check
+covers actual GDExtension/engine value and scene texture ownership, **not**
+GPU readback, user-visible presentation cadence or timing. A working Linux
+desktop display can rerun with `--rendered` to check texture readback.
+These tests do not bound total RSS or other systems' allocations.
+
+### Before proposing an actual AdvPlayer opt-in
+
+1. Introduce an explicit format-tagged, immutable source adapter at the D
+   open transaction, not a fallback after arbitrary ordinary decoding fails.
+   Ordinary DCT and packaged `res://`/PCK precedence must stay unchanged.
+   Refuse unsupported profiles before allocating decode state; the existing
+   portrait differential discrepancy is still outside the approved set.
+2. Retain one source/index lease from open, plus decoder scratch and queued
+   references, using the **production process-wide** media ledger. Give the
+   shared D `MeiFrameSource` a format-neutral identity; preserve actual
+   filter mode and the separation of display pixels from raw predictors.
+   Use the same ready/cancel/fail state transitions and authored VM tickets
+   as ordinary MEI. Keep the owner alive until workers are idle and old
+   image/audio owners have truly retired.
+3. Add actual authored `PlayMovie` tests, including no-skip, timed
+   presentation, modal pause/resume, and overlapping reopen/close from
+   a real story surface. The seven per-target fixture seeks are not
+   playback cadence or a substitute for the earlier native group witness.
+   Extend SDK evidence to actual release-intended profiles and desktop
+   GPU readback. Test actual packaged resource precedence before shipping.
+4. An audible route needs independently qualified PCM reconstruction and
+   an original sample-index/timestamp basis for seek, rollback, EOS and
+   A/V clock. Preserve stock WAV audio and read-only packaged resources;
+   do not invent a streaming seek, or let an async seek commit only one of
+   audio and video. Add long real-platform timing/teardown before enabling
+   it. The fixture bridge and the guarded core do not by themselves
+   authorize general playback or a game default switch.
