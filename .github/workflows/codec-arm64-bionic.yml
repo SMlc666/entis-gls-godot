@@ -5,6 +5,7 @@ on:
     paths:
       - .github/workflows/codec-arm64-bionic.yml
       - godot_port/tools/codec/**
+      - godot_port/tools/build_android_codec.sh
       - godot_port/tests/codec_mei_*_test.cc
       - godot_port/tests/codec_mei_highway_targets.h
   workflow_dispatch:
@@ -101,8 +102,19 @@ jobs:
         include:
           - target: linux-arm64
             runner: ubuntu-24.04-arm
+            machine: AArch64
           - target: android-arm64
             runner: ubuntu-24.04
+            abi: arm64-v8a
+            machine: AArch64
+          - target: android-arm32
+            runner: ubuntu-24.04
+            abi: armeabi-v7a
+            machine: ARM
+          - target: android-x86_64
+            runner: ubuntu-24.04
+            abi: x86_64
+            machine: Advanced Micro Devices X86-64
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 16
     steps:
@@ -113,17 +125,19 @@ jobs:
       - name: Build the default production extension with LOT
         env:
           CODEC_TARGET: ${{ matrix.target }}
+          CODEC_ABI: ${{ matrix.abi }}
+          ELF_MACHINE: ${{ matrix.machine }}
         run: |
           set -euo pipefail
           project_dir="$GITHUB_WORKSPACE/godot_port"
           export YOSUGA_REFERENCE_ROOT="$RUNNER_TEMP/lot-sources"
           source "$project_dir/tools/codec_build_sources.sh"
           args=()
-          if [[ "$CODEC_TARGET" == android-arm64 ]]; then
+          if [[ -n "$CODEC_ABI" ]]; then
             ndk="${ANDROID_HOME:?Android SDK must be available}/ndk/27.3.13750724"
             grep -Eq '^Pkg.Revision[[:space:]]*=[[:space:]]*27\.3\.13750724$' "$ndk/source.properties"
             args+=(-DCMAKE_TOOLCHAIN_FILE="$ndk/build/cmake/android.toolchain.cmake"
-              -DANDROID_ABI=arm64-v8a -DANDROID_PLATFORM=android-24)
+              -DANDROID_ABI="$CODEC_ABI" -DANDROID_PLATFORM=android-24)
           else
             [[ "$(uname -m)" == aarch64 ]]
           fi
@@ -135,7 +149,7 @@ jobs:
             -DAU_SOURCE_DIR="$codec_arc_dir" -DGODOTCPP_SOURCE_DIR="$codec_godot_cpp_dir" "${args[@]}"
           grep -Fx 'YZK_CODEC_LOT_NATIVE_PREVIEW:BOOL=ON' "$build/CMakeCache.txt"
           cmake --build "$build" --target yzk_codec --parallel 4
-          readelf -h "$build/libyzk_codec.so" | grep -E 'Machine:.*AArch64'
+          readelf -h "$build/libyzk_codec.so" | grep -E "^ *Machine: *${ELF_MACHINE}$"
           nm -D --defined-only "$build/libyzk_codec.so" | awk '$NF=="yzk_codec_init"{found=1} END{exit !found}'
           test -s "$build/CMakeFiles/yzk_codec_core_objects.dir/core/lot_movie.cc.o"
           echo "Default LOT-enabled Godot extension linked for $CODEC_TARGET. Compile/link only; no Android device playback claim." >> "$GITHUB_STEP_SUMMARY"

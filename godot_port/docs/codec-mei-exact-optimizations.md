@@ -109,9 +109,11 @@ frame pacing.
 
 `-DYZK_CODEC_USE_HIGHWAY=ON` selects a pinned Google Highway 1.4.0 static
 backend. Fresh native Linux x86-64 and ARM64 builds choose Highway unless opted out;
-other targets retain the scalar build unless Highway is selected explicitly.
-The Linux extension script accepts `YOSUGA_CODEC_HIGHWAY=0` or `1` to
-override the CMake selection. It uses CPU/OS feature dispatch without adding an ISA requirement to
+other standalone CMake targets retain the scalar build unless Highway is
+selected explicitly. The Android packaging script enables Highway for all
+three packaged ABIs (arm64-v8a, armeabi-v7a, x86_64). Both Linux and Android
+build scripts accept `YOSUGA_CODEC_HIGHWAY=0` or `1` to override selection.
+The backend uses CPU/OS feature dispatch without adding an ISA requirement to
 the whole codec. Core types and the Godot adapter never expose Highway
 vectors. No supported target executes an instruction solely on the basis
 of an architecture name. Explicit `-DYZK_CODEC_USE_HIGHWAY=OFF` needs no
