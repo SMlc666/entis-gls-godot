@@ -101,3 +101,20 @@ this stage. The port composes the Window's logical extents and authored
 sprite transforms, excluding detached and transparent roots. This fixes
 the missing Window source contract; it does not by itself prove font,
 GPU-only effect, or resampling parity.
+
+The JSON save adapter had a second, independent mismatch: the original
+create-mode file writes its thumbnail before its object. Previously the
+object stage generated a fresh thumbnail from the raw background and
+committed that instead. One traced source is an 800×1200 background
+positioned at y=-300 in an 800×600 window; scaling the raw texture changes
+framing and removes every foreground layer. Mode 5 now stages the encoded
+capture on the open HostFile and commits its digest with the save object.
+Opening or closing a file clears any uncommitted capture. Failed writes
+leave the previous record intact.
+
+Window-only readback shapes authored text with the same font/style helpers
+and rasterizes bounded CPU glyph masks. The regression tags an original
+dialogue sprite with a distinctive color, clicks an original save slot,
+then checks the actual committed thumbnail for the tagged glyph pixels.
+The ordinary sprite-subtree capture path is unchanged. Platform glyph
+rasterization and GPU-only effects still require pixel-level comparison.
