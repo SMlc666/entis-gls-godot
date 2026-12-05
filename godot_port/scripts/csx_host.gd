@@ -1041,9 +1041,23 @@ class HostResourceManager extends RefCounted:
 						"buttons": [],
 						"scroll_bars": [],
 						"images": [],
-						"static_texts": []
+						"static_texts": [],
+						"objects": [],
 					}
 					skin_pages[current_page["id"]] = current_page
+				elif nname == "object" and current_page.get("id", "") in ["ID_PAGE_LOAD", "ID_PAGE_SAVE"]:
+					# These two authored forms embed nine copies of one known slot page.
+					# Do not interpret other kinds of object as recursive form references.
+					if attrs.get("style", "") == "ID_PAGE_SAVE_INDEX":
+						if current_page["objects"].size() >= 9:
+							host.last_error = "存读档表单包含过多的存档卡片。"
+							return false
+						current_page["objects"].append({
+							"id": attrs.get("id", ""),
+							"style": attrs["style"],
+							"x": attrs.get("x", ""),
+							"y": attrs.get("y", ""),
+						})
 				elif nname == "button" and not current_page.is_empty():
 					current_page["buttons"].append({
 						"id": attrs.get("id", ""),
@@ -1334,25 +1348,51 @@ class HostResourceManager extends RefCounted:
 			text_sprite.text_content = item["text"]
 			parent_sprite.add_sprite(buttons.size() + 1, text_sprite)
 
-		if page_id in ["ID_PAGE_LOAD", "ID_PAGE_SAVE"] and not _create_save_slot_pages(parent_sprite):
+		if page_id in ["ID_PAGE_LOAD", "ID_PAGE_SAVE"] and not _create_save_slot_pages(parent_sprite, page):
 			return 0
 		parent_sprite.refresh_command_ids()
 
 		return 1
 
-	func _create_save_slot_pages(parent_sprite: HostSprite) -> bool:
-		if not skin_pages.has("ID_PAGE_SAVE_INDEX"):
+	func _create_save_slot_pages(parent_sprite: HostSprite, page: Dictionary) -> bool:
+		const SLOT_STYLE := "ID_PAGE_SAVE_INDEX"
+		var objects: Array = page.get("objects", [])
+		var template: Dictionary = skin_pages.get(SLOT_STYLE, {})
+		var template_size := Vector2i(template.get("width", 0), template.get("height", 0))
+		if objects.size() != 9 or template_size.x <= 0 or template_size.y <= 0:
 			if host != null:
-				host.last_error = "frame.noa 缺少存档卡片模板 ID_PAGE_SAVE_INDEX。"
+				host.last_error = "frame.noa 缺少完整的原版存档卡片定义。"
 			return false
-		for slot_index in range(1, 10):
-			var slot_page := HostSprite.new(0, host)
-			slot_page.fields["form_item_id"] = "ID_SELECT%02d" % slot_index
-			slot_page.position = Vector2i(87 + ((slot_index - 1) % 3) * 224, 31 + int((slot_index - 1) / 3) * 174)
-			slot_page.is_visible = true
-			if create_form_page(slot_page, "ID_PAGE_SAVE_INDEX") != 1:
+		var valid_ids: Array[String] = []
+		for index in range(1, 10):
+			valid_ids.append("ID_SELECT%02d" % index)
+		var seen := {}
+		var positions: Array[Vector2i] = []
+		var page_size := Vector2i(page.get("width", 0), page.get("height", 0))
+		for object: Dictionary in objects:
+			var id := str(object.get("id", ""))
+			var x := str(object.get("x", ""))
+			var y := str(object.get("y", ""))
+			if object.get("style") != SLOT_STYLE or not id in valid_ids or seen.has(id) or not x.is_valid_int() or not y.is_valid_int():
+				if host != null:
+					host.last_error = "frame.noa 的原版存档卡片存在无效引用。"
 				return false
-			parent_sprite.add_sprite(10 + slot_index, slot_page)
+			# Check in int64 before constructing Vector2i to avoid wraparound.
+			if int(x) < 0 or int(y) < 0 or int(x) > page_size.x - template_size.x or int(y) > page_size.y - template_size.y:
+				if host != null:
+					host.last_error = "frame.noa 的原版存档卡片超出表单边界。"
+				return false
+			positions.append(Vector2i(int(x), int(y)))
+			seen[id] = true
+		for index in range(objects.size()):
+			var slot_page := HostSprite.new(0, host)
+			slot_page.fields["form_item_id"] = objects[index]["id"]
+			slot_page.position = positions[index]
+			slot_page.is_visible = true
+			# The known slot template cannot recurse into Save or Load.
+			if create_form_page(slot_page, SLOT_STYLE) != 1:
+				return false
+			parent_sprite.add_sprite(11 + index, slot_page)
 		return true
 
 	func _set_form_texture(sprite: HostSprite, resource_id: String, prepared: Dictionary = {}) -> bool:
