@@ -18,6 +18,8 @@ struct Profile {
     DWORD width;
     DWORD height;
     DWORD frames;
+    DWORD transformation_override = 0;
+    bool with_pcm16 = false;
 };
 
 using Writer = ERIAnimationWriter;
@@ -39,6 +41,17 @@ static constexpr Profile profiles[] = {
     {"still-lot-rgb-411", Writer::fidImage, Encoder::ppLowQuality, 0, 0, ERI_RGB_IMAGE, 32, 64, 48, 1},
     {"dct-rgba-411-edges", Writer::fidMovie, Encoder::ppHighQuality, 0, 0, ERI_RGBA_IMAGE, 32, 61, 47, 7},
     {"dct-rgba-444-edges", Writer::fidMovie, Encoder::ppClearQuality, 0, 0, ERI_RGBA_IMAGE, 32, 61, 47, 7},
+    {"lot-rgb-411-wide", Writer::fidMovie, Encoder::ppLowQuality, 0, 0, ERI_RGB_IMAGE, 32, 96, 64, 7},
+    {"lot-rgb-444-wide", Writer::fidMovie, Encoder::ppLowQuality, ERISF_YUV_4_4_4, 0, ERI_RGB_IMAGE, 32, 96, 64, 7},
+    {"lot-rgb-411-tall", Writer::fidMovie, Encoder::ppLowQuality, 0, 0, ERI_RGB_IMAGE, 32, 48, 80, 7},
+    {"lot-rgb-444-tall", Writer::fidMovie, Encoder::ppLowQuality, ERISF_YUV_4_4_4, 0, ERI_RGB_IMAGE, 32, 48, 80, 7},
+    {"lot-rgb-411-square", Writer::fidMovie, Encoder::ppLowQuality, 0, 0, ERI_RGB_IMAGE, 32, 256, 256, 7},
+    {"lot-rgb-444-square", Writer::fidMovie, Encoder::ppLowQuality, ERISF_YUV_4_4_4, 0, ERI_RGB_IMAGE, 32, 256, 256, 7},
+    {"dct-rgb-411-tall", Writer::fidMovie, Encoder::ppLowQuality, 0, 0, ERI_RGB_IMAGE, 32, 48, 80, 7, CVTYPE_DCT_ERI},
+    {"dct-rgb-444-tall", Writer::fidMovie, Encoder::ppLowQuality, ERISF_YUV_4_4_4, 0, ERI_RGB_IMAGE, 32, 48, 80, 7, CVTYPE_DCT_ERI},
+    {"dct-rgb-411-wide", Writer::fidMovie, Encoder::ppLowQuality, 0, 0, ERI_RGB_IMAGE, 32, 96, 64, 7, CVTYPE_DCT_ERI},
+    {"dct-rgb-444-wide", Writer::fidMovie, Encoder::ppLowQuality, ERISF_YUV_4_4_4, 0, ERI_RGB_IMAGE, 32, 96, 64, 7, CVTYPE_DCT_ERI},
+    {"lot-rgb-411-pcm16", Writer::fidMovie, Encoder::ppLowQuality, 0, 0, ERI_RGB_IMAGE, 32, 96, 64, 7, 0, true},
 };
 
 static bool write_all(HANDLE out, const void *ptr, DWORD size) {
@@ -78,6 +91,7 @@ extern "C" void mainCRTStartup() {
     info.nImageWidth = width;
     info.nImageHeight = -static_cast<LONG>(height);
     info.dwBitsPerPixel = profile.depth;
+    if (profile.transformation_override) info.fdwTransformation = profile.transformation_override;
     if (profile.sampling_override) info.dwSamplingFlags = profile.sampling_override;
     if (profile.architecture_override) info.dwArchitecture = profile.architecture_override;
     {
@@ -95,13 +109,36 @@ extern "C" void mainCRTStartup() {
     view.dwSizeOfImage = bytes;
     EMemoryFile file;
     Writer writer;
-    if (file.Create(0) || writer.Open(&file, profile.kind) || writer.BeginFileHeader(4, 0, 2)
+    if (file.Create(0) || writer.Open(&file, profile.kind) || writer.BeginFileHeader(4, profile.with_pcm16 ? 4 : 0, 2)
         || writer.WriteEriInfoHeader(info))
         ExitProcess(11);
     writer.SetImageCompressionParameter(parameters);
+    constexpr DWORD kPcmRate = 32000, kPcmFramesPerPicture = 1600;
+    SWORD *samples = nullptr;
+    if (profile.with_pcm16) {
+        samples = static_cast<SWORD *>(VirtualAlloc(0, kPcmFramesPerPicture * sizeof(SWORD),
+            MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE));
+        if (!samples) ExitProcess(2);
+        MIO_INFO_HEADER sound{};
+        sound.dwVersion = 0x00020100;
+        sound.fdwTransformation = CVTYPE_LOSSLESS_ERI;
+        sound.dwArchitecture = ERI_RUNLENGTH_HUFFMAN;
+        sound.dwChannelCount = 1;
+        sound.dwSamplesPerSec = kPcmRate;
+        sound.dwBitsPerSample = 16;
+        if (writer.WriteMioInfoHeader(sound)) ExitProcess(16);
+        MIOEncoder::PARAMETER sound_parameters;
+        writer.SetSoundCompressionParameter(sound_parameters);
+    }
     writer.EndFileHeader();
     if (writer.BeginStream()) ExitProcess(12);
     for (DWORD frame = 0; frame < profile.frames; frame++) {
+        if (profile.with_pcm16) {
+            for (DWORD i = 0; i < kPcmFramesPerPicture; ++i)
+                samples[i] = static_cast<SWORD>(
+                    static_cast<int>(((i + frame*kPcmFramesPerPicture) * 197U) % 16384U) - 8192);
+            if (writer.WriteWaveData(samples, kPcmFramesPerPicture)) ExitProcess(17);
+        }
         for (DWORD y = 0; y < height; y++) for (DWORD x = 0; x < width; x++) {
             if (profile.depth == 8) {
                 pixels[pitch*y+x] = (x*11+y*9+(x^y)*3 + frame*19) & 255;

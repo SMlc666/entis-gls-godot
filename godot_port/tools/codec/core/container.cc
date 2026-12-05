@@ -1,5 +1,12 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "container.h"
+#if defined(YZK_CODEC_LOT_REFERENCE) || defined(YZK_CODEC_LOT_CORE_API)
+#include "research/lot_playback.h"
+#endif
+#if defined(YZK_CODEC_LOT_CORE_API)
+#include "lot_movie.h"
+#endif
+
 #include "codec_limits.h"
 
 #include <algorithm>
@@ -12,6 +19,10 @@
 
 namespace yzk::codec {
 namespace {
+
+constexpr char kEriSignature[] =
+    "Entis\x1a\x00\x00\x00\x01\x00\x03\x00\x00\x00\x00"
+    "Entis Rasterized Image";
 
 struct SectionRange {
     std::string name;
@@ -118,7 +129,7 @@ bool validate_eri_shape(const uint8_t *data, size_t size, const char *&error,
         || !validate_native_section_scope(sections, sections.header_offset,
             sections.header.size(), {"ImageInf", "descript"}, scanned_count)
         || !validate_native_section_scope(sections, sections.stream_offset,
-            sections.stream.size(), {"ImageFrm"}, scanned_count)) {
+            sections.stream.size(), {"ImageFrm", "DiffeFrm"}, scanned_count)) {
         error = "ERI section table is malformed or extends outside its decoder scope.";
         return false;
     }
@@ -152,13 +163,16 @@ bool validate_eri_shape(const uint8_t *data, size_t size, const char *&error,
     }
 
     size_t frame_count = 0;
+    bool has_delta = false;
     const SectionRange *first_frame = nullptr;
     for (const SectionRange &section : sections.stream) {
-        if (section.name != "ImageFrm") continue;
+        const bool differential = section.name == "DiffeFrm";
+        if (section.name != "ImageFrm" && !differential) continue;
         if (section.size < 5) {
-            error = "ERI ImageFrm section is truncated.";
+            error = "ERI image frame section is truncated.";
             return false;
         }
+        has_delta |= differential;
         if (!first_frame) first_frame = &section;
         ++frame_count;
     }
@@ -175,13 +189,10 @@ bool validate_eri_shape(const uint8_t *data, size_t size, const char *&error,
     const uint32_t degree = read_u32_le(info + 52);
     constexpr uint32_t kDct = 1;
     if (read_u32_le(info + 4) == kDct) {
-        static constexpr char kEriSignature[] =
-            "Entis\x1a\x00\x00\x00\x01\x00\x03\x00\x00\x00\x00"
-            "Entis Rasterized Image";
         const auto chroma = static_cast<MeiChromaSampling>(read_u32_le(info + 32));
         static constexpr uint8_t kIntraPacket[] = {0x28, 0, 1, 8};
         const bool independent = (!description || description->size == 0)
-            && sections.stream.size() == 1 && frame_count == 1;
+            && sections.stream.size() == 1 && frame_count == 1 && !has_delta;
         // The vendor authors standalone DCT with the Gamma declaration, but
         // its 0x28 intra payload uses exactly the same ERINA grammar as MEI.
         // Qualify an opaque, top-down still; no differential/blending,
@@ -244,6 +255,61 @@ bool validate_eri_shape(const uint8_t *data, size_t size, const char *&error,
     plan.shape.height = static_cast<size_t>(height * frame_count);
     plan.lossless_padded_bytes = padded_width * padded_height * channels;
     plan.lossless_scratch_bytes = scratch;
+    const auto *file_header = find_unique_section(sections.header, "FileHdr");
+    const bool qualified_gamma = sections.top.size() == 2
+        && sections.header.size() == (description ? 3U : 2U)
+        && (!description || description->size <= 4096) && image_info->size == 68
+        && file_header && file_header->size == 20
+        && std::memcmp(data, kEriSignature, sizeof(kEriSignature) - 1) == 0
+        && read_u32_le(info) == 0x00020100U
+        && read_u32_le(info + 4) == 0x03020000U // lossless
+        && read_u32_le(info + 8) == 0xffffffffU // Gamma
+        && width_signed > 0 && degree == 3
+        && read_u32_le(info + 28) == 0 && read_u32_le(info + 32) == 0
+        && read_u64_le(info + 36) == 0 && read_u64_le(info + 44) == 0
+        && read_u32_le(info + 56) == 0 && read_u32_le(info + 60) == 0
+        && read_u32_le(info + 64) == 0;
+    const uint8_t components = format == 1 && bit_depth == 24 ? 3
+        : format == 0x04000001U && bit_depth == 32 ? 4 : 0;
+    if (has_delta) {
+        if (!qualified_gamma || (description && description->size != 0) || components == 0
+            || first_frame->name != "ImageFrm" || frame_count > 4096
+            || frame_count != sections.stream.size()
+            || read_u32_le(data + file_header->offset) != 0x00020100U
+            || read_u32_le(data + file_header->offset + 4) != 1
+            || read_u32_le(data + file_header->offset + 12) != frame_count) {
+            error_code = ErrorCode::unsupported;
+            error = "Unsupported lossless ERI animation chain.";
+            return false;
+        }
+        plan.chain.reserve(frame_count);
+        size_t largest_packet = 0;
+        for (const auto &section : sections.stream) {
+            if (read_u32_le(data + section.offset) != 1) {
+                error_code = ErrorCode::unsupported;
+                error = "Unsupported lossless ERI animation packet.";
+                return false;
+            }
+            largest_packet = std::max(largest_packet, section.size);
+            plan.chain.push_back({section.offset, section.size, section.name == "DiffeFrm"});
+        }
+        const uint64_t working_set = size + 2ULL * largest_packet + 4 * pixels * frame_count
+            + 2 * plan.lossless_padded_bytes + plan.lossless_scratch_bytes
+            + frame_count * sizeof(detail::EriChainPacket);
+        if (working_set > kMaxMeiWorkingSetBytes) {
+            error_code = ErrorCode::exhausted;
+            error = "ERI animation chain exceeds the working-set limit.";
+            return false;
+        }
+        plan.chain_frame_height = static_cast<size_t>(height);
+        plan.chain_components = components;
+        plan.chain_bottom_up = height_signed > 0;
+    } else if (qualified_gamma && height_signed < 0
+        && read_u32_le(data + file_header->offset + 12) == 1
+        && frame_count == 1 && sections.stream.size() == 1
+        && read_u32_le(data + first_frame->offset) == 1) {
+        plan.explicit_reference_components = components;
+    }
     return true;
 }
 
@@ -352,6 +418,19 @@ bool validate_mio_size(const uint8_t *data, const ContainerSections &sections,
     return true;
 }
 
+enum class MeiIndexProfile {
+    dct,
+#if defined(YZK_CODEC_LOT_REFERENCE)
+    lot_mixed_research,
+#endif
+#if defined(YZK_CODEC_LOT_CORE_API)
+    lot_guarded_core,
+#endif
+#if defined(YZK_CODEC_LOT_NATIVE_PREVIEW)
+    native_preview,
+#endif
+};
+
 bool validate_mei_size(
     const uint8_t *data,
     size_t size,
@@ -361,6 +440,7 @@ bool validate_mei_size(
     std::vector<MeiFrameRecord> &frame_records,
     MeiChromaSampling &chroma,
     bool &video_has_alpha,
+    [[maybe_unused]] MeiVideoProfile &video_profile,
     uint32_t &declared_frames,
     uint32_t &duration_ms,
     uint32_t &declared_samples,
@@ -368,7 +448,8 @@ bool validate_mei_size(
     uint32_t &sample_rate,
     uint32_t &bits_per_sample,
     MioDecodeEstimate &audio_estimate,
-    uint64_t &metadata_estimate_bytes) {
+    uint64_t &metadata_estimate_bytes,
+    [[maybe_unused]] MeiIndexProfile profile) {
     static constexpr uint8_t prefix[] = {'E','n','t','i','s',0x1a,0,0};
     static constexpr char title[] = "Moving Entis Image";
     if (!data || size < 64 || std::memcmp(data, prefix, sizeof(prefix)) != 0
@@ -418,7 +499,42 @@ bool validate_mei_size(
     const uint32_t bits_per_pixel = read_u32_le(image + 24);
     video_has_alpha = format == kRgbaImage;
     chroma = static_cast<MeiChromaSampling>(read_u32_le(image + 32));
-    if (read_u32_le(image + 4) != kDctEri || read_u32_le(image + 8) != kRunLengthGamma
+    uint32_t transformation = kDctEri;
+#if defined(YZK_CODEC_LOT_REFERENCE) || defined(YZK_CODEC_LOT_CORE_API)
+    constexpr uint32_t kLotEri = 5;
+    bool lot_research = profile != MeiIndexProfile::dct;
+#if defined(YZK_CODEC_LOT_NATIVE_PREVIEW)
+    if (profile == MeiIndexProfile::native_preview) {
+        lot_research = read_u32_le(image + 4) == kLotEri;
+        if (lot_research && size > lot::LotMovie::kMaxEncodedBytes) {
+            error = "Guarded LOT source exceeds its encoded bound.";
+            return false;
+        }
+    }
+#endif
+    if (lot_research) {
+        transformation = kLotEri;
+        video_profile = MeiVideoProfile::lapped_intra;
+        if (format != kRgbImage || bits_per_pixel != 32) {
+            error = "LOT research qualifies RGB32.";
+            return false;
+        }
+        if (sound_info) {
+            const auto *audio = data + sound_info->offset;
+            constexpr uint32_t kLosslessEri = 0x03020000;
+            constexpr uint32_t kRunLengthHuffman = 0xfffffffc;
+            if ((read_u32_le(data + file_info->offset + 4) & kContainsWave) == 0
+                || read_u32_le(audio + 4) != kLosslessEri
+                || read_u32_le(audio + 8) != kRunLengthHuffman
+                || read_u32_le(audio + 12) != 1 || read_u32_le(audio + 28) > 65536
+                || read_u32_le(audio + 36) != 16) {
+                error = "LOT research qualifies only a bounded lossless Huffman PCM16 mono soundtrack.";
+                return false;
+            }
+        }
+    }
+#endif
+    if (read_u32_le(image + 4) != transformation || read_u32_le(image + 8) != kRunLengthGamma
         || (format != kRgbImage && format != kRgbaImage)
         || (video_has_alpha ? bits_per_pixel != 32 : (bits_per_pixel != 24 && bits_per_pixel != 32))
         || mei_blocks_per_macroblock(chroma, video_has_alpha) == 0 || read_u32_le(image + 52) != kDctBlockDegree) {
@@ -437,6 +553,26 @@ bool validate_mei_size(
         error = "MEI image dimensions exceed supported bounds.";
         return false;
     }
+#if defined(YZK_CODEC_LOT_REFERENCE) || defined(YZK_CODEC_LOT_CORE_API)
+    if (lot_research && (width_signed <= 0 || height_signed >= 0 || width > 1024 || height > 1024
+        || (width % 16) != 0 || (height % 16) != 0)) {
+        error = "LOT research requires a bounded, top-down, macroblock-aligned canvas.";
+        return false;
+    }
+#endif
+#if defined(YZK_CODEC_LOT_CORE_API)
+    const bool guarded_lot = profile == MeiIndexProfile::lot_guarded_core
+#if defined(YZK_CODEC_LOT_NATIVE_PREVIEW)
+        || (profile == MeiIndexProfile::native_preview && lot_research)
+#endif
+        ;
+    if (guarded_lot
+        && (height > width || width > lot::LotMovie::kMaxDimension
+            || (sound_info && read_u32_le(data + sound_info->offset + 16) != 32000))) {
+        error = "Guarded LOT requires aligned landscape/square, at most 256×256, and optional mono 32 kHz PCM16.";
+        return false;
+    }
+#endif
     duration_ms = read_u32_le(data + file_info->offset + 16);
     declared_frames = read_u32_le(data + file_info->offset + 12);
     if (sound_info) {
@@ -474,8 +610,18 @@ bool validate_mei_size(
         record.bit_count = frame[3];
         record.chroma = chroma;
         record.video_has_alpha = video_has_alpha;
+        record.profile = video_profile;
         record.picture_type = section.name == "ImageFrm"
             ? 'I' : ((frame[1] & 0x02) != 0 ? 'B' : 'P');
+#if defined(YZK_CODEC_LOT_REFERENCE) || defined(YZK_CODEC_LOT_CORE_API)
+        if (lot_research && (record.payload_size > 2U * 1024U * 1024U
+            || (record.picture_type == 'I'
+                ? record.encode_type != 0 || record.operation_flags != 4
+                : record.encode_type != 1 || (record.operation_flags != 5 && record.operation_flags != 7)))) {
+            error = "LOT research requires LOT anchors and ordinary DCT delta packets.";
+            return false;
+        }
+#endif
         frame_records.push_back(std::move(record));
     }
     if (frame_records.empty() || frame_records.size() > kMaxSectionCount || declared_frames == 0
@@ -483,6 +629,13 @@ bool validate_mei_size(
         error = "MEI has no frames or an invalid declared frame count.";
         return false;
     }
+#if defined(YZK_CODEC_LOT_REFERENCE) || defined(YZK_CODEC_LOT_CORE_API)
+    if (lot_research && (frame_records.front().picture_type != 'I'
+        || frame_records.back().picture_type == 'B')) {
+        error = "LOT research requires an initial anchor and no unresolved trailing B pictures.";
+        return false;
+    }
+#endif
     // The three bounded parser tables are destroyed after indexing. The
     // persistent index keeps frame records and decoded audio chunk ranges.
     metadata_estimate_bytes = static_cast<uint64_t>(frame_records.capacity()) * sizeof(MeiFrameRecord)
@@ -500,7 +653,7 @@ Result<detail::EriReadPlan> detail::inspect_eri_read_plan(ByteView input) noexce
     ErrorCode error_code = ErrorCode::invalid_input;
     if (!validate_eri_shape(input.data, input.size, error, error_code, plan))
         return {{}, {error_code, error}};
-    return {plan, {}};
+    return {std::move(plan), {}};
 } catch (const std::bad_alloc &) {
     return {{}, {ErrorCode::allocation_failure, "Cannot allocate the ERI section table."}};
 } catch (...) {
@@ -529,15 +682,17 @@ Result<MioDecodeEstimate> inspect_mio(ByteView input) noexcept try {
     return {{}, {ErrorCode::internal_error, "Unknown native MIO section parsing error."}};
 }
 
-Result<MeiIndexMetadata> inspect_mei(ByteView input) noexcept try {
+namespace {
+
+Result<MeiIndexMetadata> inspect_mei_profile(ByteView input, MeiIndexProfile profile) noexcept try {
     if (!input.data || input.size < 64 || input.size > kMaxCodecInputBytes)
         return {{}, {ErrorCode::invalid_input, "MEI input size is outside the supported bounds."}};
     MeiIndexMetadata index;
     const char *error = nullptr;
     if (!validate_mei_size(input.data, input.size, error, index.width, index.height, index.frames, index.chroma, index.video_has_alpha,
-            index.declared_frames, index.duration_ms, index.declared_samples, index.channels,
+            index.profile, index.declared_frames, index.duration_ms, index.declared_samples, index.channels,
             index.sample_rate, index.bits_per_sample, index.audio_estimate,
-            index.metadata_estimate_bytes))
+            index.metadata_estimate_bytes, profile))
         return {{}, {ErrorCode::invalid_input, error}};
     return {std::move(index), {}};
 } catch (const std::bad_alloc &) {
@@ -545,5 +700,54 @@ Result<MeiIndexMetadata> inspect_mei(ByteView input) noexcept try {
 } catch (...) {
     return {{}, {ErrorCode::internal_error, "Unknown native MEI section parsing error."}};
 }
+
+} // namespace
+
+Result<MeiIndexMetadata> inspect_mei(ByteView input) noexcept {
+    return inspect_mei_profile(input, MeiIndexProfile::dct);
+}
+
+#if defined(YZK_CODEC_LOT_NATIVE_PREVIEW)
+Result<MeiIndexMetadata> detail::inspect_mei_native_preview(ByteView input) noexcept try {
+    auto result = inspect_mei_profile(input, MeiIndexProfile::native_preview);
+    if (!result || result.value.profile != MeiVideoProfile::lapped_intra)
+        return result;
+    const auto &index = result.value;
+    if (index.duration_ms == 0 || index.declared_frames != index.frames.size())
+        return {{}, {ErrorCode::unsupported, "Guarded LOT preview requires a complete timed frame index."}};
+    const auto quote = lot::detail::quote_for_owned_index(input.size, input.size, index);
+    if (quote.peak_bytes > lot::LotMovie::kMaxWorkingBytes)
+        return {{}, {ErrorCode::exhausted, "Guarded LOT movie exceeds its decode reservation."}};
+    return result;
+} catch (const std::bad_alloc &) {
+    return {{}, {ErrorCode::allocation_failure, "Cannot allocate the guarded LOT preview index."}};
+} catch (...) {
+    return {{}, {ErrorCode::internal_error, "Cannot read guarded LOT preview bounds."}};
+}
+#endif
+
+#if defined(YZK_CODEC_LOT_REFERENCE)
+namespace research {
+
+Result<MeiIndexMetadata> inspect_lot_mixed_movie(ByteView input) noexcept {
+    if (input.size > 2U * 1024U * 1024U)
+        return {{}, {ErrorCode::exhausted, "LOT movie exceeds the research input cap."}};
+    return inspect_mei_profile(input, MeiIndexProfile::lot_mixed_research);
+}
+
+} // namespace research
+#endif
+
+#if defined(YZK_CODEC_LOT_CORE_API)
+namespace lot::detail {
+
+Result<MeiIndexMetadata> inspect_guarded_lot(ByteView input) noexcept {
+    if (input.size > LotMovie::kMaxEncodedBytes)
+        return {{}, {ErrorCode::exhausted, "Guarded LOT movie exceeds the input cap."}};
+    return inspect_mei_profile(input, MeiIndexProfile::lot_guarded_core);
+}
+
+} // namespace lot::detail
+#endif
 
 } // namespace yzk::codec

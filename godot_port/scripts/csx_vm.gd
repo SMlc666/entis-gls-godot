@@ -296,6 +296,8 @@ var _pending_movie_open: CsxHostClass.MovieOpenTicket
 var _pending_movie_owner: CsxHostClass.HostSprite
 var _pending_movie_seek: CsxHostClass.MovieSeekTicket
 var _pending_seek_owner: CsxHostClass.HostSprite
+var _pending_movie_transport: CsxHostClass.MovieTransportTicket
+var _pending_transport_owner: CsxHostClass.HostSprite
 var _pending_window_detach: DeferredWindowDetach
 var awaiting_host_confirmation: bool = false
 var host_confirmation_resolved: bool = false
@@ -317,6 +319,7 @@ func _init(p_host: CsxHostClass = null) -> void:
 func shutdown_runtime() -> void:
 	_cancel_pending_movie_open()
 	_cancel_pending_movie_seek()
+	_cancel_pending_movie_transport()
 	_finish_deferred_window_detach()
 	if host != null and host.has_method("resolve_confirmation"):
 		host.call("resolve_confirmation", 0)
@@ -817,6 +820,7 @@ func start_entry(func_name: String, args: Array = []) -> bool:
 	_pending_modal_command = null
 	_cancel_pending_movie_open()
 	_cancel_pending_movie_seek()
+	_cancel_pending_movie_transport()
 	if awaiting_host_confirmation and not host_confirmation_resolved:
 		host.resolve_confirmation(0)
 	awaiting_host_confirmation = false
@@ -845,7 +849,7 @@ func call_function_sync(func_name: String, args: Array, max_steps: int = 1_000_0
 
 func call_address_sync(address: int, args: Array, max_steps: int = 1_000_000) -> Dictionary:
 	last_error = ""
-	if _pending_movie_open != null or _pending_movie_seek != null:
+	if _pending_movie_open != null or _pending_movie_seek != null or _pending_movie_transport != null:
 		last_error = "等待影片操作期间不能执行同步 CSX 调用。"
 		return {"ok": false, "error": last_error, "steps": 0, "side_effects_may_have_occurred": false}
 	if awaiting_host_confirmation:
@@ -1006,8 +1010,51 @@ func resume_completed_movie_seek() -> bool:
 	return true
 
 
+func _cancel_pending_movie_transport() -> void:
+	if _pending_movie_transport != null and not _pending_movie_transport.consumed:
+		_pending_movie_transport.cancelled = true
+	_pending_movie_transport = null
+	_pending_transport_owner = null
+
+
+func _defer_movie_transport(sprite: CsxHostClass.HostSprite, name: String, args: Array) -> bool:
+	if is_synchronous_call or _pending_movie_transport != null:
+		return false
+	var commands := CsxHostClass.MovieTransportTicket.Kind
+	var ticket: CsxHostClass.MovieTransportTicket
+	if name == "PlayMovie":
+		ticket = sprite.begin_background_movie_transport(commands.PLAY, _to_int(args[0]) if not args.is_empty() else 0, -1, -1, false, ip)
+	else:
+		var first := _to_int(args[0]) if not args.is_empty() else -1
+		var last := _to_int(args[1]) if args.size() > 1 else -1
+		var repeat := _to_int(args[2]) != 0 if args.size() > 2 else false
+		ticket = sprite.begin_background_movie_transport(commands.RANGE, 0, first, last, repeat, ip)
+	if ticket == null:
+		return false
+	_pending_movie_transport = ticket
+	_pending_transport_owner = sprite
+	cooperative_yield_requested = true
+	return true
+
+
+func resume_completed_movie_transport() -> bool:
+	var ticket := _pending_movie_transport
+	if ticket == null or not ticket.resolved:
+		return true
+	if ticket.resume_ip != ip or ticket.consumed:
+		_cancel_pending_movie_transport()
+		last_error = "影片播放操作完成时脚本续点或结果已变化。"
+		return false
+	var owner_matches := host != null and _pending_transport_owner != null and ticket.owner_id == host.movie_owner_instance_id and ticket.scope == host.current_command_scope()
+	ticket.consumed = true
+	eval_stack.append(ticket.status if owner_matches and not ticket.cancelled else 1)
+	_pending_movie_transport = null
+	_pending_transport_owner = null
+	return true
+
+
 func refresh_cooperative_sleep() -> bool:
-	if (_pending_movie_open != null and not _pending_movie_open.resolved) or (_pending_movie_seek != null and not _pending_movie_seek.resolved):
+	if (_pending_movie_open != null and not _pending_movie_open.resolved) or (_pending_movie_seek != null and not _pending_movie_seek.resolved) or (_pending_movie_transport != null and not _pending_movie_transport.resolved):
 		cooperative_yield_requested = true
 		return true
 	if _pending_modal_command != null and not is_synchronous_call and _resume_timed_modal_command():
@@ -1055,7 +1102,7 @@ func step() -> bool:
 		_pending_movie_open = null
 		_pending_movie_owner = null
 		eval_stack.append(_sprite_error_code(open_result, 1))
-	if not resume_completed_movie_seek():
+	if not resume_completed_movie_seek() or not resume_completed_movie_transport():
 		return false
 	if awaiting_host_confirmation:
 		if not host_confirmation_resolved:
@@ -1600,6 +1647,8 @@ func step() -> bool:
 					if func_name == "OpenMovie" and _defer_authored_movie_open(spr, method_args):
 						return true
 					if func_name == "SeekFrame" and _defer_authored_movie_seek(spr, method_args):
+						return true
+					if func_name in ["PlayMovie", "SetRewindingPortion"] and _defer_movie_transport(spr, func_name, method_args):
 						return true
 					var sres = _dispatch_sprite_method(spr, func_name, method_args)
 					if not last_error.is_empty(): return false

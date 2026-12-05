@@ -14,6 +14,7 @@ class FixturePlayer extends "res://scripts/adv_player.gd":
 		vm = CsxVMReader.new(host)
 		host.movie_background_open_provider = _begin_background_movie_open
 		host.movie_background_seek_provider = _begin_authored_movie_seek
+		host.movie_background_transport_provider = _begin_authored_movie_transport
 		host.movie_synchronous_native_seek_provider = _seek_authored_movie_synchronously
 		host.movie_requested.connect(_on_movie_requested)
 		host.movie_open_requested.connect(_on_movie_open_requested)

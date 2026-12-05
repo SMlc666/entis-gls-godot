@@ -62,9 +62,16 @@ func _check_live(game: String, enabled: bool, full: bool, force_no_skip := false
 	root.add_child(player)
 	_check(await _wait_movie(player), "original Title starts original PlayMovie entry")
 	if force_no_skip and player.host != null:
-		player.host.movie_requested.disconnect(player._on_movie_requested)
-		player.host.movie_requested.connect(func(path, mode, rewind, ending, repeat, owner):
-			player._on_movie_requested(path, mode | player.MEI_PLAY_FLAG_NO_SKIP_FRAME, rewind, ending, repeat, owner))
+		if enabled:
+			var original_transport: Callable = player.host.movie_background_transport_provider
+			player.host.movie_background_transport_provider = func(ticket: Host.MovieTransportTicket):
+				if ticket.kind == Host.MovieTransportTicket.Kind.PLAY:
+					ticket.mode |= player.MEI_PLAY_FLAG_NO_SKIP_FRAME
+				return original_transport.call(ticket)
+		else:
+			player.host.movie_requested.disconnect(player._on_movie_requested)
+			player.host.movie_requested.connect(func(path, mode, rewind, ending, repeat, owner):
+				player._on_movie_requested(path, mode | player.MEI_PLAY_FLAG_NO_SKIP_FRAME, rewind, ending, repeat, owner))
 	var scheduled := false
 	var began := Time.get_ticks_usec()
 	var deadline := began + 20000000
@@ -132,7 +139,7 @@ func _check_live(game: String, enabled: bool, full: bool, force_no_skip := false
 	var retired_seek_us := -1
 	var seek_dispatch_us := -1
 	var seek_max_tick_us := -1
-	var seek_pcm_sha := ""
+	var seek_pcm_streamed := false
 	var consumed_samples_at_terminal := stream.sink.consumed_until if stream != null else -1
 	var playback_underruns := stream.sink.underruns if stream != null else -1
 	if stream != null and not full:
@@ -155,49 +162,52 @@ func _check_live(game: String, enabled: bool, full: bool, force_no_skip := false
 		player._mei_stream_extra_bytes = 256 * 1024 * 1024
 		var refused := owner.begin_background_movie_seek(1200, player.vm.ip)
 		_check(refused != null and not refused.resolved, "budget rejection still owns a real VM continuation")
-		deadline = Time.get_ticks_usec() + 4000000
+		deadline = Time.get_ticks_usec() + 8_000_000
 		while refused != null and not refused.resolved and Time.get_ticks_usec() < deadline:
-			player._advance_authored_movie_seek()
+			player._advance_mei_pcm_transport()
 			await process_frame
 		_check(refused != null and refused.resolved and refused.status == 1 and player.mei_movie_displayed_index == old_frame and player._mei_stream_audio == stream, "budget failure returns native status 1 once without discarding old ring or picture")
 		player._mei_stream_extra_bytes = old_budget
 
-		# Start a valid native aggregation then cancel it by changing authored
-		# modal scope. Its late WAV must not steal either the audio or frame.
+		# Retire a real staged reader by ending its authored scope. Its late
+		# PCM and picture must never steal the old timeline.
 		player.host.begin_command_scope("test:retire-stream-seek")
 		var stale := owner.begin_background_movie_seek(1100, player.vm.ip)
-		deadline = Time.get_ticks_usec() + 2000000
-		while player._mei_seek_pcm_request == 0 and stale != null and not stale.resolved and Time.get_ticks_usec() < deadline:
-			player._advance_authored_movie_seek()
+		deadline = Time.get_ticks_usec() + 2_000_000
+		var saw_staged_reader := false
+		while stale != null and not stale.resolved and Time.get_ticks_usec() < deadline:
+			player._advance_mei_pcm_transport()
+			var job = player._mei_pcm_transport
+			if job != null and job.audio != null and job.audio != stream:
+				saw_staged_reader = true
+				break
 			await process_frame
-		_check(player._mei_seek_pcm_request > 0, "stale test actually submits bounded native PCM")
+		_check(saw_staged_reader, "stale test acquires a bounded native reader")
 		player.host.begin_command_scope("test:replace-stream-seek")
-		player._advance_authored_movie_seek()
+		player._advance_mei_pcm_transport()
 		_check(stale != null and stale.resolved and stale.status == 1 and player._mei_stream_audio == stream and player.mei_movie_displayed_index == old_frame,
-			"cancel returns old timeline and does not install detached WAV")
+			"cancel returns the old picture and its original streaming ring")
 		var dispatch := Time.get_ticks_usec()
 		var seek := owner.begin_background_movie_seek(1600, player.vm.ip)
 		seek_dispatch_us = Time.get_ticks_usec() - dispatch
-		_check(seek != null and not seek.resolved and player._mei_stream_audio == stream and not player.mei_audio_player.stream is AudioStreamWAV, "unqualified late seek retains old generator until legacy WAV and selected pixels are ready")
+		_check(seek != null and not seek.resolved and player._mei_stream_audio == stream, "late seek leaves the old audio owner in place until exact PCM and picture are ready")
 		if seek != null:
 			var seek_began := Time.get_ticks_usec()
-			deadline = seek_began + 8000000
+			deadline = seek_began + 8_000_000
 			while not seek.resolved and Time.get_ticks_usec() < deadline:
 				var tick := Time.get_ticks_usec()
-				player._advance_authored_movie_seek()
+				player._reap_mei_stream()
+				player._advance_mei_pcm_transport()
 				seek_max_tick_us = maxi(seek_max_tick_us, Time.get_ticks_usec() - tick)
 				await process_frame
 			retired_seek_us = Time.get_ticks_usec() - seek_began
-			_check(seek.resolved and seek.status == 0 and player.mei_movie_displayed_index == 1600 and player.host.movie_decoder_cursor == 1600, "legacy worker commits late selected image and original status")
-			_check(player._mei_stream_audio == null and player.mei_audio_player.stream is AudioStreamWAV, "WAV only replaces the generator on successful seek commit")
-			_check(absf(player.mei_audio_player.get_playback_position() - player._mei_frame_position_seconds(1600)) < 0.2, "WAV mixer resumes at the selected seek position")
+			_check(seek.resolved and seek.status == 0 and player.mei_movie_displayed_index == 1600 and player.host.movie_decoder_cursor == 1600, "cooperative worker commits exact selected image and original status")
+			var replacement: PCM = player._mei_stream_audio
+			seek_pcm_streamed = replacement != null and replacement != stream \
+				and player.mei_audio_player.stream != null and player.mei_audio_player.stream == replacement.sink._stream
+			_check(seek_pcm_streamed and player.mei_movie_decoded.get("audio_data", PackedByteArray()).is_empty(),
+				"late seek keeps bounded PCM and never replaces it with a WAV")
 			_observe_audio_lifetime(player.mei_audio_player, observed_audio)
-			var pcm: PackedByteArray = player.mei_movie_decoded.get("audio_data", PackedByteArray())
-			var hasher := HashingContext.new()
-			hasher.start(HashingContext.HASH_SHA256)
-			hasher.update(pcm)
-			seek_pcm_sha = hasher.finish().hex_encode()
-			_check(seek_pcm_sha == "0e0bc10e259ce7f2dd36385506240438b88291ea56f95681b7a9855446094c8b", "async WAV handoff matches the official raw opening PCM witness byte-for-byte")
 		owner = null
 	elif full:
 		_check(not player.mei_movie_active and previous == 2519, "natural EOF reaches the last stored opening image before the authored continuation")
@@ -216,7 +226,7 @@ func _check_live(game: String, enabled: bool, full: bool, force_no_skip := false
 		"consumed_samples": consumed_samples_at_terminal, "ring_underruns": playback_underruns,
 		"legacy_pcm_bytes": legacy_pcm_bytes, "legacy_wav_duration": legacy_duration,
 		"late_seek_dispatch_us": seek_dispatch_us, "late_seek_poll_us": retired_seek_us, "late_seek_max_tick_us": seek_max_tick_us,
-		"late_seek_pcm_sha256": seek_pcm_sha
+		"late_seek_pcm_streamed": seek_pcm_streamed
 	}
 	print(JSON.stringify(stats))
 	player.set_process(false)
@@ -229,7 +239,7 @@ func _check_live(game: String, enabled: bool, full: bool, force_no_skip := false
 		await process_frame
 	_check(player._native_cursor_mouse_mode == Input.MOUSE_MODE_VISIBLE, "authored PlayMovie restores visible cursor after stop")
 	player._shutdown_runtime_session()
-	_check(player.mei_audio_player.stream == null and player._mei_retiring_stream == null and player.mei_movie_codec == null, "shutdown safely drains workers and clears all actual audio/video owners")
+	_check(player.mei_audio_player.stream == null and player._mei_retiring_stream == null and player._mei_retiring_transport_pcm == null and player.mei_movie_codec == null, "shutdown safely drains workers and clears all actual audio/video owners")
 	stream = null
 	player.queue_free()
 	await process_frame

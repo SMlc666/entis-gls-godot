@@ -19,16 +19,24 @@ private:
     const std::vector<std::uint8_t> bytes_;
 };
 
+enum class MeiPcmEncoding : std::uint8_t { u8, s16le };
+
 struct MeiPcmFormat {
     std::uint64_t frames = 0; // Samples per channel.
     std::uint32_t channels = 0;
     std::uint32_t sample_rate = 0;
+    MeiPcmEncoding encoding = MeiPcmEncoding::s16le;
+    std::size_t bytes_per_sample() const noexcept {
+        return encoding == MeiPcmEncoding::u8 ? 1 : 2;
+    }
 };
 
 struct MeiPcmBlock {
     std::uint64_t first_frame = 0;
     std::uint64_t frame_count = 0;
-    ByteView interleaved_s16le; // Valid only during the consume callback.
+    // Source-native unsigned PCM8 or signed little-endian PCM16, according
+    // to the stream format. Valid only during the consume callback.
+    ByteView interleaved;
 };
 
 struct PcmStreamSink {
@@ -44,7 +52,7 @@ struct PcmStreamCancel {
 
 // One pull performs no more than one bounded native chunk decode.
 enum class PcmPull { delivered, advanced_without_pcm, back_pressure, end, cancelled };
-enum class PcmSeek { positioned, cancelled };
+enum class PcmSeek { positioned, cancelled, pending };
 enum class PcmWarmup { from_start, validated_initializers };
 
 // Single-owner decoder state. No engine objects or audio callback overhead.
@@ -71,6 +79,15 @@ public:
     // authored initializers instead. Relative budget limits pre-roll.
     Result<PcmSeek> seek(std::uint64_t frame, std::size_t max_preroll_chunks,
                         PcmStreamCancel cancel = {}, PcmWarmup warmup = PcmWarmup::from_start) noexcept;
+
+    // Advance a transactional seek by at most this many native chunks.
+    // Pending owns only a predictor and source cursor; live output is
+    // unchanged until the requested sample is ready. Never use PCM-sized
+    // storage. The caller cancels or advances this one pending seek.
+    Result<PcmSeek> seek_step(std::uint64_t frame, std::size_t chunk_budget,
+                            PcmStreamCancel cancel = {},
+                            PcmWarmup warmup = PcmWarmup::from_start) noexcept;
+    void discard_seek() noexcept;
 
 private:
     struct State;

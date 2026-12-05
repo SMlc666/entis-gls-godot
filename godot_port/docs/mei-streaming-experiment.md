@@ -1,79 +1,74 @@
-# Off-by-default MEI PCM16 streaming experiment
+# MEI native streaming PCM candidate
 
-The ordinary MovieSprite player still uses its existing WAV path. The developer-only
-ProjectSettings key `entis/experimental/mei_stream_pcm16` defaults to `false` and
-is not set by the shipping project. Set the key to true in a development project
-before instantiating AdvPlayer, or set that instance's
-`mei_stream_pcm16_enabled` before its authored OpenMovie. This is a Linux
-headless experiment and explicitly refuses other platforms, including Android,
-even if the development setting is copied there.
+The shipping setting is unchanged. Enable `entis/experimental/mei_stream_pcm16`
+in a local qualification project, or set `mei_stream_pcm16_enabled` on an
+AdvPlayer before authored OpenMovie. The historical setting name now covers
+unsigned PCM8 and signed PCM16, mono and stereo. It is currently qualified
+only for the tested Linux builds and requires native transport ABI 1.
+Disable the candidate flag to compare the old WAV baseline. **An opted-in
+movie never changes to WAV**, including on failure, seek, replay or packed
+open. The candidate is not approved as a default by these tests.
 
-Eligibility requires a recent codec extension and an ordinary absolute/user
-storage file. All project-relative resource URIs remain in FileAccess, because
-a mounted pack can shadow an otherwise-readable loose file of the same name.
-The input must preflight as mono/stereo PCM16. Unsupported audio or failed
-priming retries the same authored candidate as a WAV before trying another
-file. Packed PCK and platform file paths still go through FileAccess. The opened
-PCM16 reader and video decoder share one immutable encoded source. Audio
-consumes declared samples per SoundStm (transform padding is not time). The
-AudioStreamGenerator ring is primed before PlayMovie reports success, and underrun
-zeros do not advance the experimental A/V source clock. Existing flags,
-first-frame filter handling, NoSkip presentation limit, sprite/scene ownership
-and declared-versus-stored image cursor semantics remain AdvPlayer's.
+## Playback contract
 
-The generator currently handles one linear playback from the start. The private
-preview's experimental arbitrary seek is not an AdvPlayer feature. In the actual
-AdvPlayer route a late authored SeekFrame registers its existing scoped ticket,
-pauses the old committed ring, asynchronously aggregates exact PCM16 from the same
-immutable snapshot, uploads a detached WAV, decodes the target pictures, then
-publishes audio and video together. A rejected reservation or canceled owner/scope
-does not publish WAV or the stale image. Decoding/audio-data attachment are
-off-thread; Godot's final packed PCM/texture and scene commit are on the main
-thread. Loops, restart, explicit synchronous native API calls, and recovery from an
-experimental stream fault use the existing WAV representation and may block in
-the synchronous fallback. Physical latency attributable to the mixer/device,
-actual Android playback, and uninterrupted every-frame display are not proven.
+- The codec consumes bounded PCM from the same immutable encoded source as
+  video. PCM8 expands to signed mixer samples only in each bounded native
+  packet. Transform padding contributes no media time. Audio failures are
+  reported and stop the affected playback, not played as synthetic silence.
+- Packed and resource-prefixed paths use the engine's FileAccess priority.
+  A detached task reads the bounded encoded file; native code retains the
+  input under its admission budget and copies it once into immutable worker
+  storage. Native and engine owners retire independently without publishing
+  data after cancellation. Encoded material is never uploaded by the tests.
+- Authored OpenMovie, playback/rewind controls and late seeks keep the exact
+  owner and command-scope continuation. Staged sample and picture output
+  commit together. Further work is needed on platforms and synchronous
+  contexts not covered by the cooperative VM path.
+- Exact looping can append the next period to the *same running mixer ring*.
+  A bounded image checkpoint retains only already-published source pixels,
+  their decoded reference anchor and ordered pending pictures. A separate
+  monotonic mixer cursor distinguishes issued samples from source wrap.
+  Retain only one bounded successor. If the exact successor cannot be ready
+  by the boundary, buffer the next exact PCM range without WAV; this is not
+  an uninterrupted seam. The source can legitimately have a silent tail.
+- Video-only media use elapsed picture time: no audio ring or fabricated
+  audio output. The guarded LOT option supports only the format subset in
+  its separate proof and remains off by default.
 
-Validation commands (a native extension with this experiment is required):
+## Release evidence and limits
 
-- `--script res://tests/native_codec_smoke.gd` verifies a valid tiny 1ms-audio /
-  120ms-video fixture hands off at audio EOF without hanging and presents 0, 1, 2;
-  also verifies an otherwise identical PCK movie still opens as legacy WAV even
-  with the dev gate enabled.
-- `--script res://tests/native_mei_advplayer_stream_smoke.gd -- ORIGINAL_DIR`
-  starts the real authored title and PlayMovie, tests both gate states, compares
-  actual first pixels, tests pause/resume, scoped cancel, deliberately refused
-  memory reservation and late seek without mutating the fixture.
-- Optional `--noskip` deliberately adds the native NoSkip flag at the test
-  invocation boundary; shipped authored flags are never changed. The runtime
-  may fall behind to preserve sequential publication. That is different from
-  the authored game's normal skip-allowed mode.
-- Optional `--full` checks the real opening's natural presentation end and
-  declared PCM consumption. Presentation runs report source-to-published-image
-  timing, not screenshot parity or physical speaker latency.
+- The whole original Opening under NoSkip published 2,520 stored images,
+  played 5,556,600 sample frames, and recorded no underrun in the software
+  mixer. This does not measure real device A/V drift or power.
+- At 44.1 kHz Godot software-mixer capture, an independently decoded SDK
+  witness matched 260,416 consecutive stereo frames across two real
+  Opening loops [1840,1900), on the same playback object with no underrun
+  or buffered restart. That operating point does not establish all very
+  short loops, sample-rate conversions, suspended-device timing, or Android.
+- The independent SDK cases cover PCM8 and PCM16, each in mono and stereo,
+  through complete playback, exact mid-packet offsets, final partial packet,
+  and EOF. In guarded LOT, the audible clip's 11,200 samples and eight seeks
+  matched the independent SDK, including via packed open.
+- No physical Android result or blanket source parity is inferred from
+  native ARM64 builds or the Linux mixer. Keep SDK binaries, original game
+  files, and private fixture-derived waveforms out of Git.
 
-An initial full-length standalone A/V preview decoded all 5,556,600 declared
-44.1kHz samples, observed no pre-EOS ring underrun and matched the known PCM
-oracle bytes. That preview's 1,730 sampled display transitions were not evidence
-that all 2,520 stored images were presented; the real AdvPlayer route separately
-counts published indexes. Store copyrighted fixtures outside Git.
+## Reproducible routes
 
-Video-only streams use native deferred open and elapsed playback under both
-gate states. There is no WAV, generator, synthetic sample count, or audio
-clock. The optional `--script res://tests/native_mei_video_only_smoke.gd --
-PATH_TO_VENDOR_GAMMA_MEI PATH_TO_ORIGINAL_RGB_JSON` runs a real vendor-written
-7-picture Gamma clip, verifies all published RGB hashes, and observes
-application suspend, scoped seek/rewind and natural end. Keep the clip and
-reference pixels in a separate approved work directory, not in the sources.
+Use a matching built GDExtension and an isolated writable project when a
+test needs to build a PCK or save fixture state. Keep originals read-only.
 
-### Scheduling from a bursty mixer cursor
-
-The audio generator consumes source samples in engine-sized batches. Treating
-the end of each batch as a simultaneous presentation deadline collapses
-multiple frames into one even when all required pictures are already queued.
-The experimental presentation clock smooths only **already confirmed**
-source progress. It never grants additional samples on an underrun, app
-pause, or canceled scope. The deliberately small synthetic control exercises
-92.9ms mixer bursts at a 50ms picture cadence; the full authored control
-remains necessary for real performance measurement. It is not a direct
-physical speaker timestamp or a device recommendation.
+- `native_codec_smoke.gd`: generated positive PCM/short-raster cases, PCK
+  overlay precedence, bounded native admission and EOF.
+- `native_mei_advplayer_stream_smoke.gd -- ORIGINAL_DIR`: actual Title/Opening
+  comparison, cancellation, packed mixer ownership. Add `--full --noskip`
+  for complete stored-image publication and exact audio drain.
+- `native_mei_pcm_transport_smoke.gd -- OPENING SDK_PCM`: original source in
+  actual cooperative scope, loop, seek, replay. The forced real media control
+  need not have been called by the original title.
+- `native_mei_pcm_cyclic_smoke.gd -- OPENING SDK_PCM` at an engine mix rate of
+  44,100 Hz: capture and compare the real samples across two loop seams.
+- `native_lot_sdk_preview_smoke.gd -- SDK_CLIPS...`: all pinned guarded
+  filter profiles and authored seeks. Use `--packed SDK_CLIP` for an audible
+  PCK path. `native_lot_pcm_stream_smoke.gd` additionally checks complete
+  decoded PCM, exact seeks, admission and retirement.

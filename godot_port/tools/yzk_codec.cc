@@ -20,6 +20,9 @@
 #include "codec/core/mei_audio.h"
 #include "codec/core/mei_frame.h"
 #include "codec/core/still_audio.h"
+#if defined(YZK_CODEC_LOT_NATIVE_PREVIEW)
+#include "codec/core/lot_movie.h"
+#endif
 
 #include "codec/media/mei_prefetch.h"
 #include "codec/media/mei_adaptive_bridge.h"
@@ -243,6 +246,10 @@ class YzkCodec final : public RefCounted {
     MediaBudget::Lease mei_background_index_lease_;
     PackedByteArray mei_background_input_;
     std::shared_ptr<const codec::ImmutableMeiSource> mei_background_owned_;
+    // Godot-owned COW input is read-only and retained on the controller thread.
+    // Keep both before the worker so its destructor joins before dropping input.
+    mutable MediaBudget::Lease mei_open_input_lease_;
+    mutable PackedByteArray mei_open_input_;
     std::unique_ptr<yzk::media::MeiOpenWorker> mei_open_worker_;
     using AggregatePcm = codec::Result<std::vector<uint8_t>>;
     using AggregatePcmWorker = yzk::media::DecodeWorker<AggregatePcm>;
@@ -251,6 +258,13 @@ class YzkCodec final : public RefCounted {
     std::unique_ptr<yzk::media::MeiWorker> mei_worker_;
 
 
+
+    void release_idle_mei_open_input() const {
+        if (mei_open_input_lease_ && (!mei_open_worker_ || mei_open_worker_->idle())) {
+            mei_open_input_ = PackedByteArray();
+            mei_open_input_lease_ = {};
+        }
+    }
 
     codec::ByteView current_mei_input(const PackedByteArray &input) const {
         if (input.is_empty() && mei_index_.prepared_source)
@@ -281,15 +295,21 @@ class YzkCodec final : public RefCounted {
         candidate.reuse_count = mei_index_.reuse_count;
         candidate.validation_us = mei_index_.validation_us;
         candidate.attempted = true;
+        uint64_t parser_allowance = kIndexAllowance;
+#if defined(YZK_CODEC_LOT_NATIVE_PREVIEW)
+        if (input.size() <= codec::lot::LotMovie::kMaxEncodedBytes)
+            parser_allowance = std::max<uint64_t>(parser_allowance, codec::lot::LotMovie::kMaxWorkingBytes);
+#endif
         auto peak = process_media_budget().acquire(charge(MediaBytes::scratch,
-            static_cast<uint64_t>(input.size()) + kIndexAllowance));
+            static_cast<uint64_t>(input.size()) + parser_allowance));
         if (!peak) {
             error = kProcessBudgetError;
             return false;
         }
         candidate.source = input;
         const auto started = std::chrono::steady_clock::now();
-        auto parsed = codec::inspect_mei({input.ptr(), static_cast<size_t>(input.size())});
+        auto parsed = codec::detail::inspect_mei_for_native_playback(
+            {input.ptr(), static_cast<size_t>(input.size())});
         if (parsed.status.code == codec::ErrorCode::allocation_failure
             || parsed.status.code == codec::ErrorCode::internal_error) {
             // As before, transient errors never publish an attempted cache key.
@@ -345,6 +365,8 @@ public:
     Dictionary get_mei_tile_stats() const;
     Dictionary poll_mei_background(int64_t generation);
     int64_t queue_mei_open(const String &filename, bool include_pcm = true);
+    int64_t queue_mei_open_bytes(const PackedByteArray &input);
+    int64_t get_mei_pcm_transport_version() const { return 1; }
     Dictionary create_prepared_pcm_reader();
     Dictionary aggregate_prepared_pcm(int64_t extra_retained);
     int64_t queue_aggregate_prepared_pcm(int64_t extra_retained);
@@ -389,6 +411,8 @@ void YzkCodec::_bind_methods() {
     ClassDB::bind_method(D_METHOD("get_mei_tile_stats"), &YzkCodec::get_mei_tile_stats);
     ClassDB::bind_method(D_METHOD("poll_mei_background", "generation"), &YzkCodec::poll_mei_background);
     ClassDB::bind_method(D_METHOD("queue_mei_open", "filename", "include_pcm"), &YzkCodec::queue_mei_open, DEFVAL(true));
+    ClassDB::bind_method(D_METHOD("queue_mei_open_bytes", "input"), &YzkCodec::queue_mei_open_bytes);
+    ClassDB::bind_method(D_METHOD("get_mei_pcm_transport_version"), &YzkCodec::get_mei_pcm_transport_version);
     ClassDB::bind_method(D_METHOD("create_prepared_pcm_reader"), &YzkCodec::create_prepared_pcm_reader);
     ClassDB::bind_method(D_METHOD("aggregate_prepared_pcm", "extra_retained"), &YzkCodec::aggregate_prepared_pcm);
     ClassDB::bind_method(D_METHOD("queue_aggregate_prepared_pcm", "extra_retained"), &YzkCodec::queue_aggregate_prepared_pcm);
@@ -608,6 +632,11 @@ static Dictionary pack_mei_open(const codec::MeiIndexMetadata &index, const Pack
     result["height"] = static_cast<int64_t>(height);
     result["frame_count"] = static_cast<int64_t>(declared_frames);
     result["frame_record_count"] = static_cast<int64_t>(frame_records.size());
+#if defined(YZK_CODEC_LOT_NATIVE_PREVIEW)
+    const bool lot = index.profile == codec::MeiVideoProfile::lapped_intra;
+    result["video_profile"] = lot ? "lot" : "dct";
+    result["supports_streaming_pcm"] = !index.has_audio() || ((bits_per_sample == 16 || (!lot && bits_per_sample == 8)) && channels >= 1 && channels <= 2);
+#endif
     Array frame_info;
     if (frame_info.resize(static_cast<int64_t>(frame_records.size())) != OK)
         return codec_failure("Cannot allocate MEI frame metadata.");
@@ -673,7 +702,16 @@ Dictionary YzkCodec::decode_mei(const PackedByteArray &input) const {
         const MeiMovieIndex &index = mei_index_;
         const auto &frame_records = index.frames;
         const size_t width = index.width, height = index.height;
-        const auto estimated = codec::estimate_mei_open_working_set(input.size(), index);
+        auto estimated = codec::estimate_mei_open_working_set(input.size(), index);
+#if defined(YZK_CODEC_LOT_NATIVE_PREVIEW)
+        if (index.profile == codec::MeiVideoProfile::lapped_intra) {
+            if (index.has_audio())
+                return codec_failure("Audible guarded LOT requires prepared native PCM streaming.");
+            const auto quote = codec::lot::detail::quote_for_owned_index(input.size(), input.size(), index);
+            estimated = std::max(estimated, quote.lapped_picture_peak_bytes
+                + 2 * index.audio_estimate.declared_audio_bytes);
+        }
+#endif
         if (estimated > kMaxMeiWorkingSetBytes)
             return codec_failure("MEI estimated live working set would exceed the 256 MiB session budget.");
         auto peak = process_media_budget().acquire(charge(MediaBytes::scratch,
@@ -989,6 +1027,7 @@ Dictionary YzkCodec::poll_mei_background(int64_t generation) try {
 }
 
 int64_t YzkCodec::queue_mei_open(const String &filename, bool include_pcm) try {
+    release_idle_mei_open_input();
     if (filename.is_empty() || mei_index_.attempted || mei_worker_)
         return -1;
     if (mei_open_worker_ && !mei_open_worker_->idle())
@@ -1005,6 +1044,39 @@ int64_t YzkCodec::queue_mei_open(const String &filename, bool include_pcm) try {
         }, std::move(*global));
     return static_cast<int64_t>(request);
 } catch (...) {
+    return -1;
+}
+
+int64_t YzkCodec::queue_mei_open_bytes(const PackedByteArray &input) try {
+    release_idle_mei_open_input();
+    const auto encoded = static_cast<uint64_t>(input.size());
+    if (encoded < 64 || encoded > kMaxCodecInputBytes || mei_index_.attempted || mei_worker_)
+        return -1;
+    if (mei_open_worker_ && !mei_open_worker_->idle())
+        return 0;
+    // Both caller PackedByteArray storage and the new immutable worker copy
+    // coexist until consume/reap. Admit them atomically before borrowing.
+    auto global = process_media_budget().acquire({encoded, 0, 0, kMaxMeiWorkingSetBytes});
+    if (!global)
+        return 0;
+    auto input_charge = global->transfer(MediaBytes::source, charge(MediaBytes::source, encoded));
+    if (!input_charge)
+        return -1;
+    if (!mei_open_worker_)
+        mei_open_worker_ = std::make_unique<yzk::media::MeiOpenWorker>(kMaxMeiWorkingSetBytes);
+    mei_open_input_lease_ = std::move(*input_charge);
+    mei_open_input_ = input;
+    const auto view = bytes(mei_open_input_);
+    const auto submitted = mei_open_worker_->submit(kMaxMeiWorkingSetBytes,
+        [view](const auto &cancel) {
+            const media::CodecLaneScope lane;
+            return yzk::media::open_movie_bytes(view, cancel);
+        }, std::move(*global));
+    if (submitted == 0)
+        release_idle_mei_open_input();
+    return static_cast<int64_t>(submitted);
+} catch (...) {
+    release_idle_mei_open_input();
     return -1;
 }
 
@@ -1063,8 +1135,10 @@ Dictionary YzkCodec::poll_mei_open(int64_t generation) try {
     // Never leave an open thread alive when the frame worker begins.
     if (consumed && mei_index_.prepared_source)
         mei_open_worker_.reset();
+    release_idle_mei_open_input();
     return result;
 } catch (const std::exception &error) {
+    release_idle_mei_open_input();
     Dictionary result;
     result["status"] = -1;
     result["error"] = String::utf8(error.what());
@@ -1072,6 +1146,7 @@ Dictionary YzkCodec::poll_mei_open(int64_t generation) try {
 } catch (...) {
     Dictionary result;
     result["status"] = -1;
+    release_idle_mei_open_input();
     result["error"] = "Unknown MEI open worker error.";
     return result;
 }
@@ -1087,9 +1162,11 @@ void YzkCodec::cancel_mei_background(bool wait) {
         if (wait)
             mei_worker_->wait_idle();
     }
+    release_idle_mei_open_input();
 }
 
 bool YzkCodec::mei_background_idle() const {
+    release_idle_mei_open_input();
     return (!mei_worker_ || mei_worker_->idle()) && (!mei_open_worker_ || mei_open_worker_->idle())
         && prepared_pcm_aggregate_idle();
 }
@@ -1101,8 +1178,14 @@ Dictionary YzkCodec::create_prepared_pcm_reader() try {
         return codec_failure("This movie was not opened in opt-in streaming mode.");
     Ref<YzkMeiPcmReader> reader;
     reader.instantiate();
-    const auto reservation = codec::MeiPcmStream::estimate_reservation(
-        mei_index_.prepared_source->view().size, mei_index_);
+    const auto encoded_size = mei_index_.prepared_source->view().size;
+    auto reservation = codec::MeiPcmStream::estimate_reservation(encoded_size, mei_index_);
+#if defined(YZK_CODEC_LOT_NATIVE_PREVIEW)
+    if (mei_index_.profile == codec::MeiVideoProfile::lapped_intra) {
+        const auto quote = codec::lot::detail::quote_for_owned_index(encoded_size, encoded_size, mei_index_);
+        reservation = std::max(reservation, quote.parser_peak_bytes);
+    }
+#endif
     const auto request = reader->queue_open_shared(mei_index_.prepared_source, reservation);
     if (request == kProcessBudgetBusy) {
         auto pending = codec_failure(kProcessBudgetError);
@@ -1124,6 +1207,10 @@ Dictionary YzkCodec::create_prepared_pcm_reader() try {
 // For explicit unsupported playback operations on an already opened experimental
 // PCM16 source. Decode the same immutable snapshot, never reopen a mutable file.
 Dictionary YzkCodec::aggregate_prepared_pcm(int64_t extra_retained) try {
+#if defined(YZK_CODEC_LOT_NATIVE_PREVIEW)
+    if (mei_index_.profile == codec::MeiVideoProfile::lapped_intra)
+        return codec_failure("Guarded LOT does not allow whole-track PCM aggregation.");
+#endif
     const media::CodecLaneScope lane;
     if (!mei_background_idle())
         return codec_failure("A native media job still owns this session's reservation.");
@@ -1152,6 +1239,10 @@ Dictionary YzkCodec::aggregate_prepared_pcm(int64_t extra_retained) try {
 }
 
 int64_t YzkCodec::queue_aggregate_prepared_pcm(int64_t extra_retained) try {
+#if defined(YZK_CODEC_LOT_NATIVE_PREVIEW)
+    if (mei_index_.profile == codec::MeiVideoProfile::lapped_intra)
+        return -1;
+#endif
     if (!mei_index_.prepared_source || !mei_index_.allow_streaming_audio)
         return -1;
     if (!mei_background_idle())
@@ -1161,7 +1252,7 @@ int64_t YzkCodec::queue_aggregate_prepared_pcm(int64_t extra_retained) try {
     // decoder plus the output and bridge copy, not that unrelated peak.
     const auto view = mei_index_.prepared_source->view();
     const auto neutral = codec::MeiPcmStream::estimate_reservation(view.size, mei_index_);
-    const uint64_t pcm_bytes = uint64_t(mei_index_.declared_samples) * mei_index_.channels * sizeof(int16_t);
+    const uint64_t pcm_bytes = uint64_t(mei_index_.declared_samples) * mei_index_.channels * (mei_index_.bits_per_sample / 8);
     const auto peak = neutral + mei_index_.metadata_estimate_bytes + 2 * pcm_bytes;
     if (extra_retained < 0 || peak > kMaxMeiWorkingSetBytes
         || static_cast<uint64_t>(extra_retained) > kMaxMeiWorkingSetBytes - peak)
@@ -1186,7 +1277,7 @@ int64_t YzkCodec::queue_aggregate_prepared_pcm(int64_t extra_retained) try {
                 std::size_t used = 0;
                 std::size_t stride = 0;
             } output;
-            output.stride = opened.value->format().channels * sizeof(int16_t);
+            output.stride = opened.value->format().channels * opened.value->format().bytes_per_sample();
             output.bytes.resize(opened.value->format().frames * output.stride);
             const codec::PcmStreamCancel hook{[](const void *opaque) noexcept {
                 return static_cast<const AggregatePcmWorker::Cancel *>(opaque)->requested();
@@ -1194,11 +1285,11 @@ int64_t YzkCodec::queue_aggregate_prepared_pcm(int64_t extra_retained) try {
             const auto append = [](void *opaque, const codec::MeiPcmBlock &block) {
                 auto &destination = *static_cast<Output *>(opaque);
                 if (block.first_frame != destination.used / destination.stride
-                    || block.interleaved_s16le.size > destination.bytes.size() - destination.used)
+                    || block.interleaved.size > destination.bytes.size() - destination.used)
                     return false;
-                std::memcpy(destination.bytes.data() + destination.used, block.interleaved_s16le.data,
-                            block.interleaved_s16le.size);
-                destination.used += block.interleaved_s16le.size;
+                std::memcpy(destination.bytes.data() + destination.used, block.interleaved.data,
+                            block.interleaved.size);
+                destination.used += block.interleaved.size;
                 return true;
             };
             for (;;) {
