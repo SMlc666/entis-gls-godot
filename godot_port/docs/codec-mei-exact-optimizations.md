@@ -1,9 +1,17 @@
 # MEI exact-kernel candidate
 
-This is an experimental optimization, not the original SDK golden corpus. All
-options default to **OFF**. Do not enable them in release builds until the
-independent official pixel/PCM parity matrix covers the affected format variants
-and each target architecture is validated.
+On a fresh **native Linux x86-64** build where the compiler exposes SSE2,
+the IDCT and rolling-row filter options default ON. All other targets
+(including Android, AArch64, cross-builds, and toolchains without SSE2)
+default to the original scalar codec. Motion prediction SIMD and borrowed
+reference surfaces remain opt-in; playback does not start macroblock
+workers by default on any target. Existing CMake cache selections are kept.
+
+To opt out on Linux x86-64, configure with
+`-DYZK_CODEC_EXPERIMENTAL_MEI_IDCT=OFF -DYZK_CODEC_EXPERIMENTAL_MEI_FILTER=OFF`.
+No compiler-wide ISA flags are added. The scoped default covers those two
+output-exact decoder kernels, not the original SDK's other format variants
+or physical Android performance.
 
 - `-DYZK_CODEC_EXPERIMENTAL_MEI_IDCT=ON`: perform exact DC-only inverse transform
   when every dequantized AC coefficient is zero. The IDCT programs use SSE2 on

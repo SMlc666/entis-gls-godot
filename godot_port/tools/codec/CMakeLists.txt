@@ -1,8 +1,27 @@
 cmake_minimum_required(VERSION 3.18)
 project(yzk_codec LANGUAGES CXX)
 
-option(YZK_CODEC_EXPERIMENTAL_MEI_IDCT "Exact sparse and native SIMD MEI IDCT (developer parity gate)" OFF)
-option(YZK_CODEC_EXPERIMENTAL_MEI_FILTER "Rolling-row exact MEI loop filter (developer parity gate)" OFF)
+# The independent legacy witnesses qualify these two kernels on native
+# Linux x86-64. A target/ISA check avoids changing the scalar fallback for
+# cross-builds, Android, AArch64, or a compiler with SSE2 disabled.
+set(_yzk_mei_linux_sse2_default OFF)
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND NOT CMAKE_CROSSCOMPILING
+    AND CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$")
+  include(CheckCXXSourceCompiles)
+  check_cxx_source_compiles([=[
+    #if !defined(__x86_64__) || !defined(__SSE2__)
+    #error "This compiler target does not expose the Linux x86-64 SSE2 backend"
+    #endif
+    int main() { return 0; }
+  ]=] YZK_CODEC_NATIVE_X86_64_SSE2)
+  if(YZK_CODEC_NATIVE_X86_64_SSE2)
+    set(_yzk_mei_linux_sse2_default ON)
+  endif()
+endif()
+option(YZK_CODEC_EXPERIMENTAL_MEI_IDCT "Exact sparse and native SIMD MEI IDCT"
+  "${_yzk_mei_linux_sse2_default}")
+option(YZK_CODEC_EXPERIMENTAL_MEI_FILTER "Rolling-row exact MEI loop filter"
+  "${_yzk_mei_linux_sse2_default}")
 option(YZK_CODEC_EXPERIMENTAL_MEI_PREDICTION "Native MEI prediction and immutable borrowed references (developer parity gate)" OFF)
 
 option(YZK_BUILD_GDEXTENSION "Build the Godot C++ adapter" ON)
