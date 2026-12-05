@@ -121,6 +121,25 @@ static func _paint_tree(source: Variant, layer: Layer, target: Image, placement:
 	budget.nodes -= 1
 	result.omitted_features |= layer.omitted_features
 	var extent := layer.extent
+	if layer.mask != null and layer.mask_range > 0 and layer.mask_range < 256 and not layer.children.is_empty() and extent.x > 0 and extent.y > 0:
+		# The original alpha-image is a local group composite. Applying it to
+		# each child independently would blend overlapping children twice.
+		var area := extent.x * extent.y
+		if area > budget.surface_pixels:
+			return Status.SURFACE_LIMIT
+		budget.surface_pixels -= area
+		var group := Image.create(extent.x, extent.y, false, Image.FORMAT_RGBA8)
+		var code := _paint_group_contents(source, layer, group, Transform2D.IDENTITY, 1.0, depth, budget, result, describe, false)
+		if code != Status.OK:
+			return code
+		return _paint_layer(target, group, extent, placement, opacity, budget, Color.TRANSPARENT,
+			layer.mask, layer.mask_range, layer.mask_blend)
+	return _paint_group_contents(source, layer, target, placement, opacity, depth, budget, result, describe, true)
+
+
+static func _paint_group_contents(source: Variant, layer: Layer, target: Image, placement: Transform2D, opacity: float,
+		depth: int, budget: Budget, result: Readback, describe: Callable, mask_own_bitmap: bool) -> int:
+	var extent := layer.extent
 	if extent.x > 0 and extent.y > 0:
 		if layer.background_enabled:
 			var status := _paint_layer(target, null, extent, placement, opacity, budget, layer.background)
@@ -128,7 +147,7 @@ static func _paint_tree(source: Variant, layer: Layer, target: Image, placement:
 				return status
 		if layer.bitmap != null and not layer.bitmap.is_empty():
 			var status := _paint_layer(target, layer.bitmap, extent, placement, opacity, budget, Color.TRANSPARENT,
-				layer.mask if layer.mask_range > 0 and layer.mask_range < 256 else null, layer.mask_range, layer.mask_blend)
+				layer.mask if mask_own_bitmap and layer.mask_range > 0 and layer.mask_range < 256 else null, layer.mask_range, layer.mask_blend)
 			if status != Status.OK:
 				return status
 	if layer.text_bitmap != null and not layer.text_bitmap.is_empty():

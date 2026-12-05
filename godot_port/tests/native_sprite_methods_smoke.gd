@@ -7,6 +7,10 @@ const VM = preload("res://scripts/csx_vm.gd")
 func _initialize() -> void:
 	var host := Host.new("")
 	var vm := VM.new(host)
+	if not _check_animation_query(host, vm):
+		printerr("FAIL native IsDuringAnimation state contract")
+		quit(1)
+		return
 	var parent := Host.HostSprite.new(1, host)
 	var button := Host.HostSprite.new(2, host)
 	button.btn_id = "ID_TEST_BUTTON"
@@ -78,3 +82,27 @@ func _expect(condition: bool, message: String) -> void:
 		return
 	printerr("FAIL ", message)
 	quit(1)
+
+func _check_animation_query(host: Host, vm: VM) -> bool:
+	var sprite := Host.HostSprite.new(20, host)
+	if vm._dispatch_sprite_method(sprite, "IsDuringAnimation", []) != 0:
+		return false
+	var frame := Image.create_empty(2, 2, false, Image.FORMAT_RGBA8)
+	sprite.animation_frames.assign([frame, frame])
+	sprite.animation_sequence.assign([0, 1])
+	sprite.animation_total_time_ms = 100
+	if vm._dispatch_sprite_method(sprite, "BeginAnimation", [1]) != 0:
+		return false
+	sprite.advance_animation(75.0)
+	if vm._dispatch_sprite_method(sprite, "IsDuringAnimation", []) != -1:
+		return false
+	sprite.advance_animation(25.0)
+	if vm._dispatch_sprite_method(sprite, "IsDuringAnimation", []) != 0:
+		return false
+	if vm._dispatch_sprite_method(sprite, "BeginAnimation", [-1]) != 0:
+		return false
+	sprite.advance_animation(350.0)
+	if vm._dispatch_sprite_method(sprite, "IsDuringAnimation", []) != -1:
+		return false
+	vm._dispatch_sprite_method(sprite, "EndAnimation", [])
+	return vm._dispatch_sprite_method(sprite, "IsDuringAnimation", []) == 0

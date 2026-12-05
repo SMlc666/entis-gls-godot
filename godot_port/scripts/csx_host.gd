@@ -1647,6 +1647,8 @@ class HostSprite extends RefCounted:
 	var message_paint_revision := 0
 	var _message_position_pending := false
 	var _message_run_style: Dictionary = {}
+	var _decoded_message_source := ""
+	var _decoded_message: Dictionary = {"content": ""}
 
 	var btn_id: String = ""
 	var full_btn_id: String = ""
@@ -1829,7 +1831,7 @@ class HostSprite extends RefCounted:
 					message_retained_runs.pop_front()
 				message_retained_runs.append({
 					"content": previous, "origin": message_origin,
-					"style": _message_run_style, "border": font_bordering,
+					"style": NativeTextStyle.apply_message_overrides(_message_run_style, _decoded_message), "border": font_bordering,
 				})
 			message_origin = message_cursor_position
 		else:
@@ -1841,7 +1843,7 @@ class HostSprite extends RefCounted:
 		text_content = text
 		message_elapsed_ms = 0.0
 		var content := display_text()
-		message_cursor_position = message_origin + NativeTextStyle.message_end(content, maxi(0, size.x - message_origin.x), message_style)
+		message_cursor_position = message_origin + NativeTextStyle.message_end(content, maxi(0, size.x - message_origin.x), display_message_style())
 		var count := content.length()
 		message_pending = count > 0 and (message_char_speed_ms > 0 or message_fade_ms > 0)
 		message_visible_count = 0 if message_pending else count
@@ -1886,10 +1888,18 @@ class HostSprite extends RefCounted:
 			host.message_progress.emit(self)
 		return 0
 
+	func _decode_current_message() -> Dictionary:
+		if _decoded_message_source != text_content:
+			_decoded_message_source = text_content
+			_decoded_message = NativeTextStyle.decode_message(text_content)
+		return _decoded_message
+
 	func display_text() -> String:
-		# MessageFrame sends this exact leading sequence before dialogue.
-		# Retain the raw text for CSX and save data.
-		return text_content.trim_prefix("\\s:\\h:\\nb\\ni\\f:")
+		# Keep the bytecode-authored string intact for CSX and saved state.
+		return _decode_current_message()["content"] if is_message_sprite else text_content
+
+	func display_message_style() -> Dictionary:
+		return NativeTextStyle.apply_message_overrides(message_style, _decode_current_message()) if is_message_sprite else message_style
 
 	func load_image(p_filename: String) -> int:
 		filename = p_filename
@@ -2111,7 +2121,7 @@ class HostSprite extends RefCounted:
 		target.text_content = value
 		if target.is_message_sprite:
 			target._message_run_style = target.message_style.duplicate(true)
-			target.message_cursor_position = NativeTextStyle.message_end(target.display_text(), target.size.x, target.message_style)
+			target.message_cursor_position = NativeTextStyle.message_end(target.display_text(), target.size.x, target.display_message_style())
 		target.message_visible_count = -1
 		target.message_pending = false
 		if host != null:
@@ -2151,6 +2161,10 @@ class HostSprite extends RefCounted:
 		if host != null and animation_loop_count != 0:
 			host.active_animated_sprites[get_instance_id()] = weakref(self)
 		return 0
+
+	func is_during_animation() -> bool:
+		# Native Sprite::IsDuringAnimation tests the attached stream and nonzero loop counter.
+		return not animation_frames.is_empty() and animation_loop_count != 0
 
 	func end_animation() -> int:
 		animation_loop_count = 0
@@ -3029,7 +3043,7 @@ class HostWindow extends RefCounted:
 		if sprite.is_message_sprite and sprite.message_pending:
 			reveal = Vector3(sprite.message_elapsed_ms, sprite.message_char_speed_ms, sprite.message_fade_ms)
 		complete = NativeWindowTextReadback.paint(text_image, sprite.display_text(),
-			sprite.message_origin if sprite.is_message_sprite else Vector2i.ZERO, sprite.message_style,
+			sprite.message_origin if sprite.is_message_sprite else Vector2i.ZERO, sprite.display_message_style(),
 			sprite.font_bordering, sprite.message_visible_count if sprite.is_message_sprite else -1,
 			reveal, budget) and complete
 		layer.text_bitmap = text_image
@@ -6565,9 +6579,9 @@ static func deserialize_into(target: Variant, data: Variant, vm: RefCounted = nu
 			sprite.message_char_speed_ms = maxi(0, int(data.get("message_char_speed_ms", 0)))
 			sprite.message_fade_ms = maxi(0, int(data.get("message_fade_ms", 0)))
 			sprite.message_elapsed_ms = maxf(0.0, float(data.get("message_elapsed_ms", 0.0)))
+			sprite.is_message_sprite = bool(data.get("is_message_sprite", false))
 			sprite.message_visible_count = clampi(int(data.get("message_visible_count", sprite.display_text().length())), -1, sprite.display_text().length())
 			sprite.message_pending = bool(data.get("message_pending", false))
-			sprite.is_message_sprite = bool(data.get("is_message_sprite", false))
 			sprite.font_bordering = bool(data.get("font_bordering", false))
 			var cursor_position: Array = data.get("message_cursor_position", [0, 0])
 			sprite.message_cursor_position = Vector2i(int(cursor_position[0]), int(cursor_position[1])) if cursor_position.size() >= 2 else Vector2i.ZERO

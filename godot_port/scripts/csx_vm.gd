@@ -1935,6 +1935,8 @@ func _dispatch_sprite_method(spr: CsxHostClass.HostSprite, method: String, args:
 			return 0 if animation_result == 0 else 1
 		"EndAnimation":
 			return spr.end_animation()
+		"IsDuringAnimation":
+			return -1 if spr.is_during_animation() else 0
 		"SetVisible":
 			if args.size() > 0:
 				spr.set_visible(_to_int(args[0]))
@@ -2084,6 +2086,10 @@ func _dispatch_sprite_method(spr: CsxHostClass.HostSprite, method: String, args:
 		"PlayMovie":
 			var mode := _to_int(args[0]) if args.size() > 0 else 0
 			return _sprite_error_code(spr.play_movie(mode), 1)
+		"GetTotalFrame":
+			return spr.get_total_frame()
+		"GetTotalTime":
+			return spr.get_total_time()
 		"IsMoviePlaying":
 			return -1 if spr.is_movie_playing() != 0 else 0
 		"StopMovie":

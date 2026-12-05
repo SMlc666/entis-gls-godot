@@ -118,3 +118,21 @@ dialogue sprite with a distinctive color, clicks an original save slot,
 then checks the actual committed thumbnail for the tagged glyph pixels.
 The ordinary sprite-subtree capture path is unchanged. Platform glyph
 rasterization and GPU-only effects still require pixel-level comparison.
+
+## Authored group alpha-image composition
+
+When an alpha-image node contains children, apply the mask after blending
+the node's own content and its descendants in local coordinates. Use the
+same rule for bounded Window/Sprite readback and the on-screen projection.
+The [Godot canvas group contract](https://docs.godotengine.org/en/stable/classes/class_canvasgroup.html)
+allows the existing CanvasItem to be grouped without reparenting the UI;
+the shader reads the composited back buffer. The former leaf mask remains
+only for leaf sprites so the root is not masked twice.
+
+The real-resource group tests drive original ScenarioLoop in 00_A001
+(left-to-right wipe) and 00_A003 (radial wipe), check the original mask
+texture is bound to the group, sample cleared and retained pixels in a
+mid-transition software raster, and verify retirement. The separate
+`native_group_mask_pixel_smoke.gd` requires a graphics display and tests
+the actual Godot framebuffer with translated/scaled grouped children.
+A headless pass is not a framebuffer pass.

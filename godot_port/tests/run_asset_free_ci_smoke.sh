@@ -35,6 +35,7 @@ case "$mode" in
       native_profile_merge
       native_save_writer
       native_message_rendering
+      native_message_font_escape
       native_sprite_error_contract
       native_bitmap_compositor
       native_window_bitmap_readback

@@ -412,7 +412,7 @@ fi
 
 tests=(native_title_player native_story_compositor native_story_selection native_story_config native_adv_screen_sprite mei_fullstream bustup)
 if [[ "$UI_MATRIX" == true ]]; then
-  tests=(native_modal_focus native_gallery_receiver_scope title_saveload native_scroll_appearance native_dialogue_reveal native_story_body_input native_story_history_scroll native_quick_load_mask native_save_slot_layout native_save_window_thumbnail native_save_scroll_position native_story_config story_window_frame_batch ui_route_config ui_route_save ui_route_load ui_route_history native_story_surface_contract native_runtime_replay)
+  tests=(native_modal_focus native_gallery_receiver_scope title_saveload native_scroll_appearance native_dialogue_reveal native_story_body_input native_story_history_scroll native_quick_load_mask native_save_slot_layout native_save_window_thumbnail native_save_scroll_position native_story_config story_window_frame_batch ui_route_config ui_route_save ui_route_load ui_route_history native_story_surface_contract native_runtime_replay native_authored_font authored_group_mask_lr authored_group_mask_circle)
 fi
 status=0
 for name in "${tests[@]}"; do
@@ -426,6 +426,8 @@ for name in "${tests[@]}"; do
     case "$name" in
       story_window_frame_batch) extra_args=(--measure-close) ;;
       native_quick_load_mask) extra_args=(--title) ;;
+      authored_group_mask_lr) script=res://tests/native_authored_group_mask_smoke.gd; extra_args=(00_A001) ;;
+      authored_group_mask_circle) script=res://tests/native_authored_group_mask_smoke.gd; extra_args=(00_A003) ;;
       ui_route_config) route=ID_CONFIG ;;
       ui_route_save) route=ID_SAVE ;;
       ui_route_load) route=ID_LOAD ;;

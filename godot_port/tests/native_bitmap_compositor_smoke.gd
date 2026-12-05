@@ -11,6 +11,7 @@ func _initialize() -> void:
 
 func _run() -> void:
 	_test_same_depth_attachment_order()
+	_test_masked_group()
 	_test_scene_and_omissions()
 	_test_bounds_and_budgets()
 	_test_plain_affine()
@@ -138,3 +139,22 @@ func _expect(ok: bool, description: String) -> bool:
 		failures += 1
 		printerr("FAIL ", description)
 	return ok
+
+func _test_masked_group() -> void:
+	var group := BitmapCompositor.Layer.new()
+	group.extent = Vector2i(4, 2)
+	group.mask = Image.create(2, 1, false, Image.FORMAT_RGBA8)
+	group.mask.fill(Color.BLACK)
+	group.mask.set_pixel(1, 0, Color.WHITE)
+	group.mask_range = 8
+	group.mask_blend = 128
+	group.children = [
+		_bitmap(Vector2i(4, 2), Color.RED, Vector2i.ZERO, 1),
+		_bitmap(Vector2i(4, 1), Color.LIME, Vector2i(0, 1), 0),
+	]
+	var result := BitmapCompositor.compose(group)
+	if _expect(result.image != null, "group readback exists"):
+		var a := result.image
+		_expect(a.get_pixel(0, 0).a == 0 and a.get_pixel(0, 1).a == 0
+			and a.get_pixel(3, 0) == Color.RED and a.get_pixel(3, 1) == Color.LIME,
+			"range mask clips both descendants after shared paint order")

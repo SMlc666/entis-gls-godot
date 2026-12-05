@@ -9,6 +9,7 @@ const CsxVMReader = preload("res://scripts/csx_vm.gd")
 const CsxHostClass = preload("res://scripts/csx_host.gd")
 const PlayerSettingsState = preload("res://scripts/player_settings_state.gd")
 const NativeScrollView = preload("res://scripts/native_scroll_view.gd")
+const NativeGroupMask = preload("res://scripts/native_group_mask.gd")
 const NativeButtonView = preload("res://scripts/native_button_view.gd")
 const NativeTextStyle = preload("res://scripts/native_text_style.gd")
 const NativeMessageFadeEffect = preload("res://scripts/native_message_fade_effect.gd")
@@ -1905,6 +1906,8 @@ func _remove_stale_host_sprite_wrappers(seen: Dictionary) -> void:
 
 
 func _release_host_sprite_renderer_refs(node: Node) -> void:
+	if node is CanvasItem and node.has_meta(NativeGroupMask.MATERIAL_KEY):
+		NativeGroupMask.apply(node as CanvasItem, null, Vector2.ZERO, 256, 0)
 	if node is TextureRect and node.name == "NativeTexture":
 		var native_texture := node as TextureRect
 		native_texture.visible = false
@@ -2334,7 +2337,8 @@ func _sync_host_sprite(sprite: CsxHostClass.HostSprite, parent: Control, seen: D
 func _simple_story_projection_unchanged(wrapper: Control, sprite: CsxHostClass.HostSprite, filter_title_depth: bool, input_enabled: bool) -> bool:
 	# These paths can depend on nested mutable shader/skin metadata, global
 	# tone, active animation, or Story/Title stack context. Keep them live.
-	if (is_title_mode or native_appreciation_mode or filter_title_depth
+	if (wrapper.has_meta(NativeGroupMask.MATERIAL_KEY)
+		or is_title_mode or native_appreciation_mode or filter_title_depth
 		or not str(sprite.fields.get("effect_type", "")).is_empty()
 		or sprite.alpha_texture != null
 		or (sprite.message_pending and sprite.message_fade_ms > 0)
@@ -2402,6 +2406,8 @@ func _apply_host_sprite_projection(wrapper: Control, sprite: CsxHostClass.HostSp
 		native_back_color.color = NativeBitmapCompositor.packed_rgb(sprite.back_color)
 	wrapper.visible = sprite.is_visible
 	wrapper.modulate.a = NativeBitmapCompositor.opacity_for_transparency(sprite.transparency)
+	var group_mask := not sprite.children.is_empty() and sprite.alpha_texture != null and sprite.alpha_range > 0 and sprite.alpha_range < 256
+	NativeGroupMask.apply(wrapper, sprite.alpha_texture if group_mask else null, wrapper.size, sprite.alpha_range, sprite.blending)
 	var native_button: TextureButton = wrapper.get_node_or_null("NativeButton")
 	if native_button != null:
 		NativeButtonView.apply(native_button, sprite, input_enabled, last_host_input_was_pointer)
@@ -2428,7 +2434,7 @@ func _apply_host_sprite_projection(wrapper: Control, sprite: CsxHostClass.HostSp
 			native_mesh.visible = false
 		var effect_type := str(sprite.fields.get("effect_type", ""))
 		var effect_mode: int = int({"TileImage": 1, "FilterWhite": 2, "FilterLight": 3, "FilterBlack": 4, "FilterDark": 5, "RasterScroll": 6, "WaveCircle": 7, "ShadingOff": 8, "ShadingLight": 9}.get(effect_type, 0))
-		var alpha_mask_active := sprite.alpha_texture != null and sprite.alpha_range > 0 and sprite.alpha_range < 256 and sprite.texture != null
+		var alpha_mask_active := not group_mask and sprite.alpha_texture != null and sprite.alpha_range > 0 and sprite.alpha_range < 256 and sprite.texture != null
 		if (effect_mode > 0 or alpha_mask_active) and sprite.texture != null:
 			var effect_material: ShaderMaterial = native_texture.get_meta("native_effect_material") as ShaderMaterial if native_texture.has_meta("native_effect_material") else null
 			if effect_material == null:
@@ -2617,10 +2623,11 @@ func _apply_host_sprite_projection(wrapper: Control, sprite: CsxHostClass.HostSp
 			native_label.text = display_text
 			native_label.visible_characters = -1
 		native_label.visible = not display_text.is_empty()
-		var native_style_state := {"style": sprite.message_style, "border": sprite.font_bordering}
+		var displayed_style := sprite.display_message_style()
+		var native_style_state := {"style": displayed_style, "border": sprite.font_bordering}
 		if native_label.get_meta("message_style_state", {}) != native_style_state:
-			NativeTextStyle.apply(native_label, sprite.message_style, sprite.font_bordering)
-			native_label.set_meta("message_style_state", {"style": sprite.message_style.duplicate(true), "border": sprite.font_bordering})
+			NativeTextStyle.apply(native_label, displayed_style, sprite.font_bordering)
+			native_label.set_meta("message_style_state", {"style": displayed_style.duplicate(true), "border": sprite.font_bordering})
 
 
 

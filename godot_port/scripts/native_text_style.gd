@@ -4,6 +4,56 @@ extends RefCounted
 
 const SMART_BREAKS := TextServer.BREAK_MANDATORY | TextServer.BREAK_WORD_BOUND | TextServer.BREAK_ADAPTIVE | TextServer.BREAK_TRIM_START_EDGE_SPACES | TextServer.BREAK_TRIM_END_EDGE_SPACES
 static var _fonts: Dictionary = {}
+static var _message_style_prefix: RegEx
+
+
+## Grammar emitted by the game's CreateMessageEscapeSequence. Require its full
+## header so literal or unrelated escapes aren't swallowed. Empty numeric and
+## face fields inherit the attached style; explicit b/i controls override it.
+static func decode_message(content: String) -> Dictionary:
+	if not content.begins_with("\\s"):
+		return {"content": content}
+	if _message_style_prefix == null:
+		_message_style_prefix = RegEx.create_from_string(r"^\\s(?:;([0-9]{1,3}))?:\\h(?:;([0-9]{1,3}))?:(\\b|\\nb)(\\i|\\ni)\\f(?:;([^:\r\n]{1,128}))?:")
+	var header := _message_style_prefix.search(content)
+	if header == null:
+		return {"content": content}
+	var overrides := {"content": content.substr(header.get_end()), "bold": header.get_string(3) == "\\b", "italic": header.get_string(4) == "\\i"}
+	var size := header.get_string(1).to_int()
+	var line_height := header.get_string(2).to_int()
+	var face := header.get_string(5)
+	if size > 0:
+		overrides["size"] = size
+	if line_height > 0:
+		overrides["line_height"] = line_height
+	if not face.is_empty():
+		overrides["face"] = face
+	return overrides
+
+
+static func apply_message_overrides(base: Dictionary, overrides: Dictionary) -> Dictionary:
+	if not overrides.has("bold"):
+		return base
+	var font: Dictionary = base.get("font", {})
+	var bold := "true" if overrides["bold"] else "false"
+	var italic := "true" if overrides["italic"] else "false"
+	if not overrides.has("size") and not overrides.has("line_height") and not overrides.has("face") and font.get("bold", "false") == bold and font.get("italic", "false") == italic:
+		return base
+	var result := base.duplicate(true)
+	font = result.get("font", {})
+	font["bold"] = bold
+	font["italic"] = italic
+	if overrides.has("size"):
+		font["size"] = overrides["size"]
+	if overrides.has("face"):
+		font["face"] = overrides["face"]
+	result["font"] = font
+	if overrides.has("line_height"):
+		var arrange: Dictionary = result.get("arrange", {})
+		arrange["line_height"] = overrides["line_height"]
+		result["arrange"] = arrange
+	return result
+
 
 
 static func apply(label: Control, style: Dictionary, font_bordering: bool = false) -> void:
@@ -78,15 +128,16 @@ static func message_end(content: String, width: int, style: Dictionary) -> Vecto
 
 static func _authored_font(attributes: Dictionary) -> SystemFont:
 	var face := str(attributes.get("face", ""))
-	if face.is_empty():
-		return null
 	var weight := 700 if attributes.get("bold") == "true" else 400
 	var italic: bool = attributes.get("italic") == "true"
+	if face.is_empty() and weight == 400 and not italic:
+		return null
 	var key := [face, weight, italic]
 	if _fonts.has(key):
 		return _fonts[key] as SystemFont
 	var font := SystemFont.new()
-	font.font_names = PackedStringArray([face])
+	if not face.is_empty():
+		font.font_names = PackedStringArray([face])
 	font.font_weight = weight
 	font.font_italic = italic
 	if _fonts.size() >= 16:

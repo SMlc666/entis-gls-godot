@@ -75,8 +75,17 @@ func _run() -> void:
 		return
 	var playback_start_usec := Time.get_ticks_usec()
 	var movie_resource := CsxHostClass.HostSprite.new(9802, player.get("host"))
+	var metadata_vm := CsxVMClass.new(player.get("host"))
+	if (metadata_vm._dispatch_sprite_method(movie_resource, "GetTotalFrame", []) != 0
+		or metadata_vm._dispatch_sprite_method(movie_resource, "GetTotalTime", []) != 0):
+		_fail("Unopened MovieSprite exposed media metadata")
+		return
 	if movie_resource.open_movie("opening.mei") != 1:
 		_fail("MovieSprite failed to open the original opening.mei")
+		return
+	if (metadata_vm._dispatch_sprite_method(movie_resource, "GetTotalFrame", []) != 2521
+		or metadata_vm._dispatch_sprite_method(movie_resource, "GetTotalTime", []) != 126000):
+		_fail("CSX MovieSprite getters did not return original opening.mei declared frame count and milliseconds")
 		return
 	var second_movie_resource := CsxHostClass.HostSprite.new(9802, player.get("host"))
 	if second_movie_resource.sprite_id != movie_resource.sprite_id or second_movie_resource.get_instance_id() == movie_resource.get_instance_id():
