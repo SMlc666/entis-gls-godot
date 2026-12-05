@@ -27,6 +27,7 @@ signal confirmation_requested(prompt: String)
 
 const NoaArchiveReader = preload("res://scripts/noa_archive.gd")
 const ArchiveVfs = preload("res://scripts/archive_vfs.gd")
+const FormImageDecodeBatch = preload("res://scripts/form_image_decode_batch.gd")
 const EriDecoder = preload("res://scripts/eri_decoder.gd")
 const MioDecoder = preload("res://scripts/mio_decoder.gd")
 const Cp932Decoder = preload("res://scripts/cp932_decoder.gd")
@@ -1118,7 +1119,43 @@ class HostResourceManager extends RefCounted:
 		declaration.compile("(?i)(encoding\\s*=\\s*['\\\"])[^'\\\"]+(['\\\"])")
 		return {"ok": true, "text": declaration.sub(text, "$1UTF-8$2", true)}
 
-	func _resolve_skin_image(spec: String) -> Dictionary:
+	func _skin_source_filename(resource_id: String) -> String:
+		var src_file: String = skin_resources.get(resource_id, "")
+		if src_file.is_empty():
+			src_file = resource_id.trim_prefix("ID_")
+			if not src_file.ends_with(".eri"):
+				src_file += ".eri"
+		return src_file
+
+	func _prepare_config_form_images(page: Dictionary) -> Dictionary:
+		# Only the authored settings pages opt in. Do not speculate on
+		# save thumbnails, resource fallback candidates or unrelated pages.
+		if host == null or loaded_archive_name.is_empty() or not ClassDB.class_exists("YzkCodec"):
+			return {}
+		var specs := PackedStringArray([str(page.get("bg", ""))])
+		for item: Dictionary in page.get("images", []):
+			specs.append(str(item.get("rsrc", "")))
+		for button: Dictionary in page.get("buttons", []):
+			var skin: Dictionary = skin_styles.get(str(button.get("style", "")), {})
+			for state: String in ["normal", "focus", "pushed", "disabled"] + HostSprite.EXTRA_BUTTON_ART:
+				specs.append(str(skin.get(state, "")))
+		for bar: Dictionary in page.get("scroll_bars", []):
+			var skin: Dictionary = skin_styles.get(str(bar.get("style", "")), {})
+			for state: String in ["normal", "focus", "tracking", "disabled"]:
+				specs.append(str(skin.get("%s_bar" % state, "")))
+				specs.append(str(skin.get("%s_column" % state, "")))
+		var sources := PackedStringArray()
+		var seen := {}
+		for spec: String in specs:
+			if spec.is_empty():
+				continue
+			var source := _skin_source_filename(spec.get_slice(":RECT(", 0))
+			if not seen.has(source):
+				seen[source] = true
+				sources.append(source)
+		return host._prepare_form_image_batch(sources, loaded_archive_name)
+
+	func _resolve_skin_image(spec: String, prepared: Dictionary = {}) -> Dictionary:
 		if spec.is_empty():
 			return {}
 		var res_id := spec
@@ -1133,15 +1170,8 @@ class HostResourceManager extends RefCounted:
 				crop_rect = Rect2i(int(parts[0]), int(parts[1]), int(parts[2]), int(parts[3]))
 				has_rect = true
 
-		var src_file: String = skin_resources.get(res_id, "")
-		if src_file.is_empty():
-			src_file = res_id
-			if src_file.begins_with("ID_"):
-				src_file = src_file.substr(3)
-			if not src_file.ends_with(".eri"):
-				src_file += ".eri"
-
-		var load_res := host.load_image(src_file, loaded_archive_name)
+		var source := _skin_source_filename(res_id)
+		var load_res := host.load_image(source, loaded_archive_name) if prepared.is_empty() else host._load_image_internal(source, loaded_archive_name, prepared)
 		if not load_res.get("ok", false) or load_res["image"] == null:
 			return {}
 
@@ -1177,13 +1207,14 @@ class HostResourceManager extends RefCounted:
 		if parent_sprite == null or not skin_pages.has(page_id):
 			return 0
 		var page: Dictionary = skin_pages[page_id]
+		var prepared := _prepare_config_form_images(page) if page_id in ["ID_PAGE_CONFIG", "ID_PAGE_VOICE_DETAILS"] else {}
 		parent_sprite.fields["form_page_id"] = page_id
 		var pw: int = page.get("width", 0)
 		var ph: int = page.get("height", 0)
 		parent_sprite.size = Vector2i(pw, ph)
 
 		parent_sprite.form_resources = self
-		var background := _resolve_skin_image(page.get("bg", "")) if not str(page.get("bg", "")).is_empty() else {}
+		var background := _resolve_skin_image(page.get("bg", ""), prepared) if not str(page.get("bg", "")).is_empty() else {}
 		if not background.is_empty():
 			parent_sprite.image = background["image"]
 			parent_sprite.texture = background["texture"]
@@ -1194,7 +1225,7 @@ class HostResourceManager extends RefCounted:
 			item_sprite.fields["form_item_id"] = item.get("id", "")
 			item_sprite.position = Vector2i(item.get("x", 0), item.get("y", 0))
 			item_sprite.is_visible = true
-			_set_form_texture(item_sprite, item.get("rsrc", ""))
+			_set_form_texture(item_sprite, item.get("rsrc", ""), prepared)
 			parent_sprite.add_sprite(buttons.size(), item_sprite)
 
 		var group_index := -1
@@ -1217,7 +1248,7 @@ class HostResourceManager extends RefCounted:
 				"disabled": _skin_image_descriptor(str(style.get("disabled", "")))
 			}
 
-			var normal_info := _resolve_skin_image(style.get("normal", ""))
+			var normal_info := _resolve_skin_image(style.get("normal", ""), prepared)
 			if not normal_info.is_empty():
 				btn_spr.btn_normal_img = normal_info["image"]
 				btn_spr.btn_normal_tex = normal_info["texture"]
@@ -1225,17 +1256,17 @@ class HostResourceManager extends RefCounted:
 				btn_spr.texture = normal_info["texture"]
 				btn_spr.size = normal_info["image"].get_size()
 
-			var focus_info := _resolve_skin_image(style.get("focus", ""))
+			var focus_info := _resolve_skin_image(style.get("focus", ""), prepared)
 			if not focus_info.is_empty():
 				btn_spr.btn_focus_img = focus_info["image"]
 				btn_spr.btn_focus_tex = focus_info["texture"]
 
-			var pushed_info := _resolve_skin_image(style.get("pushed", ""))
+			var pushed_info := _resolve_skin_image(style.get("pushed", ""), prepared)
 			if not pushed_info.is_empty():
 				btn_spr.btn_pushed_img = pushed_info["image"]
 				btn_spr.btn_pushed_tex = pushed_info["texture"]
 
-			var disabled_info := _resolve_skin_image(style.get("disabled", ""))
+			var disabled_info := _resolve_skin_image(style.get("disabled", ""), prepared)
 			if not disabled_info.is_empty():
 				btn_spr.btn_disabled_img = disabled_info["image"]
 				btn_spr.btn_disabled_tex = disabled_info["texture"]
@@ -1243,7 +1274,7 @@ class HostResourceManager extends RefCounted:
 				var spec := str(style.get(state_name, ""))
 				if spec.is_empty():
 					continue
-				var art := _resolve_skin_image(spec)
+				var art := _resolve_skin_image(spec, prepared)
 				if not art.is_empty():
 					var extras: Dictionary = btn_spr.fields.get("extra_button_image_sources", {})
 					extras[state_name] = _skin_image_descriptor(spec)
@@ -1266,10 +1297,10 @@ class HostResourceManager extends RefCounted:
 			bar_sprite.fields["scroll_style_id"] = str(bar.get("style", ""))
 			var scroll_style: Dictionary = skin_styles.get(str(bar.get("style", "")), {})
 			for state_name in ["normal", "focus", "tracking", "disabled"]:
-				var image_info := _resolve_skin_image(str(scroll_style.get("%s_bar" % state_name, "")))
+				var image_info := _resolve_skin_image(str(scroll_style.get("%s_bar" % state_name, "")), prepared)
 				if not image_info.is_empty():
 					bar_sprite.fields["scroll_%s_bar" % state_name] = image_info["texture"]
-				var column_info := _resolve_skin_image(str(scroll_style.get("%s_column" % state_name, "")))
+				var column_info := _resolve_skin_image(str(scroll_style.get("%s_column" % state_name, "")), prepared)
 				if not column_info.is_empty():
 					bar_sprite.fields["scroll_%s_column" % state_name] = column_info["texture"]
 			bar_sprite.position = Vector2i(bar.get("x", 0), bar.get("y", 0))
@@ -1308,8 +1339,8 @@ class HostResourceManager extends RefCounted:
 			parent_sprite.add_sprite(10 + slot_index, slot_page)
 		return true
 
-	func _set_form_texture(sprite: HostSprite, resource_id: String) -> bool:
-		var info := _resolve_skin_image(resource_id)
+	func _set_form_texture(sprite: HostSprite, resource_id: String, prepared: Dictionary = {}) -> bool:
+		var info := _resolve_skin_image(resource_id, prepared)
 		if info.is_empty():
 			return false
 		sprite.image = info["image"]
@@ -3768,7 +3799,37 @@ func is_file_existing(filename: String) -> bool:
 
 
 
+func _prepare_form_image_batch(sources: PackedStringArray, archive_hint: String) -> Dictionary:
+	var batch := FormImageDecodeBatch.new()
+	var seen := {}
+	for filename: String in sources:
+		if seen.size() >= FormImageDecodeBatch.MAX_JOBS:
+			break
+		var norm := _normalize_vfs_path(filename)
+		if not norm.ends_with(".eri"):
+			continue
+		# Only the first serial candidate is speculative. If probing or
+		# decoding fails the ordinary lookup and fallback order are unchanged.
+		var matches := _archive_vfs.lookup(norm, archive_hint)
+		if matches.is_empty():
+			continue
+		var candidate := matches[0]
+		var key := _vfs_cache_key(candidate)
+		if seen.has(key) or image_cache.has(key):
+			continue
+		seen[key] = true
+		var reader: NoaArchiveReader = candidate.get("reader")
+		if reader != null:
+			var cap := FormImageDecodeBatch.MAX_ENTRY_BYTES
+			batch.maybe_add(key, reader.read_stored_entry(int(candidate.get("index", -1)), cap, cap))
+	return batch.run()
+
+
 func load_image(filename: String, archive_hint: String = "") -> Dictionary:
+	return _load_image_internal(filename, archive_hint, {})
+
+
+func _load_image_internal(filename: String, archive_hint: String, prepared: Dictionary) -> Dictionary:
 	var save_image_name := filename.get_file()
 	var save_image_stem := save_image_name.get_basename().to_lower()
 	if save_image_name.get_extension().to_lower() == "dat" and save_image_stem.begins_with("save"):
@@ -3803,11 +3864,13 @@ func load_image(filename: String, archive_hint: String = "") -> Dictionary:
 			image_cache_lru.erase(cache_key)
 			image_cache_lru.append(cache_key)
 			return item.duplicate()
-		var entry_res := _read_vfs_candidate(entry)
-		if not entry_res.get("ok", false):
-			candidate_error = str(entry_res.get("error", "VFS image candidate read failed"))
-			continue
-		var dec_res := EriDecoder.decode(entry_res["data"])
+		var dec_res: Dictionary = prepared.get(cache_key, {})
+		if dec_res.is_empty():
+			var entry_res := _read_vfs_candidate(entry)
+			if not entry_res.get("ok", false):
+				candidate_error = str(entry_res.get("error", "VFS image candidate read failed"))
+				continue
+			dec_res = EriDecoder.decode(entry_res["data"])
 		if not dec_res.get("ok", false):
 			candidate_error = str(dec_res.get("error", "ERI image decode failed"))
 			continue

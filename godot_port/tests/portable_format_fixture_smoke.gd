@@ -123,6 +123,12 @@ func _check_noa_payload_reads(absolute_dir: String) -> bool:
 	if reader.read_entry(0, expected.size()).get("data", PackedByteArray()) != expected:
 		_fail("Uncompressed NOA read must return declared bytes, not stored padding")
 		return false
+	var stored := reader.read_stored_entry(0, expected.size(), payload.size())
+	if not stored.get("ok", false) or stored.get("data") != expected or stored.get("encoding") != 0 or stored.get("unpacked_size") != 7:
+		_fail("Worker-facing stored payload must retain bounds and exclude uncompressed padding")
+		return false
+	if not _read_error_contains(reader.read_stored_entry(0, expected.size(), payload.size() - 1), "存储大小超出读取上限"):
+		return false
 	if not _read_error_contains(reader.read_entry(0, expected.size() - 1), "超出读取上限"):
 		return false
 	if not _read_error_contains(reader.read_entry(1), "索引超出范围"):

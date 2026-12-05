@@ -117,6 +117,17 @@ func _read_payload_header_from(file: FileAccess, offset: int) -> Dictionary:
 
 
 func read_entry(entry_index: int, max_bytes: int = MAX_ENTRY_READ_SIZE) -> Dictionary:
+	var stored := read_stored_entry(entry_index, max_bytes, MAX_ENTRY_READ_SIZE)
+	if not stored.get("ok", false):
+		return stored
+	if stored.encoding == 0x80000010:
+		return ErisanDecoder.decode(stored.data, stored.unpacked_size)
+	return {"ok": true, "data": stored.data}
+
+
+# Exposes only a validated bounded payload; decoding and its error contract
+# remain owned by read_entry for serial callers.
+func read_stored_entry(entry_index: int, max_bytes: int, max_stored_bytes: int) -> Dictionary:
 	if not _index_ready:
 		return {"ok": false, "error": "请先成功读取归档索引。"}
 	if entry_index < 0 or entry_index >= entries.size():
@@ -146,7 +157,7 @@ func read_entry(entry_index: int, max_bytes: int = MAX_ENTRY_READ_SIZE) -> Dicti
 	var stored_size: int = header["stored_size"]
 	if encoding == 0 and stored_size < size:
 		return {"ok": false, "error": "条目数据比索引中声明的长度短。"}
-	if stored_size > MAX_ENTRY_READ_SIZE:
+	if stored_size > MAX_ENTRY_READ_SIZE or stored_size > max_stored_bytes:
 		return {"ok": false, "error": "条目存储大小超出读取上限。"}
 	# _read_payload_header_from leaves the cursor just after the header.
 	var read_size := size if encoding == 0 else stored_size
@@ -154,9 +165,7 @@ func read_entry(entry_index: int, max_bytes: int = MAX_ENTRY_READ_SIZE) -> Dicti
 	file.close()
 	if data.size() != read_size:
 		return {"ok": false, "error": "条目数据读取不完整。"}
-	if encoding == 0x80000010:
-		return ErisanDecoder.decode(data, size)
-	return {"ok": true, "data": data}
+	return {"ok": true, "data": data, "encoding": encoding, "unpacked_size": size}
 
 
 func _read_directory_section(file: FileAccess, section_base: int, data_offset: int, section_end: int) -> bool:
