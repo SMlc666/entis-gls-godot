@@ -1,7 +1,7 @@
 cmake_minimum_required(VERSION 3.18)
 project(yzk_codec LANGUAGES CXX)
 
-# The independent legacy witnesses qualify these two kernels on native
+# The independent legacy witnesses qualify these kernels on native
 # Linux x86-64. A target/ISA check avoids changing the scalar fallback for
 # cross-builds, Android, AArch64, or a compiler with SSE2 disabled.
 set(_yzk_mei_linux_sse2_default OFF)
@@ -22,7 +22,8 @@ option(YZK_CODEC_EXPERIMENTAL_MEI_IDCT "Exact sparse and native SIMD MEI IDCT"
   "${_yzk_mei_linux_sse2_default}")
 option(YZK_CODEC_EXPERIMENTAL_MEI_FILTER "Rolling-row exact MEI loop filter"
   "${_yzk_mei_linux_sse2_default}")
-option(YZK_CODEC_EXPERIMENTAL_MEI_PREDICTION "Native MEI prediction and immutable borrowed references (developer parity gate)" OFF)
+option(YZK_CODEC_EXPERIMENTAL_MEI_PREDICTION "Exact native MEI motion prediction and immutable borrowed references"
+  "${_yzk_mei_linux_sse2_default}")
 
 # Fetch the BSD-3-Clause header-only backend only for explicit opt-in. An
 # unbuilt SOURCE_SUBDIR makes this a source dependency, not a nested CMake

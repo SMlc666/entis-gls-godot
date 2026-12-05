@@ -604,7 +604,7 @@ Result<DecodedMeiFrame> decode_frame(ByteView payload, std::size_t width, std::s
     ByteView next_pixels = allow_bidir ? next : ByteView{};
 #if !defined(YZK_CODEC_EXPERIMENTAL_MEI_PREDICTION)
     // Preserve the baseline ownership and allocation envelope on the
-    // default path. The experimental path only borrows for this call.
+    // portable path. Native prediction only borrows for this call.
     std::vector<std::uint8_t> previous_copy, next_copy;
     if (differential) {
         previous_copy.assign(previous.data, previous.data + previous.size);

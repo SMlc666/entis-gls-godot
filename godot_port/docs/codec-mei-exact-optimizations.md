@@ -1,17 +1,16 @@
 # MEI exact-kernel candidate
 
 On a fresh **native Linux x86-64** build where the compiler exposes SSE2,
-the IDCT and rolling-row filter options default ON. All other targets
-(including Android, AArch64, cross-builds, and toolchains without SSE2)
-default to the original scalar codec. Motion prediction SIMD and borrowed
-reference surfaces remain opt-in; playback does not start macroblock
-workers by default on any target. Existing CMake cache selections are kept.
+the IDCT, rolling-row filter, and motion prediction/borrowed references
+options default ON. All other targets (including Android, AArch64, cross-builds,
+and toolchains without SSE2) keep the scalar defaults. This adds no thread
+and does not enable xsimd. Existing CMake cache selections are kept.
 
-To opt out on Linux x86-64, configure with
+Set `-DYZK_CODEC_EXPERIMENTAL_MEI_PREDICTION=OFF` to use scalar motion and
+copied references. IDCT and filter opt-outs are independent:
 `-DYZK_CODEC_EXPERIMENTAL_MEI_IDCT=OFF -DYZK_CODEC_EXPERIMENTAL_MEI_FILTER=OFF`.
-No compiler-wide ISA flags are added. The scoped default covers those two
-output-exact decoder kernels, not the original SDK's other format variants
-or physical Android performance.
+No compiler-wide ISA flags are added. This scoped default does not change
+other SDK profiles or qualify Android performance.
 
 - `-DYZK_CODEC_EXPERIMENTAL_MEI_IDCT=ON`: perform exact DC-only inverse transform
   when every dequantized AC coefficient is zero. The IDCT programs use SSE2 on
@@ -135,8 +134,8 @@ and AArch64 NEON are enabled only when the compiler already targets them;
 the option does not add CPU flags or substitute an untested wider backend.
 
 The signed IDCT still uses its existing widened/saturating exact kernels.
-Changing the byte backend does not qualify an alternative IDCT, enable
-motion prediction by default, or enable additional macroblock workers.
+Changing the byte backend does not qualify an alternative IDCT, change the
+selected motion prediction policy, or enable additional macroblock workers.
 
 
 ## Opt-in caller-owned adaptive tile scheduling
@@ -157,3 +156,23 @@ pictures, lease contention, and 64 repeated exact disjoint dispatches.
 The licensed-stream probe compares serial and adaptive modes per frame and
 reports separate median and p95 decoder times, excluding input and hashing;
 it is not an end-to-end playback, power, or frame-pacing test.
+
+
+## Linux x86-64 motion default evidence
+
+The optional intrinsic and xsimd byte backends, with IDCT and rolling
+filter enabled, both match the independent Windows legacy decoder on
+2,519 display and reference RGB pairs for each of default, no-filter and
+forced-filter playback. They also match all 23 original reference pairs
+for the independently authored local-filter case. Against the scalar
+port, all 2,520 active RGBA pairs and the 48-picture local-case prefix
+for each tested flag are bit-exact. See the format audit for coverage
+limits; this is not independent parity for every SDK profile.
+
+In four order-alternating trials pinned to one shared-cloud logical CPU,
+the exact native motion plus immutable views reduced summed decoder
+time on the first 276 timed opening pictures: paired median speedup
+1.22× at default (range 1.11–1.32×) and 1.10× with forced filtering
+(range 0.96–1.16×). The p95 for default P pictures varied with load. The
+xsimd implementation was not uniformly faster than the intrinsic
+baseline, so it remains opt-in. These are not frame pacing or GPU results.
