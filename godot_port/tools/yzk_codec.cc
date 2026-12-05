@@ -509,6 +509,7 @@ static Dictionary pack_mei_open(const codec::MeiIndexMetadata &index, const Pack
     }
     result["video_frame_info"] = frame_info;
     result["duration_ms"] = static_cast<int64_t>(duration_ms);
+    result["video_has_alpha"] = index.video_has_alpha;
     result["sample_count_per_channel"] = static_cast<int64_t>(declared_samples);
     result["channels"] = static_cast<int64_t>(channels);
     result["sample_rate"] = static_cast<int64_t>(sample_rate);

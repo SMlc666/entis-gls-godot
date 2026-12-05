@@ -29,6 +29,33 @@ constexpr std::int16_t dequantize(std::int8_t coefficient, std::uint8_t quantize
     return static_cast<std::int16_t>(floor_shift(word, right_shift));
 }
 
+// Non-six-block layouts enter the general 486 quantizer setup even on XMM.
+// The resulting signed-low-word product is shifted by a fixed three
+// (the legacy x8 scale), instead of splitting the scale as for 4:1:1.
+constexpr std::int16_t dequantize_general(std::int8_t coefficient, std::uint8_t quantizer,
+    std::int8_t operation) {
+    const int exponent = static_cast<int>(floor_shift(operation, 1)) + 3;
+    const bool odd = (static_cast<std::uint8_t>(operation) & 1U) != 0;
+    std::uint32_t weight = static_cast<std::uint32_t>(quantizer) + 1U;
+    if (exponent < 0) {
+        if (odd) weight += weight >> 1;
+        weight >>= static_cast<unsigned>(-exponent) & 31U;
+    } else {
+        weight <<= static_cast<unsigned>(exponent) & 31U;
+        if (odd) {
+            const auto signed_weight = weight < 0x80000000U
+                ? static_cast<std::int64_t>(weight)
+                : static_cast<std::int64_t>(weight) - (std::int64_t{1} << 32);
+            weight += static_cast<std::uint32_t>(floor_shift(signed_weight, 1));
+        }
+    }
+    const auto product = static_cast<std::uint16_t>(
+        static_cast<std::int32_t>(coefficient) * static_cast<std::uint16_t>(weight));
+    const auto word = product < 32768U ? static_cast<std::int32_t>(product)
+        : static_cast<std::int32_t>(product) - 65536;
+    return static_cast<std::int16_t>(floor_shift(word, 3));
+}
+
 // PAVGB rounds up. Chroma uses the same rule in the signed domain.
 constexpr int average_pixels(int a, int b) {
     return (a + b + 1) / 2;

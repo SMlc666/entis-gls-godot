@@ -106,7 +106,7 @@ bool mei_gamma_bytes(MeiBitReader &bits, size_t count, std::vector<int8_t> &deco
 }
 
 bool decode_mei_i_frame_coefficients(const uint8_t *frame, size_t frame_size,
-    size_t width, size_t height, std::vector<int8_t> &coefficients,
+    size_t width, size_t height, size_t blocks_per_macroblock, std::vector<int8_t> &coefficients,
     std::array<uint8_t, 128> &quantization, std::vector<int8_t> &operations,
     std::vector<int8_t> &motion_flags, std::vector<int8_t> &motion_vectors,
     std::string &error) {
@@ -124,11 +124,12 @@ bool decode_mei_i_frame_coefficients(const uint8_t *frame, size_t frame_size,
     }
     const size_t block_width = (width + 15) / 16;
     const size_t block_height = (height + 15) / 16;
-    if (block_width > SIZE_MAX / block_height / 384) {
+    const size_t coefficients_per_macroblock = blocks_per_macroblock * 64;
+    if (block_width > SIZE_MAX / block_height / coefficients_per_macroblock) {
         error = "First MEI frame coefficient count exceeds bounds.";
         return false;
     }
-    const size_t total = block_width * block_height * 384;
+    const size_t total = block_width * block_height * coefficients_per_macroblock;
     HuffmanTree initial_tree;
     for (uint8_t &item : quantization) {
         int symbol = 0;
@@ -186,17 +187,26 @@ void mei_filter_421_region(std::vector<uint8_t> &rgba, size_t image_width,
     const auto source_offset = [=](size_t x, size_t y, size_t channel) {
         return ((y_begin + y) * image_width + x_begin + x) * 4 + channel;
     };
+    // The vendor dispatches the 486 byte-average path for odd canvas
+    // widths, even when the CPU has SSE. This applies to local regions
+    // as well: it selects the filter before splitting the canvas.
+    const bool round_up = (image_width & 1U) == 0;
+    const auto average = [round_up](int a, int b) {
+        return (a + b + (round_up ? 1 : 0)) / 2;
+    };
+    // The 486 horizontal tail stores the retained penultimate sample.
+    const size_t last_source_x = region_width - (round_up ? 1 : 2);
     for (size_t y = 0; y < region_height; ++y) {
         for (size_t channel = 0; channel < 4; ++channel) {
             horizontal[(y * region_width) * 4 + channel] = rgba[source_offset(0, y, channel)];
             horizontal[(y * region_width + region_width - 1) * 4 + channel]
-                = rgba[source_offset(region_width - 1, y, channel)];
+                = rgba[source_offset(last_source_x, y, channel)];
             for (size_t x = 1; x + 1 < region_width; ++x) {
-                const int neighbors = yzk::mei_legacy::average_pixels(
+                const int neighbors = average(
                     rgba[source_offset(x - 1, y, channel)],
                     rgba[source_offset(x + 1, y, channel)]);
                 horizontal[(y * region_width + x) * 4 + channel]
-                    = static_cast<uint8_t>(yzk::mei_legacy::average_pixels(
+                    = static_cast<uint8_t>(average(
                         rgba[source_offset(x, y, channel)], neighbors));
             }
         }
@@ -205,10 +215,10 @@ void mei_filter_421_region(std::vector<uint8_t> &rgba, size_t image_width,
         for (size_t x = 0; x < region_width; ++x) {
             for (size_t channel = 0; channel < 4; ++channel) {
                 const size_t dst = source_offset(x, y, channel);
-                const int neighbors = yzk::mei_legacy::average_pixels(
+                const int neighbors = average(
                     horizontal[((y - 1) * region_width + x) * 4 + channel],
                     horizontal[((y + 1) * region_width + x) * 4 + channel]);
-                rgba[dst] = static_cast<uint8_t>(yzk::mei_legacy::average_pixels(
+                rgba[dst] = static_cast<uint8_t>(average(
                     horizontal[(y * region_width + x) * 4 + channel], neighbors));
             }
         }
@@ -254,7 +264,7 @@ void mei_apply_local_loop_filter_421(std::vector<uint8_t> &rgba,
     }
 }
 
-bool reconstruct_mei_frame_pixels(size_t width, size_t height,
+bool reconstruct_mei_frame_pixels(size_t width, size_t height, MeiChromaSampling chroma, bool alpha,
     const std::vector<int8_t> &coefficients,
     const std::array<uint8_t, 128> &quantization,
     const std::vector<int8_t> &operations, std::vector<uint8_t> &rgba,
@@ -269,7 +279,10 @@ bool reconstruct_mei_frame_pixels(size_t width, size_t height,
     std::vector<uint8_t> *reference_rgba = nullptr) {
     const size_t block_width = (width + 15) / 16;
     const size_t block_height = (height + 15) / 16;
-    if (coefficients.size() != block_width * block_height * 384
+    const size_t blocks_per_macroblock = mei_blocks_per_macroblock(chroma, alpha);
+    const bool full_chroma = chroma == MeiChromaSampling::yuv444;
+    const size_t alpha_block_offset = full_chroma ? 12 : 6;
+    if (coefficients.size() != block_width * block_height * blocks_per_macroblock * 64
         || operations.size() != block_width * block_height * 2) {
         error = "MEI frame reconstruction buffers have invalid dimensions.";
         return false;
@@ -297,9 +310,9 @@ bool reconstruct_mei_frame_pixels(size_t width, size_t height,
         {16385,-16069,15137,-13623,11585,-9102,6271,-3196}
     };
     rgba.assign(width * height * 4, differential ? 0 : 255);
-    std::array<std::array<int8_t, kBlockArea>, 6> spatial{};
-    std::array<std::array<int16_t, kBlockArea>, 6> spectrum{};
-    std::array<std::array<int16_t, kBlockArea>, 6> horizontal{};
+    std::array<std::array<int8_t, kBlockArea>, 16> spatial{};
+    std::array<std::array<int16_t, kBlockArea>, 16> spectrum{};
+    std::array<std::array<int16_t, kBlockArea>, 16> horizontal{};
     minimum_luma = 255;
     maximum_luma = 0;
     std::vector<int32_t> cumulative_vectors;
@@ -331,7 +344,7 @@ bool reconstruct_mei_frame_pixels(size_t width, size_t height,
     for (size_t by = 0; by < block_height; ++by) {
         for (size_t bx = 0; bx < block_width; ++bx) {
             const size_t macroblock = by * block_width + bx;
-            const size_t coefficient_base = macroblock * 384;
+            const size_t coefficient_base = macroblock * blocks_per_macroblock * kBlockArea;
             if (differential) {
                 const int reference_mode = (*motion_flags)[macroblock];
                 if ((reference_mode == 2 || reference_mode == -1) && !allow_bidirectional) {
@@ -405,15 +418,18 @@ bool reconstruct_mei_frame_pixels(size_t width, size_t height,
                             else if (reference_mode == -1)
                                 rgba[dst_pixel + channel] = static_cast<uint8_t>(next_value);
                             else
-                                rgba[dst_pixel + channel] = channel == 3 ? 255 : 0;
+                                rgba[dst_pixel + channel] = channel == 3 && !alpha ? 255 : 0;
                         }
                     }
                 }
             }
-            for (size_t block = 0; block < 6; ++block) {
-                const size_t operation_index = macroblock * 2 + (block >= 4 ? 1 : 0);
+            for (size_t block = 0; block < blocks_per_macroblock; ++block) {
+                const bool alpha_block = alpha && block >= alpha_block_offset;
+                const bool unsigned_intra = (block < 4 || alpha_block) && !differential;
+                const bool chroma_block = block >= 4 && !alpha_block;
+                const size_t operation_index = macroblock * 2 + (chroma_block ? 1 : 0);
                 const int8_t operation = operations[operation_index];
-                const size_t quant_base = block < 4 ? 0 : 64;
+                const size_t quant_base = chroma_block ? 64 : 0;
                 spectrum[block].fill(0);
                 static constexpr int zigzag[64] = {
                     0,1,8,16,9,2,3,10,17,24,32,25,18,11,4,5,
@@ -422,15 +438,18 @@ bool reconstruct_mei_frame_pixels(size_t width, size_t height,
                     58,59,52,45,38,31,39,46,53,60,61,54,47,55,62,63
                 };
                 for (size_t index = 0; index < kBlockArea; ++index) {
-                    // ERI's 4:1:1 stream interleaves the six blocks at each
-                    // coefficient position: Y0,Y1,Y2,Y3,U,V, then the next
-                    // zigzag position. The four Y blocks delta-code their DC
-                    // terms against Y0's DC.
-                    int8_t coefficient = coefficients[coefficient_base + index * 6 + block];
-                    if (block > 0 && block < 4 && index == 0)
-                        coefficient = yzk::wrap_s8(coefficient + coefficients[coefficient_base]);
-                    spectrum[block][zigzag[index]] = yzk::mei_legacy::dequantize(
-                        coefficient, quantization[quant_base + index], operation);
+                    // Each zigzag coefficient is interleaved across all
+                    // subblocks. For each four-block plane, its first DC
+                    // predicts the three remaining DCs modulo signed octet.
+                    int8_t coefficient = coefficients[coefficient_base + index * blocks_per_macroblock + block];
+                    if (index == 0) {
+                        const size_t dc_anchor = alpha_block ? alpha_block_offset : block & ~size_t{3};
+                        if (block != dc_anchor && (full_chroma || block < 4 || alpha_block))
+                            coefficient = yzk::wrap_s8(coefficient + coefficients[coefficient_base + dc_anchor]);
+                    }
+                    spectrum[block][zigzag[index]] = (full_chroma || alpha)
+                        ? yzk::mei_legacy::dequantize_general(coefficient, quantization[quant_base + index], operation)
+                        : yzk::mei_legacy::dequantize(coefficient, quantization[quant_base + index], operation);
                 }
                 // Preserve the Entis integer IDCT's asymmetric pass shifts:
                 // the row pass shifts by 14 and the column pass by 16. Their
@@ -452,14 +471,14 @@ bool reconstruct_mei_frame_pixels(size_t width, size_t height,
                             sum += static_cast<int64_t>(horizontal[block][frequency * 8 + x])
                                 * idct_matrix[y][frequency];
                         const int value = yzk::clamp_s16(yzk::floor_shift(sum, 16));
-                        spatial[block][y * 8 + x] = block < 4 && !differential
+                        spatial[block][y * 8 + x] = unsigned_intra
                             ? yzk::wrap_s8(mei_clamp_byte(value))
                             : static_cast<int8_t>(std::clamp(value, -128, 127));
                     }
                 }
             }
-            // The legacy 4:1:1 profile interpolates signed chroma on its
-            // 8x8 tiles before RGBA destination packing.
+            // Only the 4:1:1 profile interpolates signed chroma. 4:4:4
+            // takes each chroma sample directly from its matching 8x8 tile.
             for (size_t local_y = 0; local_y < 16; ++local_y) {
                 const size_t y_block = local_y / 8;
                 const size_t y_in_block = local_y % 8;
@@ -470,12 +489,25 @@ bool reconstruct_mei_frame_pixels(size_t width, size_t height,
                     const int y_value = differential
                         ? static_cast<int>(spatial[y_index][y_in_block * 8 + x_in_block])
                         : static_cast<int>(static_cast<uint8_t>(spatial[y_index][y_in_block * 8 + x_in_block]));
-                    const int u = yzk::mei_legacy::upsample_chroma(spatial[4], local_x, local_y);
-                    const int v = yzk::mei_legacy::upsample_chroma(spatial[5], local_x, local_y);
-                    const auto rgb = yzk::mei_legacy::convert_rgb(y_value, u, v);
+                    const size_t pos = y_in_block * 8 + x_in_block;
+                    const int u = full_chroma ? spatial[4 + y_index][pos]
+                        : yzk::mei_legacy::upsample_chroma(spatial[4], local_x, local_y);
+                    const int v = full_chroma ? spatial[8 + y_index][pos]
+                        : yzk::mei_legacy::upsample_chroma(spatial[5], local_x, local_y);
+                    const size_t x = bx * 16 + local_x;
+                    const bool delta_tail = differential && x >= (width & ~size_t{3});
+                    // The vendor's 1–3 pixel tail converts luma as unsigned,
+                    // saturates RGB to bytes, then reinterprets those bytes
+                    // as signed residuals before AddImage doubles them.
+                    auto rgb = yzk::mei_legacy::convert_rgb(
+                        delta_tail ? static_cast<uint8_t>(y_value) : y_value, u, v);
+                    if (delta_tail) {
+                        rgb.red = yzk::wrap_s8(mei_clamp_byte(rgb.red));
+                        rgb.green = yzk::wrap_s8(mei_clamp_byte(rgb.green));
+                        rgb.blue = yzk::wrap_s8(mei_clamp_byte(rgb.blue));
+                    }
                     minimum_luma = std::min(minimum_luma, y_value);
                     maximum_luma = std::max(maximum_luma, y_value);
-                    const size_t x = bx * 16 + local_x;
                     const size_t y = by * 16 + local_y;
                     if (x >= width || y >= height) continue;
                     const size_t pixel = (y * width + x) * 4;
@@ -485,11 +517,13 @@ bool reconstruct_mei_frame_pixels(size_t width, size_t height,
                         rgba[pixel] = mei_clamp_byte(static_cast<int>(rgba[pixel]) + 2 * rgb.red);
                         rgba[pixel + 1] = mei_clamp_byte(static_cast<int>(rgba[pixel + 1]) + 2 * rgb.green);
                         rgba[pixel + 2] = mei_clamp_byte(static_cast<int>(rgba[pixel + 2]) + 2 * rgb.blue);
-                        rgba[pixel + 3] = 255;
+                        rgba[pixel + 3] = alpha ? mei_clamp_byte(
+                            static_cast<int>(rgba[pixel + 3]) + 2 * spatial[alpha_block_offset + y_index][pos]) : 255;
                     } else {
                         rgba[pixel] = mei_clamp_byte(rgb.red);
                         rgba[pixel + 1] = mei_clamp_byte(rgb.green);
                         rgba[pixel + 2] = mei_clamp_byte(rgb.blue);
+                        if (alpha) rgba[pixel + 3] = static_cast<uint8_t>(spatial[alpha_block_offset + y_index][pos]);
                     }
                 }
             }
@@ -523,6 +557,9 @@ Result<DecodedMeiFrame> decode_frame(ByteView payload, std::size_t width, std::s
         (!differential ? record.record_type != "ImageFrm"
             : (record.record_type != "DiffeFrm" || (record.picture_type != 'P' && !allow_bidir))))
         return {{}, {ErrorCode::invalid_input, "MEI frame type and container record do not agree."}};
+    const size_t blocks_per_macroblock = mei_blocks_per_macroblock(record.chroma, record.video_has_alpha);
+    if (blocks_per_macroblock == 0)
+        return {{}, {ErrorCode::unsupported, "Unsupported MEI DCT chroma layout."}};
     const auto pixel_bytes = width * height * 4;
     if (differential && (!previous.data || previous.size != pixel_bytes))
         return {{}, {ErrorCode::invalid_input, "Previous MEI reference frame has invalid dimensions."}};
@@ -533,7 +570,7 @@ Result<DecodedMeiFrame> decode_frame(ByteView payload, std::size_t width, std::s
     // retained the tighter whole-session calculation (includes compressed
     // movie and metadata) in its owning adapter.
     const std::uint64_t coefficient_bytes = static_cast<std::uint64_t>((width + 15) / 16)
-        * ((height + 15) / 16) * 384;
+        * ((height + 15) / 16) * blocks_per_macroblock * 64;
     const std::uint64_t frame_live = payload.size
         + static_cast<std::uint64_t>(pixel_bytes) * (initial_preview ? 6 : 12)
         + coefficient_bytes * 4 + (initial_preview ? 0 : 2ULL * 1024ULL * 1024ULL)
@@ -546,7 +583,7 @@ Result<DecodedMeiFrame> decode_frame(ByteView payload, std::size_t width, std::s
     std::array<std::uint8_t, 128> quantization{};
     std::string error;
     output.entropy_decoded = decode_mei_i_frame_coefficients(payload.data, payload.size, width, height,
-        output.coefficients, quantization, operations, motion_flags, motion_vectors, error);
+        blocks_per_macroblock, output.coefficients, quantization, operations, motion_flags, motion_vectors, error);
     if (!output.entropy_decoded)
         return {std::move(output), {ErrorCode::invalid_input, error.c_str()}};
 
@@ -555,7 +592,8 @@ Result<DecodedMeiFrame> decode_frame(ByteView payload, std::size_t width, std::s
     std::vector<std::uint8_t> previous_copy, next_copy;
     if (differential) previous_copy.assign(previous.data, previous.data + previous.size);
     if (allow_bidir) next_copy.assign(next.data, next.data + next.size);
-    const bool reconstructed = reconstruct_mei_frame_pixels(width, height, output.coefficients,
+    const bool reconstructed = reconstruct_mei_frame_pixels(width, height, record.chroma, record.video_has_alpha,
+        output.coefficients,
         quantization, operations, output.rgba, output.minimum_luma, output.maximum_luma, error,
         differential, differential ? &previous_copy : nullptr, differential ? &motion_flags : nullptr,
         differential ? &motion_vectors : nullptr, allow_bidir ? &next_copy : nullptr, allow_bidir,

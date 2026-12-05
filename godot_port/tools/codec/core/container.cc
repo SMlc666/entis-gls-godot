@@ -310,6 +310,8 @@ bool validate_mei_size(
     size_t &width,
     size_t &height,
     std::vector<MeiFrameRecord> &frame_records,
+    MeiChromaSampling &chroma,
+    bool &video_has_alpha,
     uint32_t &declared_frames,
     uint32_t &duration_ms,
     uint32_t &declared_samples,
@@ -354,21 +356,24 @@ bool validate_mei_size(
         return false;
     }
     const uint8_t *image = data + image_info->offset;
-    // Limit legacy XMM reconstruction to the no-alpha 8x8 DCT 4:1:1
-    // layout that it implements. For 0x28 frames, Entis declares Gamma
-    // in ImageInf even though the frame uses ERINA for its coefficients.
+    // Qualify the 8x8 DCT layouts independently. For 0x28
+    // frames, Entis declares Gamma in ImageInf even though the frame
+    // uses ERINA for its coefficients.
     // The actual frame entropy format is checked separately.
     constexpr uint32_t kDctEri = 1;
     constexpr uint32_t kRunLengthGamma = 0xffffffffU;
     constexpr uint32_t kRgbImage = 1;
-    constexpr uint32_t kYuv411 = 0x00040101;
+    constexpr uint32_t kRgbaImage = 0x04000001;
     constexpr uint32_t kDctBlockDegree = 3;
+    const uint32_t format = read_u32_le(image + 12);
     const uint32_t bits_per_pixel = read_u32_le(image + 24);
+    video_has_alpha = format == kRgbaImage;
+    chroma = static_cast<MeiChromaSampling>(read_u32_le(image + 32));
     if (read_u32_le(image + 4) != kDctEri || read_u32_le(image + 8) != kRunLengthGamma
-        || read_u32_le(image + 12) != kRgbImage
-        || (bits_per_pixel != 24 && bits_per_pixel != 32)
-        || read_u32_le(image + 32) != kYuv411 || read_u32_le(image + 52) != kDctBlockDegree) {
-        error = "MEI image uses an unsupported profile (expected legacy 8x8 DCT 4:1:1 color).";
+        || (format != kRgbImage && format != kRgbaImage)
+        || (video_has_alpha ? bits_per_pixel != 32 : (bits_per_pixel != 24 && bits_per_pixel != 32))
+        || mei_blocks_per_macroblock(chroma, video_has_alpha) == 0 || read_u32_le(image + 52) != kDctBlockDegree) {
+        error = "MEI image uses an unsupported profile (expected legacy 8x8 DCT RGB/RGBA 4:1:1 or 4:4:4).";
         return false;
     }
     const int64_t width_signed = read_s32_le(image + 16);
@@ -418,6 +423,8 @@ bool validate_mei_size(
         record.operation_flags = frame[1];
         record.encode_type = frame[2];
         record.bit_count = frame[3];
+        record.chroma = chroma;
+        record.video_has_alpha = video_has_alpha;
         record.picture_type = section.name == "ImageFrm"
             ? 'I' : ((frame[1] & 0x02) != 0 ? 'B' : 'P');
         frame_records.push_back(std::move(record));
@@ -477,7 +484,7 @@ Result<MeiIndexMetadata> inspect_mei(ByteView input) noexcept try {
         return {{}, {ErrorCode::invalid_input, "MEI input size is outside the supported bounds."}};
     MeiIndexMetadata index;
     const char *error = nullptr;
-    if (!validate_mei_size(input.data, input.size, error, index.width, index.height, index.frames,
+    if (!validate_mei_size(input.data, input.size, error, index.width, index.height, index.frames, index.chroma, index.video_has_alpha,
             index.declared_frames, index.duration_ms, index.declared_samples, index.channels,
             index.sample_rate, index.bits_per_sample, index.audio_estimate,
             index.metadata_estimate_bytes))
