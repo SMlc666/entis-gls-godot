@@ -75,3 +75,14 @@ test needs to build a PCK or save fixture state. Keep originals read-only.
   filter profiles and authored seeks. Use `--packed SDK_CLIP` for an audible
   PCK path. `native_lot_pcm_stream_smoke.gd` additionally checks complete
   decoded PCM, exact seeks, admission and retirement.
+
+
+### Startup on a coarse mixer
+
+The producer may use the driver's reported output latency once, at PCM epoch
+creation, as a bounded priming hint. The existing startup floor remains
+unchanged for a small or absent hint. The hint never changes the physical
+ring capacity, seek target, transport sample count or presentation clock.
+The running mixer still adapts from real dequeues and underruns. This avoids
+losing the first batch merely to learn the size of a coarse callback; it does
+not reduce that backend's video presentation quantum.

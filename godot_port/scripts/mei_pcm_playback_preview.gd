@@ -165,7 +165,11 @@ func request_seek(target: int, end_sample := -1) -> bool:
 
 func _prepare_epoch(target: int, end: int) -> bool:
 	epoch += 1
-	if not sink.configure(_player, epoch, rate, channels, target, end):
+	# Read once per PCM epoch, not on the engine tick. Start safely when
+	# the driver advertises a large buffer, without bending source time.
+	var latency := AudioServer.get_output_latency()
+	var latency_ms := ceili(clampf(latency, 0.0, 0.5) * 1000.0) if is_finite(latency) else 0
+	if not sink.configure(_player, epoch, rate, channels, target, end, Sink.DEFAULT_RING_SECONDS, latency_ms):
 		_set_failure(sink.failure)
 		return false
 	if target == end:

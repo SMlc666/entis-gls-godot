@@ -48,6 +48,26 @@ func _deterministic_windows() -> bool:
 	return policy.low < policy.high and policy.high == CAPACITY
 
 
+func _driver_hint() -> bool:
+	var policy := Sink.RefillWatermarks.new()
+	policy.configure(RATE, CAPACITY, Sink.MAX_TRANSFER_FRAMES, 35)
+	if Vector2i(policy.low, policy.high) != Vector2i(3087, 5292):
+		return false
+	policy.configure(RATE, CAPACITY, Sink.MAX_TRANSFER_FRAMES, 205)
+	# The first callback can retire more than the default reserve.
+	var seeded := Vector2i(policy.low, policy.high)
+	if seeded != Vector2i(10143, 12348) or seeded.x <= 8192:
+		return false
+	policy.observe_dequeued(8192)
+	if policy.low <= seeded.x or policy.high != CAPACITY:
+		return false
+	policy.configure(RATE, CAPACITY, Sink.MAX_TRANSFER_FRAMES, 10000)
+	if policy.high != CAPACITY or policy.low >= policy.high:
+		return false
+	policy.configure(RATE, CAPACITY, Sink.MAX_TRANSFER_FRAMES, -1)
+	return Vector2i(policy.low, policy.high) == Vector2i(3087, 5292)
+
+
 func _samples(first: int, count: int) -> PackedByteArray:
 	var pcm := PackedByteArray()
 	pcm.resize(count * 2)
@@ -140,11 +160,13 @@ func _run() -> void:
 	var player := AudioStreamPlayer.new()
 	root.add_child(player)
 	var sink := Sink.new()
-	var policy_ok := _deterministic_windows()
+	var policy_ok := _deterministic_windows() and _driver_hint()
 	var mixer_ok := await _mixer(player, sink)
 	sink.close()
 	player.queue_free()
 	await create_timer(0.1).timeout
-	if not policy_ok or not mixer_ok:
+	if policy_ok and mixer_ok:
+		print("PASS bounded PCM driver priming and adaptive watermarks")
+	else:
 		printerr("FAIL bounded adaptive watermarks: policy=%s mixer=%s" % [policy_ok, mixer_ok])
 	quit(0 if policy_ok and mixer_ok else 1)

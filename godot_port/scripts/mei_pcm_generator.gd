@@ -1,8 +1,8 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 extends RefCounted
-## Experimental main-thread sink for the neutral PCM reader. This is not the
-## application's default audio path. Phase is driven by source samples actually
-## dequeued, not Godot's generator time (which includes underrun zero fill).
+## Main-thread sink for the bounded native PCM reader. Phase is driven
+## by source samples actually dequeued, not Godot's generator time
+## (which includes underrun zero fill).
 
 enum State { CLOSED, PRIMING, PLAYING, PAUSED, STARVED, ENDED, FAILED }
 enum Submit { ACCEPTED, BACK_PRESSURE, STALE, FAILED }
@@ -20,7 +20,8 @@ class PrimedStream extends AudioStream:
 
 # Mixer-only pacing: the sampled amount dequeued between engine ticks can
 # widen the next refill/resume window. The physical ring and memory charge
-# never change during an epoch. No wall time or submitted PCM drives tuning.
+# never change during an epoch. A one-time driver buffer hint can seed
+# priming; only dequeue/underrun observations tune it while running.
 class RefillWatermarks:
 	const BASE_LOW_MS := 70
 	const HIGH_GAP_MS := 50
@@ -28,6 +29,7 @@ class RefillWatermarks:
 	const STARVATION_STEP_MS := 35
 	const STABLE_DECAY_MS := 15
 	const STABLE_SOURCE_SECONDS := 3
+	const MAX_STARTUP_HINT_MS := 500
 
 	var low := 0
 	var high := 0
@@ -46,7 +48,7 @@ class RefillWatermarks:
 	func _frames_for_ms(ms: int) -> int:
 		return (_rate * ms + 999) / 1000
 
-	func configure(rate: int, capacity: int, packet_frames: int) -> void:
+	func configure(rate: int, capacity: int, packet_frames: int, driver_latency_ms := 0) -> void:
 		_rate = rate
 		_cap = capacity
 		# A detached loop primer can hold one full ordinary packet beyond
@@ -56,7 +58,11 @@ class RefillWatermarks:
 		_margin = _frames_for_ms(JITTER_MARGIN_MS)
 		_starvation_step = _frames_for_ms(STARVATION_STEP_MS)
 		_decay_step = _frames_for_ms(STABLE_DECAY_MS)
-		_extra = 0
+		# A coarse backend can take more than the default start reserve
+		# in its very first callback. Do not require a lost packet just
+		# to learn its scale. The latency hint is not a clock reading.
+		var hinted := _frames_for_ms(clampi(driver_latency_ms, 0, MAX_STARTUP_HINT_MS) + JITTER_MARGIN_MS)
+		_extra = clampi(hinted - _floor, 0, _cap - _gap - _floor)
 		_stable_samples = 0
 		_filling = true
 		_publish()
@@ -125,6 +131,7 @@ var _watermarks := RefillWatermarks.new()
 
 # Caps only the transient main-thread float packet. The Godot ring has its
 # own independently bounded capacity, and retains no old-generation data.
+const DEFAULT_RING_SECONDS := 0.25
 const MAX_TRANSFER_FRAMES := 2048
 const MAX_SHORT_LOOP_FRAMES := 8192
 const MAX_SHORT_LOOP_RAW_BYTES := 32 * 1024
@@ -136,7 +143,7 @@ static func can_append_transport(submitted: int, count: int) -> bool:
 
 
 func configure(player: AudioStreamPlayer, epoch: int, rate: int, channels_count: int,
-		start_frame: int, final_frame: int, ring_seconds: float = 0.25) -> bool:
+		start_frame: int, final_frame: int, ring_seconds: float = DEFAULT_RING_SECONDS, driver_latency_ms := 0) -> bool:
 	if player == null or epoch <= generation or rate < 8000 or rate > 192000 or channels_count not in [1, 2] or start_frame < 0 or final_frame < start_frame:
 		return false
 	if not is_finite(ring_seconds) or ring_seconds < 0.125 or ring_seconds > 0.5:
@@ -176,7 +183,7 @@ func configure(player: AudioStreamPlayer, epoch: int, rate: int, channels_count:
 	if _capacity < MAX_TRANSFER_FRAMES or _capacity > 131_072:
 		_set_failure("Generator ring capacity is outside the supported bounds")
 		return false
-	_watermarks.configure(rate, _capacity, MAX_TRANSFER_FRAMES)
+	_watermarks.configure(rate, _capacity, MAX_TRANSFER_FRAMES, driver_latency_ms)
 	state = State.PRIMING if final_frame > start_frame else State.ENDED
 	return true
 
