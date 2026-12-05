@@ -3988,17 +3988,17 @@ func get_save_path(filename: String) -> String:
 
 
 func get_thumbnail_path(filename: String) -> String:
-	var save_path := get_save_path(filename)
-	var thumbnail_document := _read_thumbnail_document(save_path)
-	if thumbnail_document.get("ok", false):
-		var document: Dictionary = thumbnail_document["document"]
-		if document.has("thumbnail_file"):
-			var referenced_file := str(document.get("thumbnail_file", ""))
-			if referenced_file.is_empty():
-				return ""
-			if not _is_safe_thumbnail_filename(referenced_file):
-				return ""
-			return save_dir.path_join(referenced_file)
+	var thumbnail_document := _read_thumbnail_document(get_save_path(filename))
+	var document: Dictionary = thumbnail_document["document"] if thumbnail_document.get("ok", false) else {}
+	return _thumbnail_path_in_document(filename, document)
+
+
+func _thumbnail_path_in_document(filename: String, document: Dictionary) -> String:
+	if document.has("thumbnail_file"):
+		var referenced_file := str(document.get("thumbnail_file", ""))
+		if referenced_file.is_empty() or not _is_safe_thumbnail_filename(referenced_file):
+			return ""
+		return save_dir.path_join(referenced_file)
 	return _legacy_thumbnail_path(filename)
 
 
@@ -5108,13 +5108,15 @@ func load_thumbnail_image(filename: String) -> Dictionary:
 		var snapshot := read_save_snapshot(primary)
 		if snapshot.get("format") == "cotomi":
 			return NativeSaveContext.read_thumbnail(snapshot["path"])
-	var thumbnail_path := get_thumbnail_path(filename)
-	if thumbnail_path.is_empty():
-		return {"ok": false, "error": "存档没有缩略图。"}
-	var thumbnail_document := _read_thumbnail_document(get_save_path(filename))
+	# Resolve the thumbnail filename and expected digest from the same
+	# committed manifest. Paging no longer reads/parses each save twice.
+	var thumbnail_document := _read_thumbnail_document(primary)
 	if not thumbnail_document.get("ok", false):
 		return {"ok": false, "error": "缩略图清单无效。"}
 	var document: Dictionary = thumbnail_document["document"]
+	var thumbnail_path := _thumbnail_path_in_document(filename, document)
+	if thumbnail_path.is_empty():
+		return {"ok": false, "error": "存档没有缩略图。"}
 	var thumbnail_data := _read_bounded_thumbnail(thumbnail_path)
 	if not thumbnail_data.get("ok", false):
 		return thumbnail_data
