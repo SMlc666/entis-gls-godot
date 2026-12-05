@@ -2793,14 +2793,16 @@ func _on_native_scroll_changed(value: float, sprite: CsxHostClass.HostSprite) ->
 	if not _can_deliver_native_sprite_input(sprite) or _native_scroll_retiring(sprite):
 		return
 	var axis := str(sprite.fields.get("scroll_axis", "horz"))
-	sprite.fields["scroll_%s_pos" % axis] = int(round(value))
+	var maximum := maxi(0, int(sprite.fields.get("scroll_%s_range" % axis, 256)))
+	var position := NativeScrollView.flip_vertical_value(int(round(value)), maximum, axis == "vert")
+	sprite.fields["scroll_%s_pos" % axis] = position
 	var id := str(sprite.fields.get("form_item_id", ""))
 	if host != null and not id.is_empty():
 		runtime_kernel.submit_command(
 			host, id,
 			id,
 			4,
-			int(round(value)),
+			position,
 			null,
 			sprite.get_root_window(),
 			host.current_command_scope(),

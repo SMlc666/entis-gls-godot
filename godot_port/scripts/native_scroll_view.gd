@@ -34,6 +34,13 @@ func apply_input_skin(slider: Slider) -> void:
 		slider.add_theme_stylebox_override(name, empty)
 
 
+## Entis vertical positions grow down the rail; VSlider values grow up.
+## This conversion is its own inverse. Do not change the Host/CSX value.
+static func flip_vertical_value(value: int, maximum: int, is_vertical: bool) -> int:
+	var bounded := clampi(value, 0, maximum)
+	return maximum - bounded if is_vertical else bounded
+
+
 func apply(slider: Slider, sprite: Host.HostSprite, input_allowed: bool, pointer_input: bool, retiring: bool) -> void:
 	vertical = sprite.fields.get("scroll_axis", "horz") == "vert"
 	var axis := "vert" if vertical else "horz"
@@ -50,7 +57,7 @@ func apply(slider: Slider, sprite: Host.HostSprite, input_allowed: bool, pointer
 	slider.size = input_rect.size
 	slider.min_value = 0.0
 	slider.max_value = float(axis_max)
-	slider.set_value_no_signal(float(axis_pos))
+	slider.set_value_no_signal(float(flip_vertical_value(axis_pos, axis_max, vertical)))
 	var eligible := input_allowed and not retiring and sprite.is_enabled and sprite.is_visible and sprite.transparency < 256
 	if not eligible:
 		slider.set_meta("native_drag_active", false)
@@ -77,7 +84,7 @@ func apply(slider: Slider, sprite: Host.HostSprite, input_allowed: bool, pointer
 	var ratio := float(axis_pos) / float(axis_max) if axis_max > 0 else 0.0
 	var center := input_rect.get_center()
 	if vertical:
-		center.y = input_rect.position.y + input_knob_size.y * 0.5 + maxf(0.0, input_rect.size.y - input_knob_size.y) * (1.0 - ratio)
+		center.y = input_rect.position.y + input_knob_size.y * 0.5 + maxf(0.0, input_rect.size.y - input_knob_size.y) * ratio
 	else:
 		center.x = input_rect.position.x + input_knob_size.x * 0.5 + maxf(0.0, input_rect.size.x - input_knob_size.x) * ratio
 	var next_thumb := Rect2((center - painted_knob_size * 0.5).round(), painted_knob_size)

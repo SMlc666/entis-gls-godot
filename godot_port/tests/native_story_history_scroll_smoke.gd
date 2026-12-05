@@ -53,7 +53,7 @@ func _test_history() -> void:
 		"The authored History rail must lie wholly inside the original History page, got %s" % [in_page]):
 		return
 	_expect(Rect2(slider.position, slider.size) == track, "The full visible rail must receive pointer input")
-	if not _expect(await _wait(func() -> bool: return slider.editable and slider.max_value > 1 and slider.value == slider.max_value),
+	if not _expect(await _wait(func() -> bool: return slider.editable and slider.max_value > 1 and slider.value == slider.min_value and int(bar.fields["scroll_vert_pos"]) == int(slider.max_value)),
 		"Original History must start at its latest entry and support scrolling"):
 		return
 	await create_timer(0.8).timeout
@@ -61,21 +61,21 @@ func _test_history() -> void:
 	if not _expect(not latest.is_empty(), "The original script must have rendered genuine History text runs"):
 		return
 	var middle := slider.get_global_transform() * (slider.size * 0.5)
-	_button_at(middle, MOUSE_BUTTON_WHEEL_DOWN, true)
+	_button_at(middle, MOUSE_BUTTON_WHEEL_UP, true)
 	if not _expect(await _wait(func() -> bool:
 		return int(bar.fields["scroll_vert_pos"]) == int(slider.max_value) - 1 and _current_rows() != latest),
 		"Wheel over visible rail must change Host position and redraw authored History"):
 		return
 	var previous := _current_rows()
 	var start := wrapper.get_global_transform() * (art.get("knob_rect") as Rect2).get_center()
-	var end := slider.get_global_transform() * Vector2(slider.size.x * 0.5, slider.size.y - 3.0)
+	var end := slider.get_global_transform() * Vector2(slider.size.x * 0.5, 3.0)
 	_motion_at(start)
 	_button_at(start, MOUSE_BUTTON_LEFT, true)
 	_motion_at(end, MOUSE_BUTTON_MASK_LEFT)
 	_button_at(end, MOUSE_BUTTON_LEFT, false)
 	_expect(await _wait(func() -> bool:
 		return int(bar.fields["scroll_vert_pos"]) == 0 and _current_rows() != previous),
-		"Dragging the authored thumb to the rail end must reach oldest rendered History")
+		"Dragging the authored thumb to the top of the rail must reach oldest rendered History")
 	# Open through each actual shortcut, as well as the authored form button.
 	for shortcut: String in ["wheel", "authored_h"]:
 		_tap(KEY_ESCAPE)
