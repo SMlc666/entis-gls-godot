@@ -551,8 +551,9 @@ bool reconstruct_mei_frame_pixels(size_t width, size_t height,
                 *reference_rgba = rgba;
             scratch.apply(rgba, width, 0, 0, width, height);
         } else if ((operation_flags & 0x08) != 0) {
-            if (reference_rgba)
-                *reference_rgba = rgba;
+            // The authored local path updates the predictor itself.
+            // The rolling implementation changes only scratch storage;
+            // leave the reference empty to reuse the filtered display.
             mei_apply_local_loop_filter_421(rgba, width, height, motion_flags, scratch);
         }
     }

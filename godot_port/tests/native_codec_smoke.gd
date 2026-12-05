@@ -48,7 +48,7 @@ func _run() -> void:
 	if not await _exercise_valid_media(codec):
 		quit(1)
 		return
-	print("PASS GDExtension generated ERI pixels, MIO chunk PCM, MEI I/P/B and asynchronous open/playback")
+	print("PASS generated ERI, MIO, MEI frame and filter contracts, async open/playback and packaged fallback")
 	quit(0)
 
 
@@ -121,6 +121,8 @@ func _exercise_valid_media(codec: Object) -> bool:
 		if not unfiltered.get("ok", false) or unfiltered["rgba"] != impulse or unfiltered["reference_rgba"] != impulse:
 			printerr("FAIL generated MEI filter precedence: ", unfiltered.get("error", "display or reference mismatch"))
 			return false
+	if not _exercise_mei_local_filter(codec, sound, chunk):
+		return false
 	return await _exercise_background_movie(movie, black, silence)
 
 
@@ -197,6 +199,41 @@ func _await_worker(codec: Object, poll_method: String, generation: int) -> Dicti
 	return {"status": -1, "error": "decoder worker exceeded fixture deadline"}
 
 
+func _exercise_mei_local_filter(codec: Object, sound: PackedByteArray, chunk: PackedByteArray) -> bool:
+	# Both macroblocks on the authored-local P-frame specify intra (no
+	# motion) prediction. The first carries a Y DC value, the second is
+	# black, giving the local filter a nonflat edge to operate on. The
+	# following P-frame reuses their output with zero residual.
+	var width := MOVIE_WIDTH * 2
+	var movie := _container("Moving Entis Image",
+		_section("FileHdr", _words([0x00020100, 0, 0, 3, 120])) +
+		_section("ImageInf", _image_info(width, MOVIE_HEIGHT, true)) + sound,
+		_section("ImageFrm", _movie_frame(0, 0, 2)) +
+		_section("DiffeFrm", _movie_frame(0x09, 0, 2, true)) +
+		_section("DiffeFrm", _movie_frame(1, 1, 2)) + chunk + chunk)
+	var black := _rgba(width, MOVIE_HEIGHT, 0)
+	var local: Dictionary = codec.call("decode_mei_p_frame", movie, 1, black)
+	var raw: Dictionary = codec.call("decode_mei_p_frame", movie, 1, black, 0x0400)
+	var forced: Dictionary = codec.call("decode_mei_p_frame", movie, 1, black, 0x0800)
+	var disabled: Dictionary = codec.call("decode_mei_p_frame", movie, 1, black, 0x0c00)
+	for frame: Dictionary in [local, raw, forced, disabled]:
+		if not frame.get("ok", false):
+			printerr("FAIL generated MEI local-filter movie: ", frame.get("error", "decode failure"))
+			return false
+	if raw["rgba"] == black or local["rgba"] == raw["rgba"] or local["reference_rgba"] != local["rgba"]:
+		printerr("FAIL authored local MEI filter must propagate the changed pixels into the reference")
+		return false
+	if forced["rgba"] != local["rgba"] or forced["reference_rgba"] != raw["rgba"] \
+		or disabled["rgba"] != raw["rgba"] or disabled["reference_rgba"] != raw["rgba"]:
+		printerr("FAIL authored local MEI filter did not respect forced/disabled precedence")
+		return false
+	var following: Dictionary = codec.call("decode_mei_p_frame", movie, 2, local["reference_rgba"])
+	if not following.get("ok", false) or following["rgba"] != local["rgba"]:
+		printerr("FAIL next P-frame must reuse the authored-local prediction reference")
+		return false
+	return true
+
+
 func _container(title: String, header: PackedByteArray, stream: PackedByteArray) -> PackedByteArray:
 	var prefix := "Entis".to_ascii_buffer() + PackedByteArray([0x1a, 0, 0, 0, 1, 0, 3, 0, 0, 0, 0]) + title.to_ascii_buffer()
 	prefix.resize(64)
@@ -227,17 +264,23 @@ func _image_info(width: int, height: int, movie: bool) -> PackedByteArray:
 		0, 0, 0, 0, 1, 0, 0, 0])
 
 
-func _movie_frame(flags: int, mode: int) -> PackedByteArray:
-	# One 16x16 macroblock: constant quantization and a zero residual.
-	# Differential frames declare a previous/bidirectional reference and
-	# four zero motion-vector components.
+func _movie_frame(flags: int, mode: int, macroblocks := 1, first_dc := false) -> PackedByteArray:
+	# Each 16x16 macroblock has two zero operation words and, on
+	# differential frames, one motion mode and four zero motion vectors.
 	# The first Huffman repeat uses branch 0. Its increased weight moves it
 	# past the escape leaf, so the remaining repeats use branch 1.
-	var bits := "0" + "00000001" + "0" + "1".repeat(126) + "0" + _gamma(2)
+	var bits := "0" + "00000001" + "0" + "1".repeat(126) + "0" + _gamma(2 * macroblocks)
 	if flags & 1:
-		bits += "1" + _gamma(1) + "0" + _gamma(mode)
-		bits += "0" + _gamma(4)
-	bits += "00000000" + _gamma(384)
+		if mode == 0:
+			bits += "0" + _gamma(macroblocks)
+		else:
+			bits += "1" + _gamma(macroblocks) + ("0" + _gamma(mode)).repeat(macroblocks)
+		bits += "0" + _gamma(4 * macroblocks)
+	if first_dc:
+		# Initial Y0 DC=16, then the new zero token via the escape leaf.
+		bits += "00010000" + "1" + "00000000" + _gamma(384 * macroblocks - 1)
+	else:
+		bits += "00000000" + _gamma(384 * macroblocks)
 	return PackedByteArray([0x28, flags, 1, 8]) + _bit_bytes(bits)
 
 
