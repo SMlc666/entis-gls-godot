@@ -86,6 +86,25 @@ func _exercise_valid_media(codec: Object) -> bool:
 	if not frame_b.get("ok", false) or frame_b["rgba"] != _rgba(MOVIE_WIDTH, MOVIE_HEIGHT, 44):
 		printerr("FAIL generated MEI B-frame: ", frame_b.get("error", "rounded blend mismatch"))
 		return false
+	# Exercise a nonflat predictor with valid zero-residual MEI. The legacy
+	# 4:2:1 filter rounds upward, unlike the game's separate shading effect.
+	var impulse := _rgba(MOVIE_WIDTH, MOVIE_HEIGHT, 0)
+	impulse.encode_u32((7 * MOVIE_WIDTH + 7) * 4, 0xffffffff)
+	var filtered: Dictionary = codec.call("decode_mei_p_frame", movie, 2, impulse, 0x0800)
+	var expected := _rgba(MOVIE_WIDTH, MOVIE_HEIGHT, 0)
+	var spread := [16, 32, 16, 32, 64, 32, 16, 32, 16]
+	for y in range(3):
+		for x in range(3):
+			expected.encode_u32(((y + 6) * MOVIE_WIDTH + x + 6) * 4,
+				0xff000000 | spread[y * 3 + x] * 0x00010101)
+	if not filtered.get("ok", false) or filtered["rgba"] != expected or filtered["reference_rgba"] != impulse:
+		printerr("FAIL generated MEI filter: ", filtered.get("error", "rounded display or reference mismatch"))
+		return false
+	for flags: int in [0x0400, 0x0c00]:
+		var unfiltered: Dictionary = codec.call("decode_mei_p_frame", movie, 2, impulse, flags)
+		if not unfiltered.get("ok", false) or unfiltered["rgba"] != impulse or unfiltered["reference_rgba"] != impulse:
+			printerr("FAIL generated MEI filter precedence: ", unfiltered.get("error", "display or reference mismatch"))
+			return false
 	return true
 
 
@@ -113,7 +132,7 @@ func _words(words: Array[int]) -> PackedByteArray:
 func _image_info(width: int, height: int, movie: bool) -> PackedByteArray:
 	# ERI: lossless RunLengthGamma, Gray8, 2x2 block. MEI: 4:1:1 DCT.
 	if movie:
-		return _words([0x00020200, 1, 0xfffffffc, 1, width, height, 24, 0, 0x00040101,
+		return _words([0x00020200, 1, 0xffffffff, 1, width, -height, 32, 0, 0x00040101,
 			0, 0, 0, 0, 3, 0, 0, 0])
 	return _words([0x00020100, 0x03020000, 0xffffffff, 2, width, height, 8, 0, 0,
 		0, 0, 0, 0, 1, 0, 0, 0])
