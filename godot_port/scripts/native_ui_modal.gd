@@ -19,6 +19,13 @@ static func accepts_input(surface: Variant, sprite: Variant) -> bool:
 	return false
 
 
+static func group_accepts_input(surfaces: Array, sprite: Variant) -> bool:
+	for surface in surfaces:
+		if accepts_input(surface, sprite):
+			return true
+	return false
+
+
 static func subtree_has_surface(surface: Variant, sprite: Variant) -> bool:
 	if surface == null:
 		return false

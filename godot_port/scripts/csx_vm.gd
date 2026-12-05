@@ -104,7 +104,7 @@ class CsxRef extends RefCounted:
 
 
 class CsxInstance extends RefCounted:
-	var authored_form_ref: WeakRef
+	var authored_form_refs: Array[WeakRef] = []
 	const MAX_FIELD_INDEX := 65535
 	const MAX_FIELDS := 65536
 	var type_name: String
@@ -2265,17 +2265,36 @@ func _report_unsupported_host_method(owner_host: Variant, capability: String) ->
 		last_error = "当前未实现宿主能力: %s" % capability
 
 
-## A nested continuation scopes input only when it owns an authored form
-## actually attached to this window. A method can inherit the form its
-## receiver built earlier; a nested local form can take independent ownership.
-func _authored_frame_surface(frame: StackFrame) -> CsxHostClass.HostSprite:
-	if frame.authored_form_ref != null:
-		var local := frame.authored_form_ref.get_ref() as CsxHostClass.HostSprite
-		if local != null:
-			return local
-	if frame.this_obj is CsxInstance and frame.this_obj.authored_form_ref != null:
-		return frame.this_obj.authored_form_ref.get_ref() as CsxHostClass.HostSprite
-	return null
+## A method can inherit several authored sibling panels from one receiver.
+## An independently created form local to a nested continuation owns only
+## itself, even when that continuation shares the parent's receiver.
+func native_modal_surfaces(frame: StackFrame) -> Array[CsxHostClass.HostSprite]:
+	var surfaces: Array[CsxHostClass.HostSprite] = []
+	var window := native_ui_host_window()
+	if frame == null or window == null:
+		return surfaces
+	var local := frame.authored_form_ref.get_ref() as CsxHostClass.HostSprite if frame.authored_form_ref != null else null
+	if frame.this_obj is CsxInstance:
+		var receiver := frame.this_obj as CsxInstance
+		var local_belongs_to_receiver := local == null
+		for reference in receiver.authored_form_refs:
+			var form := reference.get_ref() as CsxHostClass.HostSprite
+			if form == null:
+				continue
+			local_belongs_to_receiver = local_belongs_to_receiver or form == local
+			if form.get_root_window() == window:
+				surfaces.append(form)
+		if local_belongs_to_receiver:
+			return surfaces
+		surfaces.clear()
+	if local != null and local.get_root_window() == window:
+		surfaces.append(local)
+	return surfaces
+
+
+func native_modal_surface(frame: StackFrame) -> CsxHostClass.HostSprite:
+	var surfaces := native_modal_surfaces(frame)
+	return surfaces.front() if not surfaces.is_empty() else null
 
 
 func front_native_modal_frame() -> StackFrame:
@@ -2283,28 +2302,22 @@ func front_native_modal_frame() -> StackFrame:
 	return frames.back() if not frames.is_empty() else null
 
 
-func native_modal_surface(frame: StackFrame) -> CsxHostClass.HostSprite:
-	if frame == null:
-		return null
-	var form := _authored_frame_surface(frame)
-	var window := native_ui_host_window()
-	return form if form != null and window != null and form.get_root_window() == window else null
-
-
 func native_modal_frames() -> Array[StackFrame]:
 	var frames: Array[StackFrame] = []
 	if is_synchronous_call or call_stack.is_empty():
 		return frames
 	var seen := {}
-	# The entry continuation owns baseline UI, never a dialog over itself.
-	var entry_form := native_modal_surface(call_stack.front())
-	if entry_form != null:
-		seen[entry_form.get_instance_id()] = true
+	for form in native_modal_surfaces(call_stack.front()):
+		seen[form.get_instance_id()] = true
 	for index in range(1, call_stack.size()):
 		var frame := call_stack[index]
-		var form := native_modal_surface(frame)
-		if form != null and not seen.has(form.get_instance_id()):
-			seen[form.get_instance_id()] = true
+		var surfaces := native_modal_surfaces(frame)
+		var new_scope := false
+		for form in surfaces:
+			var id := form.get_instance_id()
+			new_scope = new_scope or not seen.has(id)
+			seen[id] = true
+		if new_scope:
 			frame.has_owned_modal_surface = true
 			frames.append(frame)
 	return frames
@@ -2316,12 +2329,22 @@ func _record_authored_frame_form(sprite: CsxHostClass.HostSprite) -> void:
 	var frame := call_stack.back() as StackFrame
 	if frame.authored_form_ref == null:
 		frame.authored_form_ref = weakref(sprite)
-	if frame.this_obj is CsxInstance and frame.this_obj.fields.values().has(sprite):
-		var receiver := frame.this_obj as CsxInstance
-		var previous: Variant = receiver.authored_form_ref.get_ref() if receiver.authored_form_ref != null else null
-		# Don't replace an existing receiver-level surface with a child form.
-		if previous == null or not is_instance_valid(previous):
-			receiver.authored_form_ref = weakref(sprite)
+	if not frame.this_obj is CsxInstance:
+		return
+	var receiver := frame.this_obj as CsxInstance
+	for value: Variant in receiver.fields.values():
+		# Original form fields can be scalar sprites or ordered arrays of panes.
+		if not ((value is CsxHostClass.HostSprite and value == sprite) or (value is Array and value.has(sprite))):
+			continue
+		for index in range(receiver.authored_form_refs.size() - 1, -1, -1):
+			var form: Variant = receiver.authored_form_refs[index].get_ref()
+			if form == sprite:
+				return
+			if form == null:
+				receiver.authored_form_refs.remove_at(index)
+		if receiver.authored_form_refs.size() < 256:
+			receiver.authored_form_refs.append(weakref(sprite))
+		return
 
 
 func native_ui_host_window() -> CsxHostClass.HostWindow:
@@ -2343,7 +2366,7 @@ func _consume_scoped_ui_filter_press(window: CsxHostClass.HostWindow, index: int
 
 func _modal_allows_queued_source(source_id: int, window: CsxHostClass.HostWindow, modal: StackFrame) -> bool:
 	var source := instance_from_id(source_id) as CsxHostClass.HostSprite if is_instance_id_valid(source_id) else null
-	return source != null and source.get_root_window() == window and NativeUiModal.accepts_input(native_modal_surface(modal), source)
+	return source != null and source.get_root_window() == window and NativeUiModal.group_accepts_input(native_modal_surfaces(modal), source)
 
 
 func _dispatch_input_filter_method(flt: CsxHostClass.HostInputFilter, method: String, args: Array) -> Variant:
@@ -2769,7 +2792,7 @@ func _dispatch_file_method(file: CsxHostClass.HostFile, method: String, args: Ar
 
 
 func _allows_deferred_window_detach(frame: StackFrame, sprite: CsxHostClass.HostSprite) -> bool:
-	return native_modal_surface(frame) == sprite and front_native_modal_frame() == frame
+	return native_modal_surfaces(frame).has(sprite) and front_native_modal_frame() == frame
 
 
 func _has_live_activation(sprite: CsxHostClass.HostSprite) -> bool:
