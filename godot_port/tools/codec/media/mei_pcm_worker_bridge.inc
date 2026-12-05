@@ -35,6 +35,7 @@ public:
         return static_cast<int64_t>(worker_->submit(kPcmNativeBudget,
             [state = native_, path = std::string(utf8.get_data(), static_cast<std::size_t>(utf8.length()))]
             (const auto &cancel) {
+                const media::CodecLaneScope lane;
                 return state->open(path, cancel);
             }));
     } catch (...) {
@@ -51,6 +52,7 @@ public:
         worker_ = std::make_unique<PcmPumpWorker>(kPcmNativeBudget);
         return static_cast<int64_t>(worker_->submit(kPcmNativeBudget,
             [state = native_, source = std::move(source)](const auto &cancel) {
+                const media::CodecLaneScope lane;
                 return state->open_shared(source, cancel);
             }));
     } catch (...) {
@@ -67,6 +69,7 @@ public:
             [state = native_, epoch = static_cast<uint64_t>(epoch), seek_frame, qualified,
              frames = static_cast<std::size_t>(max_frames)]
             (const auto &cancel) {
+                const media::CodecLaneScope lane;
                 return state->next(epoch, seek_frame, qualified, frames, cancel);
             }));
     } catch (...) {

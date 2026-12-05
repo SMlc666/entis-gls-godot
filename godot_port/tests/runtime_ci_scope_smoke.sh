@@ -58,6 +58,11 @@ git -C "$repo" add godot_port/tests/codec_asan_loader.c
 git -C "$repo" commit -qm 'sanitizer loader change'
 codec_asan_loader_sha="$(git -C "$repo" rev-parse HEAD)"
 
+printf 'highway test fixture\n' > "$repo/godot_port/tests/codec_mei_prediction_test.cc"
+git -C "$repo" add godot_port/tests/codec_mei_prediction_test.cc
+git -C "$repo" commit -qm 'ARM64 kernel test only'
+codec_arm_test_sha="$(git -C "$repo" rev-parse HEAD)"
+
 # Force only name enumeration to fail, proving it cannot silently become an
 # empty diff while the real merge-base and whitespace checks still succeed.
 real_git="$(command -v git)"
@@ -144,4 +149,7 @@ run_case 'codec docs and unrelated runtime code skip sanitizers' true true false
 run_case 'sanitizer loader change selects sanitizers' true true true \
   EVENT_NAME=pull_request PR_BASE_SHA="$codec_docs_and_runtime_sha" PR_HEAD_SHA="$codec_asan_loader_sha"
 
-printf 'PASS Runtime CI scope smoke (16 cases)\n'
+run_case 'ARM64 codec test-only change selects native codec checks' true true true \
+  EVENT_NAME=pull_request PR_BASE_SHA="$codec_asan_loader_sha" PR_HEAD_SHA="$codec_arm_test_sha"
+
+printf 'PASS Runtime CI scope smoke (17 cases)\n'

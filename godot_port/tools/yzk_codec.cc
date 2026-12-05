@@ -22,6 +22,7 @@
 #include "codec/core/still_audio.h"
 
 #include "codec/media/mei_prefetch.h"
+#include "codec/media/mei_adaptive_bridge.h"
 #include "codec/media/mei_open.h"
 #include "codec/media/mei_pcm_pipeline.h"
 #include "codec/core/mei_pcm_stream.h"
@@ -129,12 +130,87 @@ static Ref<YzkMediaReservation> publish_charge(MediaBudget::Lease &peak, MediaCh
     return owner;
 }
 
+namespace {
+
+struct ShadingShape {
+    int64_t width, height;
+    uint64_t rgba_bytes;
+    uint64_t row_bytes;
+};
+
+constexpr uint64_t kShadingLevelCount = 5;
+
+std::optional<ShadingShape> shading_shape(int64_t width, int64_t height) {
+    if (width <= 0 || height <= 0 || width > 8192 || height > 8192 || width * height > 33554432)
+        return std::nullopt;
+    return ShadingShape{width, height, static_cast<uint64_t>(width * height * 4),
+        static_cast<uint64_t>(width * 4 * (height <= 2 ? 1 : 3))};
+}
+
+Array generate_shading_levels(const PackedByteArray &rgba, const ShadingShape &shape) {
+    if (static_cast<uint64_t>(rgba.size()) != shape.rgba_bytes)
+        return {};
+    const media::CodecLaneScope lane;
+    Array staged;
+    const auto sink = [](void *state, const uint8_t *data, size_t size) {
+        static_cast<Array *>(state)->push_back(copy_packed_output(data, size));
+        return true;
+    };
+    const auto result = codec::build_shading_levels(bytes(rgba), shape.width, shape.height, sink, &staged);
+    return result && staged.size() == static_cast<int64_t>(kShadingLevelCount) ? staged : Array{};
+}
+
+} // namespace
+
+// One synchronous build and one handoff. The sprite obtains this token before
+// readback, keeps it through engine upload, and stores it with its five cached
+// textures. The token never owns any Godot array/texture itself.
+class YzkShadingReservation final : public RefCounted {
+    GDCLASS(YzkShadingReservation, RefCounted)
+    MediaBudget::Lease lease_;
+    ShadingShape shape_{};
+    bool attempted_ = false, built_ = false, finished_ = false;
+
+protected:
+    static void _bind_methods() {
+        ClassDB::bind_method(D_METHOD("build_levels", "rgba"), &YzkShadingReservation::build_levels);
+        ClassDB::bind_method(D_METHOD("finish_upload"), &YzkShadingReservation::finish_upload);
+    }
+
+public:
+    void initialize(ShadingShape shape, MediaBudget::Lease lease) {
+        shape_ = shape;
+        lease_ = std::move(lease);
+    }
+
+    Array build_levels(const PackedByteArray &rgba) try {
+        if (!lease_ || attempted_)
+            return {};
+        attempted_ = true;
+        auto levels = generate_shading_levels(rgba, shape_);
+        built_ = levels.size() == static_cast<int64_t>(kShadingLevelCount);
+        return levels;
+    } catch (...) {
+        return {};
+    }
+
+    bool finish_upload() {
+        if (!built_ || finished_)
+            return false;
+        // Keep a logical five-level quota until the explicit owner clears.
+        // This is not a measurement of texture-driver or GPU residency.
+        finished_ = lease_.resize(charge(MediaBytes::frame, kShadingLevelCount * shape_.rgba_bytes));
+        return finished_;
+    }
+};
+
 struct ReservedMeiSource {
     MediaBudget::Lease lease;
     std::shared_ptr<const codec::ImmutableMeiSource> source;
 };
 
 #include "codec/media/mei_scalar_source.inc"
+#include "codec/media/mei_scheduled_source.inc"
 
 class YzkCodec final : public RefCounted {
     GDCLASS(YzkCodec, RefCounted)
@@ -264,7 +340,8 @@ public:
         int64_t play_mode_flags = 0) const;
     int64_t queue_mei_background(const PackedByteArray &input, int64_t index,
         const PackedByteArray &previous, int64_t flags, bool seek, int64_t queue_bytes,
-        int64_t retained_bytes);
+        int64_t retained_bytes, bool adaptive_tiles = false);
+    Dictionary get_mei_tile_stats() const;
     Dictionary poll_mei_background(int64_t generation);
     int64_t queue_mei_open(const String &filename, bool include_pcm = true);
     Dictionary create_prepared_pcm_reader();
@@ -277,6 +354,7 @@ public:
     void cancel_mei_background(bool wait = false);
     bool mei_background_idle() const;
     Array build_shading_levels(const PackedByteArray &rgba, int64_t width, int64_t height) const;
+    Dictionary begin_shading_levels(int64_t width, int64_t height) const;
 };
 
 Dictionary YzkCodec::get_process_media_budget() const {
@@ -306,7 +384,8 @@ void YzkCodec::_bind_methods() {
     ClassDB::bind_method(D_METHOD("decode_mei_p_frame", "input", "frame_index", "previous_rgba", "play_mode_flags"), &YzkCodec::decode_mei_p_frame, DEFVAL(0));
     ClassDB::bind_method(D_METHOD("decode_mei_b_frame", "input", "frame_index", "previous_rgba", "next_rgba", "play_mode_flags"), &YzkCodec::decode_mei_b_frame, DEFVAL(0));
     ClassDB::bind_method(D_METHOD("queue_mei_background", "input", "index", "previous", "flags",
-        "seek", "queue_bytes", "retained_bytes"), &YzkCodec::queue_mei_background);
+        "seek", "queue_bytes", "retained_bytes", "adaptive_tiles"), &YzkCodec::queue_mei_background, DEFVAL(false));
+    ClassDB::bind_method(D_METHOD("get_mei_tile_stats"), &YzkCodec::get_mei_tile_stats);
     ClassDB::bind_method(D_METHOD("poll_mei_background", "generation"), &YzkCodec::poll_mei_background);
     ClassDB::bind_method(D_METHOD("queue_mei_open", "filename", "include_pcm"), &YzkCodec::queue_mei_open, DEFVAL(true));
     ClassDB::bind_method(D_METHOD("create_prepared_pcm_reader"), &YzkCodec::create_prepared_pcm_reader);
@@ -319,6 +398,7 @@ void YzkCodec::_bind_methods() {
     ClassDB::bind_method(D_METHOD("cancel_mei_background", "wait"), &YzkCodec::cancel_mei_background, DEFVAL(false));
     ClassDB::bind_method(D_METHOD("mei_background_idle"), &YzkCodec::mei_background_idle);
     ClassDB::bind_method(D_METHOD("build_shading_levels", "rgba", "width", "height"), &YzkCodec::build_shading_levels);
+    ClassDB::bind_method(D_METHOD("begin_shading_levels", "width", "height"), &YzkCodec::begin_shading_levels);
 }
 
 Dictionary YzkCodec::get_mei_index_stats() const try {
@@ -340,17 +420,46 @@ Dictionary YzkCodec::get_mei_index_stats() const try {
 }
 
 Array YzkCodec::build_shading_levels(const PackedByteArray &rgba, int64_t width, int64_t height) const try {
-    Array staged;
-    const auto sink = [](void *state, const uint8_t *data, size_t size) {
-        static_cast<Array *>(state)->push_back(copy_packed_output(data, size));
-        return true;
-    };
-    const auto status = codec::build_shading_levels(
-        {rgba.ptr(), static_cast<size_t>(rgba.size())}, width, height, sink, &staged);
-    return status ? staged : Array{};
+    const auto shape = shading_shape(width, height);
+    if (!shape || static_cast<uint64_t>(rgba.size()) != shape->rgba_bytes)
+        return {};
+    // Legacy array callers cannot retain a token. This covers the borrowed
+    // RGBA, in-place kernel image, row scratch and five staged outputs only
+    // until return; the engine sprite path always uses the owned API.
+    auto peak = process_media_budget().acquire(charge(MediaBytes::scratch,
+        (kShadingLevelCount + 2) * shape->rgba_bytes + shape->row_bytes));
+    if (!peak)
+        return {};
+    return generate_shading_levels(rgba, *shape);
 } catch (...) {
-    // This utility returns an empty array on failure by contract.
-    return Array{};
+    return {}; // Empty array on failure is the existing public contract.
+}
+
+Dictionary YzkCodec::begin_shading_levels(int64_t width, int64_t height) const try {
+    const auto shape = shading_shape(width, height);
+    if (!shape)
+        return codec_failure("Invalid native Shading dimensions.");
+    // Baseline RGBA, an in-place work image, five packed levels, and one
+    // overlapping CPU staging image for conversion/upload. The project
+    // invokes this before acquiring or converting the source Image.
+    const uint64_t estimate = (kShadingLevelCount + 3) * shape->rgba_bytes + shape->row_bytes;
+    if (estimate > process_media_budget().snapshot().limit)
+        return codec_failure("Native Shading exceeds the process media working-set limit.");
+    auto lease = process_media_budget().acquire(charge(MediaBytes::scratch, estimate));
+    if (!lease) {
+        auto pending = codec_failure(kProcessBudgetError);
+        pending["busy"] = true;
+        return pending;
+    }
+    Ref<YzkShadingReservation> owner;
+    owner.instantiate();
+    owner->initialize(*shape, std::move(*lease));
+    Dictionary result;
+    result["ok"] = true;
+    result["reservation"] = owner;
+    return result;
+} catch (...) {
+    return codec_failure("Could not prepare native Shading.");
 }
 
 Dictionary YzkCodec::encode_native_context(const PackedByteArray &input) const try {
@@ -414,6 +523,7 @@ Dictionary YzkCodec::decode_erisan(const PackedByteArray &input, int64_t expecte
 }
 
 Dictionary YzkCodec::decode_eri(const PackedByteArray &input) const try {
+    const media::CodecLaneScope lane;
     auto peak = process_media_budget().acquire(charge(MediaBytes::scratch, kIndexAllowance));
     if (!peak) return codec_failure(kProcessBudgetError);
     const auto view = bytes(input);
@@ -447,6 +557,7 @@ Dictionary YzkCodec::decode_eri(const PackedByteArray &input) const try {
 }
 
 Dictionary YzkCodec::decode_mio(const PackedByteArray &input) const try {
+    const media::CodecLaneScope lane;
     auto peak = process_media_budget().acquire(charge(MediaBytes::scratch, kIndexAllowance));
     if (!peak) return codec_failure(kProcessBudgetError);
     const auto shape = codec::inspect_mio(bytes(input));
@@ -551,6 +662,7 @@ static Dictionary pack_mei_open(const codec::MeiIndexMetadata &index, const Pack
 
 Dictionary YzkCodec::decode_mei(const PackedByteArray &input) const {
     try {
+        const media::CodecLaneScope lane;
         std::lock_guard<std::mutex> index_lock(mei_index_mutex_);
         if (input.size() < 64 || static_cast<size_t>(input.size()) > kMaxCodecInputBytes)
             return codec_failure("MEI input size is outside the supported bounds.");
@@ -613,6 +725,7 @@ static Dictionary pack_mei_frame(const codec::Result<codec::DecodedMeiFrame> &de
 
 Dictionary YzkCodec::decode_mei_i_frame(const PackedByteArray &input, int64_t frame_index,
     int64_t play_mode_flags) const try {
+    const media::CodecLaneScope lane;
     std::lock_guard<std::mutex> index_lock(mei_index_mutex_);
     const auto view = current_mei_input(input);
     if (view.size < 64 || view.size > kMaxCodecInputBytes)
@@ -645,6 +758,7 @@ Dictionary YzkCodec::decode_mei_i_frame(const PackedByteArray &input, int64_t fr
 
 Dictionary YzkCodec::decode_mei_p_frame(const PackedByteArray &input, int64_t frame_index,
     const PackedByteArray &previous_rgba, int64_t play_mode_flags) const try {
+    const media::CodecLaneScope lane;
     std::lock_guard<std::mutex> index_lock(mei_index_mutex_);
     const auto view = current_mei_input(input);
     if (view.size < 64 || view.size > kMaxCodecInputBytes)
@@ -680,6 +794,7 @@ Dictionary YzkCodec::decode_mei_p_frame(const PackedByteArray &input, int64_t fr
 Dictionary YzkCodec::decode_mei_b_frame(const PackedByteArray &input, int64_t frame_index,
     const PackedByteArray &previous_rgba, const PackedByteArray &next_rgba,
     int64_t play_mode_flags) const try {
+    const media::CodecLaneScope lane;
     std::lock_guard<std::mutex> index_lock(mei_index_mutex_);
     const auto view = current_mei_input(input);
     if (view.size < 64 || view.size > kMaxCodecInputBytes)
@@ -714,9 +829,21 @@ Dictionary YzkCodec::decode_mei_b_frame(const PackedByteArray &input, int64_t fr
     return codec_failure("Unknown native codec error.");
 }
 
+Dictionary YzkCodec::get_mei_tile_stats() const {
+    auto &state = media::adaptive_bridge_state();
+    Dictionary result;
+    result["lane_limit"] = static_cast<int64_t>(state.lane_limit);
+    result["active_lanes"] = static_cast<int64_t>(state.active_lanes.load());
+    result["helper_starts"] = static_cast<int64_t>(state.helper_starts.load());
+    result["parallel_dispatches"] = static_cast<int64_t>(state.parallel_dispatches.load());
+    result["serial_dispatches"] = static_cast<int64_t>(state.serial_dispatches.load());
+    result["memory_refusals"] = static_cast<int64_t>(state.memory_refusals.load());
+    return result;
+}
+
 int64_t YzkCodec::queue_mei_background(const PackedByteArray &input, int64_t index,
     const PackedByteArray &previous, int64_t flags, bool seek, int64_t queue_bytes,
-    int64_t retained_bytes) try {
+    int64_t retained_bytes, bool adaptive_tiles) try {
     // 0 means temporarily busy; -1 means this request uses the existing
     // synchronous path. Neither reports a decode success.
     if (!prepared_pcm_aggregate_idle())
@@ -795,11 +922,13 @@ int64_t YzkCodec::queue_mei_background(const PackedByteArray &input, int64_t ind
         mei_worker_ = std::make_unique<yzk::media::MeiWorker>(kMaxMeiWorkingSetBytes);
     auto submitted = mei_worker_->submit(static_cast<size_t>(peak),
         [source = std::move(source), index = static_cast<size_t>(index), flags = static_cast<uint32_t>(flags),
-         seek, queue_bytes = static_cast<size_t>(queue_bytes), previous = std::move(predictor)]
+         seek, queue_bytes = static_cast<size_t>(queue_bytes), previous = std::move(predictor),
+         adaptive_tiles, auxiliary_headroom = peak <= kMaxMeiWorkingSetBytes - media::kMeiAuxiliaryScratchBytes]
         (const yzk::media::MeiCancel &cancel) {
+            const MeiScheduledSource scheduled(*source, adaptive_tiles, auxiliary_headroom);
             if (seek)
-                return yzk::media::decode_mei_seek(*source, index, flags, queue_bytes, cancel);
-            return yzk::media::decode_mei_group(*source, index, previous, flags, queue_bytes, cancel);
+                return yzk::media::decode_mei_seek(scheduled, index, flags, queue_bytes, cancel);
+            return yzk::media::decode_mei_group(scheduled, index, previous, flags, queue_bytes, cancel);
         }, std::move(*global));
     return static_cast<int64_t>(submitted);
 } catch (...) {
@@ -870,6 +999,7 @@ int64_t YzkCodec::queue_mei_open(const String &filename, bool include_pcm) try {
     const CharString utf8 = filename.utf8();
     const auto request = mei_open_worker_->submit(kMaxMeiWorkingSetBytes,
         [path = std::string(utf8.get_data(), static_cast<std::size_t>(utf8.length())), include_pcm](const auto &cancel) {
+            const media::CodecLaneScope lane;
             return yzk::media::open_movie_file(path, include_pcm, cancel);
         }, std::move(*global));
     return static_cast<int64_t>(request);
@@ -993,6 +1123,7 @@ Dictionary YzkCodec::create_prepared_pcm_reader() try {
 // For explicit unsupported playback operations on an already opened experimental
 // PCM16 source. Decode the same immutable snapshot, never reopen a mutable file.
 Dictionary YzkCodec::aggregate_prepared_pcm(int64_t extra_retained) try {
+    const media::CodecLaneScope lane;
     if (!mei_background_idle())
         return codec_failure("A native media job still owns this session's reservation.");
     if (!mei_index_.prepared_source || !mei_index_.allow_streaming_audio)
@@ -1043,6 +1174,7 @@ int64_t YzkCodec::queue_aggregate_prepared_pcm(int64_t extra_retained) try {
         mei_aggregate_worker_ = std::make_unique<AggregatePcmWorker>(kMaxMeiWorkingSetBytes);
     return static_cast<int64_t>(mei_aggregate_worker_->submit(peak + extra_retained,
         [source = mei_index_.prepared_source, neutral](const auto &cancel) -> AggregatePcm {
+            const media::CodecLaneScope lane;
             if (cancel.requested())
                 return {{}, {codec::ErrorCode::sink_rejected, "PCM aggregation canceled."}};
             auto opened = codec::MeiPcmStream::open(source, neutral);
@@ -1129,6 +1261,7 @@ static void yzk_codec_initialize(ModuleInitializationLevel level) {
         GDREGISTER_CLASS(YzkCodec);
         GDREGISTER_CLASS(YzkMeiPcmReader);
         GDREGISTER_CLASS(YzkMediaReservation);
+        GDREGISTER_CLASS(YzkShadingReservation);
     }
 }
 

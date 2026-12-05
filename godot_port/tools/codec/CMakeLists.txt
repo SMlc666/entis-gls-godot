@@ -1,6 +1,13 @@
 cmake_minimum_required(VERSION 3.18)
 project(yzk_codec LANGUAGES CXX)
 
+# These switches control codec algorithms, not particular CPU instructions.
+# A scalar build retains the exact sparse, rolling, and borrowed-reference
+# paths; Highway dispatches to the best supported target when enabled.
+option(YZK_CODEC_EXPERIMENTAL_MEI_IDCT "Exact sparse/Highway MEI IDCT" ON)
+option(YZK_CODEC_EXPERIMENTAL_MEI_FILTER "Rolling-row exact MEI loop filter" ON)
+option(YZK_CODEC_EXPERIMENTAL_MEI_PREDICTION "Exact MEI motion and immutable borrowed references" ON)
+
 option(YZK_BUILD_GDEXTENSION "Build the Godot C++ adapter" ON)
 option(YZK_CODEC_CORE_TESTS "Build standalone codec tests and benchmark" OFF)
 option(YZK_CODEC_SANITIZERS "Instrument the Linux codec with AddressSanitizer and UndefinedBehaviorSanitizer" OFF)
@@ -17,6 +24,42 @@ endif()
 if(YZK_CODEC_SANITIZERS AND
     (NOT CMAKE_SYSTEM_NAME STREQUAL "Linux" OR NOT CMAKE_CXX_COMPILER_ID STREQUAL "GNU"))
   message(FATAL_ERROR "YZK_CODEC_SANITIZERS currently requires Linux GCC")
+endif()
+
+# Keep explicit portable builds network-independent. The pinned subproject
+# builds only the static runtime and CPU-dispatch support, not upstream tests,
+# examples, contrib or any benchmark/install artifacts.
+set(_yzk_highway_default OFF)
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND NOT CMAKE_CROSSCOMPILING
+    AND CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64|aarch64|arm64|ARM64)$")
+  set(_yzk_highway_default ON)
+endif()
+option(YZK_CODEC_USE_HIGHWAY "Use pinned Google Highway for MEI portable SIMD"
+  "${_yzk_highway_default}")
+if(YZK_CODEC_USE_HIGHWAY)
+  include(FetchContent)
+  if(POLICY CMP0135)
+    cmake_policy(SET CMP0135 NEW)
+  endif()
+  set(HWY_FORCE_STATIC_LIBS ON CACHE BOOL "Build the private SIMD dependency statically" FORCE)
+  foreach(feature IN ITEMS TESTS EXAMPLES CONTRIB INSTALL)
+    set(HWY_ENABLE_${feature} OFF CACHE BOOL "Keep the private codec dependency minimal" FORCE)
+  endforeach()
+  FetchContent_Declare(yzk_highway
+    URL "https://codeload.github.com/google/highway/tar.gz/2607d3b5b0113992fe84d3848859eae13b3b52c1"
+    URL_HASH SHA256=741d705781e0b3e406beda8f1f994fbae01321237ce8023a1ad90fbaf7940c25
+    SOURCE_SUBDIR no-build-system)
+  FetchContent_MakeAvailable(yzk_highway)
+  # EXCLUDE_FROM_ALL also omits upstream diagnostic tools on older CMake.
+  add_subdirectory("${yzk_highway_SOURCE_DIR}" "${yzk_highway_BINARY_DIR}" EXCLUDE_FROM_ALL)
+  # Compile each multi-target backend once for the facade, core and tests.
+  add_library(yzk_codec_mei_highway OBJECT mei_byte_hwy.cc mei_idct_hwy.cc)
+  target_include_directories(yzk_codec_mei_highway PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
+  target_compile_features(yzk_codec_mei_highway PRIVATE cxx_std_17)
+  target_compile_definitions(yzk_codec_mei_highway PRIVATE YZK_CODEC_USE_HIGHWAY)
+  target_link_libraries(yzk_codec_mei_highway PRIVATE hwy)
+  set_target_properties(yzk_codec_mei_highway PROPERTIES
+    CXX_VISIBILITY_PRESET hidden VISIBILITY_INLINES_HIDDEN ON POSITION_INDEPENDENT_CODE ON)
 endif()
 
 if(NOT DEFINED AU_SOURCE_DIR OR NOT EXISTS "${AU_SOURCE_DIR}/src/dec/entis/common/erisan_decoder.cc")
@@ -91,9 +134,18 @@ add_library(yzk_codec_core_objects OBJECT
   ${AU_ENTIS_SOURCES}
 )
 target_compile_features(yzk_codec_core_objects PUBLIC cxx_std_17)
+if(YZK_CODEC_USE_HIGHWAY)
+  target_compile_definitions(yzk_codec_core_objects PRIVATE YZK_CODEC_USE_HIGHWAY)
+endif()
 target_include_directories(yzk_codec_core_objects BEFORE PRIVATE "${YZK_ERISAN_INCLUDE_DIR}")
 target_include_directories(yzk_codec_core_objects PRIVATE "${CMAKE_CURRENT_LIST_DIR}" "${AU_SOURCE_DIR}/src")
 target_compile_options(yzk_codec_core_objects PRIVATE -include cstdint)
+foreach(kernel IN ITEMS IDCT FILTER PREDICTION)
+  if(YZK_CODEC_EXPERIMENTAL_MEI_${kernel})
+    target_compile_definitions(yzk_codec_core_objects PRIVATE YZK_CODEC_EXPERIMENTAL_MEI_${kernel})
+  endif()
+endforeach()
+
 set_target_properties(yzk_codec_core_objects PROPERTIES
   CXX_VISIBILITY_PRESET hidden
   VISIBILITY_INLINES_HIDDEN ON
@@ -102,11 +154,17 @@ set_target_properties(yzk_codec_core_objects PROPERTIES
 add_library(yzk_codec_core STATIC $<TARGET_OBJECTS:yzk_codec_core_objects>)
 target_compile_features(yzk_codec_core PUBLIC cxx_std_17)
 target_include_directories(yzk_codec_core PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/core")
+if(YZK_CODEC_USE_HIGHWAY)
+  target_link_libraries(yzk_codec_core PRIVATE yzk_codec_mei_highway hwy)
+endif()
 
 if(YZK_CODEC_SANITIZERS)
-  target_compile_options(yzk_codec_core_objects PRIVATE
-    -g -O1 -fno-omit-frame-pointer
-    -fsanitize=address,undefined -fno-sanitize-recover=all)
+  foreach(target IN ITEMS yzk_codec_core_objects yzk_codec_mei_highway)
+    if(TARGET ${target})
+      target_compile_options(${target} PRIVATE -g -O1 -fno-omit-frame-pointer
+        -fsanitize=address,undefined -fno-sanitize-recover=all)
+    endif()
+  endforeach()
   target_link_options(yzk_codec_core INTERFACE -fsanitize=address,undefined)
 endif()
 
@@ -132,12 +190,17 @@ if(YZK_CODEC_CORE_TESTS)
   add_executable(codec_valid_corpus_test core/tests/valid_corpus_test.cc)
   target_link_libraries(codec_valid_corpus_test PRIVATE yzk_codec_core)
   add_test(NAME codec_valid_corpus_properties COMMAND codec_valid_corpus_test)
+  add_executable(codec_mei_adaptive_tiles_test core/tests/mei_adaptive_tiles_test.cc)
+  target_link_libraries(codec_mei_adaptive_tiles_test PRIVATE yzk_codec_core Threads::Threads)
+  add_test(NAME codec_mei_adaptive_tile_policy COMMAND codec_mei_adaptive_tiles_test)
   add_custom_target(codec_core_check_targets DEPENDS codec_public_consumer_test
     codec_shading_test codec_container_test codec_decode_test codec_valid_corpus_test)
   add_executable(codec_media_worker_test ../../tests/codec_decode_worker_test.cc)
   add_executable(codec_media_prefetch_test ../../tests/codec_mei_prefetch_test.cc)
   add_executable(codec_media_budget_test ../../tests/codec_media_budget_test.cc)
-  foreach(test IN ITEMS codec_media_worker_test codec_media_prefetch_test codec_media_budget_test)
+  add_executable(codec_mei_adaptive_bridge_test ../../tests/codec_mei_adaptive_bridge_test.cc)
+  foreach(test IN ITEMS codec_media_worker_test codec_media_prefetch_test codec_media_budget_test
+      codec_mei_adaptive_bridge_test)
     target_compile_features(${test} PRIVATE cxx_std_17)
     target_link_libraries(${test} PRIVATE Threads::Threads)
     add_test(NAME ${test} COMMAND ${test})
@@ -149,12 +212,33 @@ if(YZK_CODEC_CORE_TESTS)
   target_link_libraries(codec_mei_worker_concurrency_test PRIVATE yzk_codec_core Threads::Threads)
   add_test(NAME codec_mei_worker_concurrency COMMAND codec_mei_worker_concurrency_test)
   add_custom_target(codec_check_targets DEPENDS codec_core_check_targets codec_media_worker_test
-    codec_media_prefetch_test codec_media_budget_test codec_mei_pcm_stream_test codec_mei_worker_concurrency_test)
+    codec_media_prefetch_test codec_media_budget_test codec_mei_pcm_stream_test codec_mei_worker_concurrency_test
+    codec_mei_adaptive_tiles_test codec_mei_adaptive_bridge_test)
   add_executable(codec_core_benchmark core/tests/core_benchmark.cc)
   target_link_libraries(codec_core_benchmark PRIVATE yzk_codec_core)
+  foreach(kernel IN ITEMS idct filter prediction)
+    add_executable(codec_mei_${kernel}_test "../../tests/codec_mei_${kernel}_test.cc")
+    target_compile_features(codec_mei_${kernel}_test PRIVATE cxx_std_17)
+    if(YZK_CODEC_USE_HIGHWAY)
+      target_compile_definitions(codec_mei_${kernel}_test PRIVATE YZK_CODEC_USE_HIGHWAY)
+      target_link_libraries(codec_mei_${kernel}_test PRIVATE yzk_codec_mei_highway hwy)
+    endif()
+    add_test(NAME codec_mei_${kernel}_exact COMMAND codec_mei_${kernel}_test)
+    add_dependencies(codec_check_targets codec_mei_${kernel}_test)
+    if(YZK_CODEC_SANITIZERS)
+      target_compile_options(codec_mei_${kernel}_test PRIVATE
+        -g -O1 -fno-omit-frame-pointer -fno-pie
+        -fsanitize=address,undefined -fno-sanitize-recover=all)
+      target_link_options(codec_mei_${kernel}_test PRIVATE -no-pie -fsanitize=address,undefined)
+    endif()
+  endforeach()
+  add_executable(codec_mei_tile_probe core/tests/mei_tile_probe.cc)
+  target_link_libraries(codec_mei_tile_probe PRIVATE yzk_codec_core Threads::Threads)
   if(YZK_CODEC_SANITIZERS)
-    foreach(test IN ITEMS codec_public_consumer_test codec_shading_test codec_container_test
-        codec_decode_test codec_valid_corpus_test codec_media_worker_test codec_media_prefetch_test codec_media_budget_test codec_mei_pcm_stream_test codec_mei_worker_concurrency_test)
+    foreach(test IN ITEMS codec_mei_tile_probe codec_public_consumer_test codec_shading_test
+        codec_container_test codec_decode_test codec_valid_corpus_test codec_media_worker_test
+        codec_media_prefetch_test codec_media_budget_test codec_mei_pcm_stream_test
+        codec_mei_worker_concurrency_test codec_mei_adaptive_tiles_test)
       target_compile_options(${test} PRIVATE
         -g -O1 -fno-omit-frame-pointer -fno-pie
         -fsanitize=address,undefined -fno-sanitize-recover=all)
@@ -189,6 +273,9 @@ add_library(yzk_codec SHARED
 
 )
 target_link_libraries(yzk_codec PRIVATE godot-cpp yzk_codec_core_objects Threads::Threads)
+if(YZK_CODEC_USE_HIGHWAY)
+  target_link_libraries(yzk_codec PRIVATE yzk_codec_mei_highway hwy)
+endif()
 target_compile_features(yzk_codec PRIVATE cxx_std_17)
 target_compile_options(yzk_codec PRIVATE -include cstdint)
 target_link_options(yzk_codec PRIVATE -Wl,--no-undefined)

@@ -200,6 +200,7 @@ var _mei_stream_source := false
 var _mei_stream_extra_bytes := 0
 # Developer opt-in. Neither shipped settings nor existing callers opt in.
 var mei_stream_pcm16_enabled := bool(ProjectSettings.get_setting("entis/experimental/mei_stream_pcm16", false))
+var mei_adaptive_tiles_enabled := bool(ProjectSettings.get_setting("entis/experimental/mei_adaptive_macroblocks", false))
 var _mei_application_suspended := false
 var _mei_audio_paused_by_application := false
 # Older native builds and deterministic tick tests can use the same scalar
@@ -2079,10 +2080,14 @@ func _queue_mei_background(rewind_target: int = -1) -> int:
 	var rgba_bytes := mei_movie_width * mei_movie_height * 4
 	var pcm: PackedByteArray = mei_movie_decoded.get("audio_data", PackedByteArray())
 	var retained := (pcm.size() + _mei_seek_pcm_bytes.size()) * 2 + rgba_bytes * (5 + mei_movie_queue.size()) + maxi(0, _mei_stream_extra_bytes)
-	var generation := int(mei_movie_codec.call(
-		"queue_mei_background", mei_movie_bytes, index,
-		PackedByteArray() if is_seek else mei_movie_anchor_rgba, mei_movie_decode_flags,
-		is_seek, MAX_MEI_GOP_BUFFER_BYTES, retained))
+	var reference := PackedByteArray() if is_seek else mei_movie_anchor_rgba
+	var generation: int
+	if mei_adaptive_tiles_enabled and OS.get_name() == "Linux" and mei_movie_codec.has_method("get_mei_tile_stats"):
+		generation = int(mei_movie_codec.call("queue_mei_background", mei_movie_bytes, index, reference,
+			mei_movie_decode_flags, is_seek, MAX_MEI_GOP_BUFFER_BYTES, retained, true))
+	else:
+		generation = int(mei_movie_codec.call("queue_mei_background", mei_movie_bytes, index, reference,
+			mei_movie_decode_flags, is_seek, MAX_MEI_GOP_BUFFER_BYTES, retained))
 	_mei_background_generation = maxi(0, generation)
 	return generation
 
@@ -2734,28 +2739,98 @@ func _clear_shader_material_texture_refs(material: ShaderMaterial) -> void:
 			material.set_shader_parameter(flag, false)
 
 
+const SHADING_BUDGET_RETRY_MSEC := 250
+const MAX_SHADING_SOURCE_PIXELS := 8388608
+
+
 func _clear_host_native_shading_cache(native_texture: TextureRect, effect_material: ShaderMaterial) -> void:
-	effect_material.set_shader_parameter("shading_levels_ready", false)
-	for parameter in ["shading_level_0", "shading_level_1", "shading_level_2", "shading_level_3", "shading_level_4"]:
-		effect_material.set_shader_parameter(parameter, null)
-	var shading_levels: Variant = native_texture.get_meta("native_shading_levels") if native_texture.has_meta("native_shading_levels") else null
+	if effect_material != null:
+		effect_material.set_shader_parameter("shading_levels_ready", false)
+		for parameter in ["shading_level_0", "shading_level_1", "shading_level_2", "shading_level_3", "shading_level_4"]:
+			effect_material.set_shader_parameter(parameter, null)
+	var shading_levels: Variant = native_texture.get_meta("native_shading_levels", [])
 	if shading_levels is Array:
 		(shading_levels as Array).clear()
-	for meta_name in ["native_shading_levels", "native_shading_key"]:
+	# Release the logical media charge after unbinding and clearing references.
+	for meta_name in ["native_shading_levels", "native_shading_key", "native_shading_retry", "native_shading_reservation"]:
 		if native_texture.has_meta(meta_name):
 			native_texture.remove_meta(meta_name)
+
+
+func _begin_host_native_shading(sprite: CsxHostClass.HostSprite) -> Dictionary:
+	var codec: Object = ClassDB.instantiate("YzkCodec") if ClassDB.class_exists("YzkCodec") else null
+	var width := sprite.texture.get_width()
+	var height := sprite.texture.get_height()
+	if codec == null or not codec.has_method("begin_shading_levels") or width <= 0 or height <= 0 or width * height > MAX_SHADING_SOURCE_PIXELS:
+		return {"ok": false, "error": "Native Shading reservation API or supported source unavailable."}
+	var prepared: Dictionary = codec.call("begin_shading_levels", width, height)
+	if not prepared.get("ok", false):
+		return prepared
+	var reservation: RefCounted = prepared["reservation"]
+	# Preserve rendered texture readback when possible. A genuine HostSprite
+	# also owns its source bitmap; the CPU-only renderer can use it without
+	# forging a blank texture or mutating the shared decoded image.
+	var source_image: Image = null
+	if DisplayServer.get_name() != "headless" or sprite.image == null:
+		source_image = sprite.texture.get_image()
+	if source_image == null or source_image.is_empty():
+		source_image = sprite.image
+	if source_image == null or source_image.is_empty() or source_image.get_size() != Vector2i(width, height):
+		return {"ok": false, "error": "Native Shading source could not be read."}
+	if source_image.get_format() != Image.FORMAT_RGBA8 or source_image.has_mipmaps():
+		source_image = source_image.duplicate() as Image
+		if source_image == null:
+			return {"ok": false, "error": "Could not create the Native Shading staging image."}
+		source_image.clear_mipmaps()
+		source_image.convert(Image.FORMAT_RGBA8)
+	var level_data: Array = reservation.call("build_levels", source_image.get_data())
+	source_image = null
+	var textures: Array = []
+	for bytes: PackedByteArray in level_data:
+		var level_image := Image.create_from_data(width, height, false, Image.FORMAT_RGBA8, bytes)
+		var level_texture := ImageTexture.create_from_image(level_image)
+		if level_texture == null:
+			textures.clear()
+			break
+		textures.append(level_texture)
+	level_data.clear()
+	if textures.size() != 5 or not reservation.call("finish_upload"):
+		return {"ok": false, "error": "Native Shading did not stage all five levels."}
+	return {"ok": true, "textures": textures, "reservation": reservation}
+
+
+func _host_native_shading_levels(sprite: CsxHostClass.HostSprite, native_texture: TextureRect, effect_material: ShaderMaterial) -> Array:
+	var cache_key := [sprite.texture.get_instance_id()]
+	if native_texture.get_meta("native_shading_key", []) == cache_key:
+		return native_texture.get_meta("native_shading_levels", [])
+	var retry: Array = native_texture.get_meta("native_shading_retry", [])
+	var now := Time.get_ticks_msec()
+	if retry.size() == 2 and retry[0] == cache_key and now < int(retry[1]):
+		return []
+	_clear_host_native_shading_cache(native_texture, effect_material)
+	var result := _begin_host_native_shading(sprite)
+	if result.get("busy", false):
+		# Leave no completed key or uncharged fallback cache. The active
+		# presentation retries on its normal ticks, at most four times/sec.
+		native_texture.set_meta("native_shading_retry", [cache_key, now + SHADING_BUDGET_RETRY_MSEC])
+		return []
+	native_texture.set_meta("native_shading_key", cache_key)
+	if not result.get("ok", false):
+		native_texture.set_meta("native_shading_levels", [])
+		push_warning(str(result.get("error", "Native Shading is unavailable.")))
+		return []
+	native_texture.set_meta("native_shading_reservation", result["reservation"])
+	native_texture.set_meta("native_shading_levels", result["textures"])
+	return result["textures"]
 
 
 func _clear_host_native_effect_material_cache(native_texture: TextureRect) -> void:
-	var effect_material: Variant = native_texture.get_meta("native_effect_material") if native_texture.has_meta("native_effect_material") else null
-	if effect_material is ShaderMaterial:
-		_clear_shader_material_texture_refs(effect_material as ShaderMaterial)
-		_clear_host_native_shading_cache(native_texture, effect_material as ShaderMaterial)
+	var effect_material: ShaderMaterial = native_texture.get_meta("native_effect_material") as ShaderMaterial if native_texture.has_meta("native_effect_material") else null
+	if effect_material != null:
+		_clear_shader_material_texture_refs(effect_material)
+	_clear_host_native_shading_cache(native_texture, effect_material)
 	if native_texture.has_meta("native_effect_material"):
 		native_texture.remove_meta("native_effect_material")
-	for meta_name in ["native_shading_levels", "native_shading_key"]:
-		if native_texture.has_meta(meta_name):
-			native_texture.remove_meta(meta_name)
 
 
 func _clear_host_native_cg_tone_material(native_texture: TextureRect) -> void:
@@ -3338,27 +3413,8 @@ func _apply_host_sprite_projection(wrapper: Control, sprite: CsxHostClass.HostSp
 			effect_material.set_shader_parameter("raster_mesh_size", float(sprite.fields.get("effect_mesh_size", 1)))
 			effect_material.set_shader_parameter("raster_frequency", float(sprite.fields.get("effect_frequency", 0)))
 			effect_material.set_shader_parameter("raster_transition", bool(sprite.fields.get("effect_transition", false)))
-			if effect_mode == 8 or effect_mode == 9:
-				var shade_cache_key := [sprite.texture.get_instance_id()]
-				var shade_textures: Array = native_texture.get_meta("native_shading_levels", [])
-				if native_texture.get_meta("native_shading_key", []) != shade_cache_key:
-					_clear_host_native_shading_cache(native_texture, effect_material)
-					shade_textures = []
-					var codec: Object = ClassDB.instantiate("YzkCodec")
-					var source_image := sprite.texture.get_image()
-					if codec != null and codec.has_method("build_shading_levels") and source_image != null and not source_image.is_empty() and source_image.get_width() * source_image.get_height() <= 8388608:
-						source_image.convert(Image.FORMAT_RGBA8)
-						var level_data: Array = codec.call("build_shading_levels", source_image.get_data(), source_image.get_width(), source_image.get_height())
-						for bytes: PackedByteArray in level_data:
-							var level_image := Image.create_from_data(source_image.get_width(), source_image.get_height(), false, Image.FORMAT_RGBA8, bytes)
-							shade_textures.append(ImageTexture.create_from_image(level_image))
-					if shade_textures.size() == 5:
-						native_texture.set_meta("native_shading_levels", shade_textures)
-						native_texture.set_meta("native_shading_key", shade_cache_key)
-					else:
-						native_texture.set_meta("native_shading_key", shade_cache_key)
-						native_texture.set_meta("native_shading_levels", [])
-						push_warning("YzkCodec unavailable or invalid image for native Shading effect")
+			if (effect_mode == 8 or effect_mode == 9) and native_texture.is_visible_in_tree():
+				var shade_textures := _host_native_shading_levels(sprite, native_texture, effect_material)
 				if shade_textures.size() == 5:
 					effect_material.set_shader_parameter("shading_levels_ready", true)
 					effect_material.set_shader_parameter("shading_level_0", shade_textures[0])

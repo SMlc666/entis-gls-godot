@@ -16,6 +16,17 @@ clearance review.
   applies CMake/header adjustments there; it does not edit a vendored source
   tree in place.
 
+## Google Highway MEI SIMD backend
+
+- Upstream: [google/highway](https://github.com/google/highway), v1.4.0 at
+  `2607d3b5b0113992fe84d3848859eae13b3b52c1`.
+- The CMake build verifies the immutable release archive by SHA-256,
+  then builds only the static Highway runtime/dispatch library. The codec
+  does not use contrib, examples, tests or a system Highway shared library.
+- Use the permissive BSD 3-Clause option of the dual license. Include
+  [Highway's upstream notices](tools/highway-LICENSE.txt) when distributing
+  binaries using this backend.
+
 ## Generated Linux artifacts
 
 `tools/build_arc_unpacker.sh` currently installs these files in
