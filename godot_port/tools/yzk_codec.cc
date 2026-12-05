@@ -80,8 +80,15 @@ struct MeiFrameRecord {
     char picture_type = 'P';
 };
 
+struct MioChunkPcmRange {
+    size_t declared_bytes;
+    size_t padded_bytes;
+};
+
 struct MioDecodeEstimate {
     uint64_t decoded_audio_bytes = 0;
+    uint64_t declared_audio_bytes = 0;
+    std::vector<MioChunkPcmRange> pcm_ranges;
     uint64_t compressed_chunk_bytes = 0;
     uint64_t max_decoded_chunk_bytes = 0;
     uint64_t max_compressed_chunk_bytes = 0;
@@ -828,6 +835,7 @@ bool validate_mio_size(const uint8_t *data, const ContainerSections &sections,
     // budget against that allocation rather than only the declared/raw count.
     const uint64_t block_width = lossless ? 1ULL : (1ULL << subband_degree);
     uint64_t total_samples = 0;
+    uint64_t declared_samples = 0;
     uint64_t compressed_chunk_bytes = 0;
     uint64_t max_decoded_chunk_bytes = 0;
     uint64_t max_compressed_chunk_bytes = 0;
@@ -858,12 +866,22 @@ bool validate_mio_size(const uint8_t *data, const ContainerSections &sections,
             error = "Decoded MIO audio would exceed the output limit.";
             return false;
         }
+        declared_samples += chunk_samples;
+        estimate.pcm_ranges.push_back({
+            static_cast<size_t>(chunk_samples * channels * sizeof(int16_t)),
+            static_cast<size_t>(chunk_pcm_bytes),
+        });
     }
     if (total_samples == 0 || header_samples == 0) {
         error = "MIO contains no samples.";
         return false;
     }
+    if (declared_samples != header_samples) {
+        error = "MIO SoundStm sample totals disagree with SoundInf.";
+        return false;
+    }
     estimate.decoded_audio_bytes = total_samples * channels * sizeof(int16_t);
+    estimate.declared_audio_bytes = declared_samples * channels * sizeof(int16_t);
     estimate.compressed_chunk_bytes = compressed_chunk_bytes;
     estimate.max_decoded_chunk_bytes = max_decoded_chunk_bytes;
     estimate.max_compressed_chunk_bytes = max_compressed_chunk_bytes;
@@ -961,8 +979,9 @@ bool validate_mei_size(
     }
     if (!validate_mio_size(data, sections, error, audio_estimate)) return false;
     // The three bounded parser tables are destroyed after indexing. The
-    // persistent index keeps only the frame vector and its actual capacity.
-    metadata_estimate_bytes = static_cast<uint64_t>(frame_records.capacity()) * sizeof(MeiFrameRecord);
+    // persistent index keeps frame records and decoded audio chunk ranges.
+    metadata_estimate_bytes = static_cast<uint64_t>(frame_records.capacity()) * sizeof(MeiFrameRecord)
+        + static_cast<uint64_t>(audio_estimate.pcm_ranges.capacity()) * sizeof(MioChunkPcmRange);
     return true;
 }
 
@@ -986,6 +1005,32 @@ uint8_t *allocate_packed_output(godot::PackedByteArray &output, size_t count) {
     if (!destination)
         throw std::runtime_error("Cannot access codec output.");
     return destination;
+}
+
+// The vendor decoder retains subband alignment in its returned PCM. Those
+// samples are decoder scratch, not part of the SoundStm playback timeline.
+godot::PackedByteArray pack_declared_mio_pcm(const au::res::Audio &audio,
+    const MioDecodeEstimate &estimate) {
+    godot::PackedByteArray output;
+    uint8_t *dst = allocate_packed_output(output, static_cast<size_t>(estimate.declared_audio_bytes));
+    const auto *src = audio.samples.get<const uint8_t>();
+    const size_t input_bytes = audio.samples.size();
+    const size_t output_bytes = static_cast<size_t>(output.size());
+    size_t input_offset = 0;
+    size_t output_offset = 0;
+    for (const MioChunkPcmRange &range : estimate.pcm_ranges) {
+        if (range.declared_bytes > range.padded_bytes
+            || range.padded_bytes > input_bytes - input_offset
+            || range.declared_bytes > output_bytes - output_offset)
+            throw std::runtime_error("MIO PCM chunk falls outside its validated range.");
+        if (range.declared_bytes != 0)
+            std::memcpy(dst + output_offset, src + input_offset, range.declared_bytes);
+        input_offset += range.padded_bytes;
+        output_offset += range.declared_bytes;
+    }
+    if (input_offset != input_bytes || output_offset != output_bytes)
+        throw std::runtime_error("MIO PCM chunk totals disagree with the decoded output.");
+    return output;
 }
 
 godot::PackedByteArray copy_packed_output(const void *source, size_t count) {
@@ -1458,7 +1503,7 @@ Dictionary YzkCodec::decode_mio(const PackedByteArray &input) const {
             || (audio.bits_per_sample != 8 && audio.bits_per_sample != 16
                 && audio.bits_per_sample != 24 && audio.bits_per_sample != 32))
             return codec_failure("Decoded MIO audio is outside the supported bounds.");
-        const PackedByteArray samples = copy_packed_output(audio.samples.get<const uint8_t>(), audio.samples.size());
+        const PackedByteArray samples = pack_declared_mio_pcm(audio, estimate);
         Dictionary result;
         result["ok"] = true;
         result["channels"] = static_cast<int64_t>(audio.channel_count);
@@ -1516,7 +1561,7 @@ Dictionary YzkCodec::decode_mei(const PackedByteArray &input) const {
         const au::res::Audio audio = decoder.decode(logger, file);
         if (audio.samples.empty() || audio.samples.size() != index.audio_estimate.decoded_audio_bytes
             || audio.samples.size() > kMaxCodecOutputBytes
-            || expected_audio_bytes > audio.samples.size()
+            || expected_audio_bytes != index.audio_estimate.declared_audio_bytes
             || audio.channel_count != channels || audio.sample_rate != sample_rate
             || audio.bits_per_sample != bits_per_sample)
             return codec_failure("Decoded MEI audio is outside the supported bounds.");
@@ -1542,7 +1587,7 @@ Dictionary YzkCodec::decode_mei(const PackedByteArray &input) const {
                 first_frame_min_luma, first_frame_max_luma, video_error,
                 false, nullptr, nullptr, nullptr, nullptr, false,
                 first_frame.operation_flags, 0, &first_frame_reference_rgba);
-        const PackedByteArray samples = copy_packed_output(audio.samples.get<const uint8_t>(), static_cast<size_t>(expected_audio_bytes));
+        const PackedByteArray samples = pack_declared_mio_pcm(audio, index.audio_estimate);
         Dictionary result;
         result["ok"] = true;
         result["width"] = static_cast<int64_t>(width);
