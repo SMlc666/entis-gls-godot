@@ -3285,6 +3285,7 @@ class HostFile extends RefCounted:
 	var is_open: bool = false
 	var _story_log_open := false
 	var _story_log_at_end := false
+	var _pending_thumbnail: Dictionary = {}
 
 	func _init(p_host: CsxHost, p_vm: RefCounted = null) -> void:
 		host = p_host
@@ -3293,8 +3294,7 @@ class HostFile extends RefCounted:
 			host._register_runtime_member(&"services", host.runtime_services, self)
 
 	func open(path: String, mode: int = 2) -> int:
-		is_open = false
-		current_path = ""
+		close()
 		if mode not in [MODE_READ, MODE_WRITE, MODE_READ_WRITE, MODE_CREATE_WRITE]:
 			return 1
 		if host == null or path.is_empty():
@@ -3366,6 +3366,7 @@ class HostFile extends RefCounted:
 		return 0 if success else 1
 
 	func close() -> int:
+		_pending_thumbnail.clear()
 		_story_log_open = false
 		_story_log_at_end = false
 		is_open = false
@@ -3375,7 +3376,9 @@ class HostFile extends RefCounted:
 	func save_object(obj: Variant) -> int:
 		if not is_open or _story_log_open or current_mode == MODE_READ or host == null or current_path.is_empty():
 			return 1
-		var ok: bool = host.save_object_file(current_path, obj)
+		var ok: bool = host.save_object_file(current_path, obj, _pending_thumbnail)
+		if ok:
+			_pending_thumbnail.clear()
 		return 0 if ok else 1
 
 	func load_object(obj: Variant) -> int:
@@ -3387,7 +3390,17 @@ class HostFile extends RefCounted:
 	func save_thumbnail_image(spr: Variant, w: int = 120, h: int = 90) -> int:
 		if not is_open or _story_log_open or current_mode == MODE_READ or host == null or current_path.is_empty():
 			return 1
-		return 0 if host.save_thumbnail(current_path, spr, w, h) else 1
+		if current_mode != MODE_CREATE_WRITE:
+			return 0 if host.save_thumbnail(current_path, spr, w, h) else 1
+		# The authored create transaction writes the bitmap before SaveObject.
+		# Keep the explicit capture owned by this open file, not a sidecar the
+		# following fallback background capture can overwrite.
+		var data := host._make_thumbnail_png(spr, w, h)
+		if not data.get("ok", false):
+			host.last_error = str(data.get("error", "无法生成缩略图。"))
+			return 1
+		_pending_thumbnail = data
+		return 0
 
 	func is_existing(path: String) -> int:
 		if host != null:
@@ -4944,8 +4957,8 @@ func save_thumbnail(filename: String, spr: Variant, w: int = 120, h: int = 90) -
 
 
 func _make_thumbnail_png(spr: Variant, w: int, h: int) -> Dictionary:
-	if w <= 0 or h <= 0:
-		return {"ok": false, "error": "缩略图尺寸必须为正数。"}
+	if not _thumbnail_dimensions_allowed(w, h):
+		return {"ok": false, "error": "缩略图尺寸超出允许范围。"}
 	var img: Image = null
 	if spr is HostSprite and spr.texture != null:
 		img = spr.texture.get_image()
@@ -4958,8 +4971,8 @@ func _make_thumbnail_png(spr: Variant, w: int, h: int) -> Dictionary:
 	var copy := img.duplicate()
 	copy.resize(w, h, Image.INTERPOLATE_BILINEAR)
 	var png_bytes: PackedByteArray = copy.save_png_to_buffer()
-	if png_bytes.is_empty():
-		return {"ok": false, "error": "Godot 无法编码存档缩略图。"}
+	if png_bytes.is_empty() or png_bytes.size() > MAX_THUMBNAIL_BYTES:
+		return {"ok": false, "error": "Godot 无法编码存档缩略图或输出超出限制。"}
 	return {"ok": true, "has_image": true, "bytes": png_bytes}
 
 
@@ -5148,9 +5161,9 @@ func _read_bounded_thumbnail(path: String) -> Dictionary:
 
 func _thumbnail_dimensions_allowed(width: int, height: int) -> bool:
 	return width > 0 and height > 0 and width <= MAX_THUMBNAIL_DIMENSION and height <= MAX_THUMBNAIL_DIMENSION and width <= MAX_THUMBNAIL_PIXELS / height
-func save_object_file(filename: String, obj: Variant) -> bool:
+func save_object_file(filename: String, obj: Variant, captured_thumbnail: Dictionary = {}) -> bool:
 	var sp := get_save_path(filename)
-	var thumbnail_data := _make_thumbnail_png(null, 120, 90)
+	var thumbnail_data := _make_thumbnail_png(null, 120, 90) if captured_thumbnail.is_empty() else captured_thumbnail
 	if not thumbnail_data.get("ok", false):
 		last_error = "无法生成存档缩略图: %s" % thumbnail_data.get("error", "未知错误")
 		return false

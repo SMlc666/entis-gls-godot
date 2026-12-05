@@ -174,6 +174,28 @@ func _run() -> void:
 	expect(not failing_host.save_object_file("thumbnail_failure.json", thumbnail_fixture), "A thumbnail write failure must fail before the save manifest is committed")
 	expect(FileAccess.get_file_as_bytes(failure_save_path) == previous_failure_save, "Thumbnail commit failure must roll the main save back to its previous version")
 	expect(failing_host.is_thumbnail_current("thumbnail_failure.json"), "A failed thumbnail generation must leave the previously committed save image current")
+	# Original mode-5 Save writes a Window capture first, then SaveObject on
+	# the same handle. Neither the live background nor the previous thumbnail
+	# is allowed to replace it, and abandoning the handle must not commit it.
+	var authored_file := CsxHostClass.HostFile.new(failing_host)
+	var capture := CsxHostClass.HostSprite.new(0, failing_host)
+	capture.image = Image.create(4, 4, false, Image.FORMAT_RGBA8)
+	capture.image.fill(Color.MAGENTA)
+	expect(authored_file.open("thumbnail_failure.json", 5) == 0 and authored_file.save_thumbnail_image(capture, 4, 4) == 0, "An authored capture should stage in its file handle")
+	expect(FileAccess.get_file_as_bytes(failure_save_path) == previous_failure_save, "Staging cannot alter the committed save")
+	expect(authored_file.save_object(thumbnail_fixture) != 0 and FileAccess.get_file_as_bytes(failure_save_path) == previous_failure_save, "An authored thumbnail write failure preserves the previous generation")
+	failing_host.fail_thumbnail_writes = false
+	expect(authored_file.save_object(thumbnail_fixture) == 0, "Retry commits the staged authored screenshot, without substituting the background")
+	var selected: Dictionary = failing_host.load_thumbnail_image("thumbnail_failure.json")
+	var explicit_image := selected.get("image") as Image
+	expect(explicit_image != null and explicit_image.get_size() == Vector2i(4, 4) and explicit_image.get_pixel(0, 0) == Color.MAGENTA, "Committed save manifest must reference the authored magenta capture")
+	var committed_bytes := FileAccess.get_file_as_bytes(failure_save_path)
+	expect(authored_file.save_thumbnail_image(capture, 4, 4) == 0 and authored_file.close() == 0 and FileAccess.get_file_as_bytes(failure_save_path) == committed_bytes, "Close abandons an uncommitted capture")
+	expect(authored_file.open("thumbnail_reopened.json", 5) == 0 and authored_file.save_object(thumbnail_fixture) == 0, "New file can write without an explicit image")
+	selected = failing_host.load_thumbnail_image("thumbnail_reopened.json")
+	explicit_image = selected.get("image") as Image
+	expect(explicit_image != null and explicit_image.get_pixel(0, 0) == Color.BLUE, "Reopened file cannot reuse a stale staged capture")
+	authored_file.close()
 	# Keep the established fixture's visual source independent from thumbnail tests.
 	host.current_bg_texture = null
 	var file_name := "round_trip.json"
