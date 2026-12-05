@@ -40,6 +40,11 @@ file(GLOB_RECURSE AU_ENTIS_SOURCES CONFIGURE_DEPENDS "${AU_SOURCE_DIR}/src/dec/e
 list(FILTER AU_ENTIS_SOURCES EXCLUDE REGEX "/noa_archive_decoder\\.cc$")
 list(FILTER AU_ENTIS_SOURCES EXCLUDE REGEX "/common/erisan_decoder\\.cc$")
 list(FILTER AU_ENTIS_SOURCES EXCLUDE REGEX "/audio/lossy\\.cc$")
+list(FILTER AU_ENTIS_SOURCES EXCLUDE REGEX "/audio/lossless\\.cc$")
+list(FILTER AU_ENTIS_SOURCES EXCLUDE REGEX "/common/huffman_decoder\\.cc$")
+include("${CMAKE_CURRENT_LIST_DIR}/prepare_arc_pcm8.cmake")
+yzk_prepare_arc_pcm8("${AU_SOURCE_DIR}/src" "${CMAKE_CURRENT_BINARY_DIR}/yzk-au-overlay"
+  YZK_PCM8_SOURCES)
 include("${CMAKE_CURRENT_LIST_DIR}/prepare_arc_lossy_audio.cmake")
 yzk_prepare_arc_lossy_audio("${AU_SOURCE_DIR}/src" "${CMAKE_CURRENT_BINARY_DIR}/yzk-au-overlay"
   YZK_LOSSY_AUDIO_SOURCE)
@@ -62,6 +67,7 @@ add_library(yzk_codec_core_objects OBJECT
   "${CMAKE_CURRENT_LIST_DIR}/erisan_literal_encoder.cc"
   "${YZK_ERISAN_SOURCE}"
   "${YZK_LOSSY_AUDIO_SOURCE}"
+  ${YZK_PCM8_SOURCES}
   "${AU_SOURCE_DIR}/src/types.cc"
   "${AU_SOURCE_DIR}/src/err.cc"
   "${AU_SOURCE_DIR}/src/algo/format.cc"

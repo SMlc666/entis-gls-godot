@@ -1,6 +1,7 @@
 extends SceneTree
 
 const CsxHostClassForTest = preload("res://scripts/csx_host.gd")
+const AdvPlayerForTest = preload("res://scripts/adv_player.gd")
 const AUDIO_RATE := 8000
 const MOVIE_WIDTH := 16
 const MOVIE_HEIGHT := 16
@@ -48,8 +49,29 @@ func _run() -> void:
 	if not await _exercise_valid_media(codec):
 		quit(1)
 		return
+	if not await _exercise_detached_pcm8():
+		printerr("FAIL detached movie audio must keep the signed PCM8 playback mapping")
+		quit(1)
+		return
 	print("PASS generated ERI, MIO, MEI frame and filter contracts, async open/playback and packaged fallback")
 	quit(0)
+
+
+func _exercise_detached_pcm8() -> bool:
+	var stream := AudioStreamWAV.new()
+	stream.format = AudioStreamWAV.FORMAT_8_BITS
+	stream.mix_rate = AUDIO_RATE
+	var source := PackedByteArray([0, 1, 127, 128, 129, 255])
+	var job := AdvPlayerForTest.DetachedMeiAudio.new(stream, source, 8, "pcm_u8")
+	if not job.begin():
+		return false
+	var deadline := Time.get_ticks_msec() + 3000
+	while not job.ready() and Time.get_ticks_msec() < deadline:
+		await create_timer(0.001).timeout
+	var completed := job.ready()
+	var prepared := job.finish()
+	return completed and prepared and source == PackedByteArray([0, 1, 127, 128, 129, 255]) \
+		and stream.data == PackedByteArray([128, 129, 255, 0, 1, 127])
 
 
 func _exercise_valid_media(codec: Object) -> bool:

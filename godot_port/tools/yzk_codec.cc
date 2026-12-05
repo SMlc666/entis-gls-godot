@@ -340,6 +340,7 @@ Dictionary YzkCodec::decode_mio(const PackedByteArray &input) const try {
     result["channels"] = static_cast<int64_t>(decoded.value.channels);
     result["sample_rate"] = static_cast<int64_t>(decoded.value.sample_rate);
     result["bits_per_sample"] = static_cast<int64_t>(decoded.value.bits_per_sample);
+    result["pcm_encoding"] = decoded.value.bits_per_sample == 8 ? "pcm_u8" : "pcm_s16le";
     result["data"] = samples;
     return result;
 } catch (const std::exception &error) {
@@ -392,6 +393,7 @@ static Dictionary pack_mei_open(const codec::MeiIndexMetadata &index, const Pack
     result["channels"] = static_cast<int64_t>(channels);
     result["sample_rate"] = static_cast<int64_t>(sample_rate);
     result["bits_per_sample"] = static_cast<int64_t>(bits_per_sample);
+    result["pcm_encoding"] = bits_per_sample == 8 ? "pcm_u8" : "pcm_s16le";
     result["audio_data"] = samples;
     result["first_frame_entropy_decoded"] = first_frame_entropy_decoded;
     result["first_frame_decoded"] = first_frame_decoded;

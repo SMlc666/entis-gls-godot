@@ -140,6 +140,37 @@ void check_eri_and_mio() {
     }
 }
 
+void check_unsigned_pcm8() {
+    for (const std::uint32_t channels : {1u, 2u}) {
+        Bytes expected;
+        for (unsigned chunk = 0; chunk < 2; ++chunk)
+            for (const std::uint8_t sample : {96, 192, 32, 128})
+                for (unsigned channel = 0; channel < channels; ++channel)
+                    expected.push_back(sample);
+        const auto mio = make_mio_pcm8(channels);
+        Bytes pcm;
+        const auto estimated = inspect_mio(view(mio));
+        REQUIRE_OK(estimated.status);
+        CHECK(estimated.value.pcm_bytes_per_sample == 1);
+        CHECK(estimated.value.declared_audio_bytes == expected.size());
+        CHECK(estimated.value.decoded_audio_bytes == expected.size());
+        const auto audio = decode_mio_into(view(mio), {allocate_bytes, &pcm});
+        REQUIRE_OK(audio.status);
+        CHECK(audio.value.bits_per_sample == 8);
+        CHECK(audio.value.channels == channels);
+        CHECK(audio.value.sample_rate == 8000);
+        CHECK(pcm == expected);
+
+        const auto mei = make_mei(2, channels);
+        const auto index = inspect_mei(view(mei));
+        REQUIRE_OK(index.status);
+        CHECK(index.value.bits_per_sample == 8);
+        CHECK(index.value.channels == channels);
+        REQUIRE_OK(decode_mei_audio_into(view(mei), {allocate_bytes, &pcm}));
+        CHECK(pcm == expected);
+    }
+}
+
 ByteView payload_for(const Bytes &source, const MeiFrameRecord &record) {
     CHECK(record.offset <= source.size());
     CHECK(record.payload_size <= source.size() - record.offset);
@@ -242,6 +273,7 @@ int main() {
     check_erisan();
     check_pcm_chunk_output();
     check_eri_and_mio();
+    check_unsigned_pcm8();
     check_mei_frames();
     std::cout << "PASS standalone ERISA-N context and NOA byte parity, ERI RGBA, MIO PCM, and MEI PCM and I/B/P pixels/references\n";
 }
