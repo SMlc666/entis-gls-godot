@@ -17,12 +17,16 @@ of the reference output, not requirements for running machine instructions
 of a particular architecture. The separate Godot shading effect is not
 this video filter and does not change here.
 
-The prediction reference remains separate from the displayed, potentially
-filtered frame. A requested `NoLoopFilter` overrides `UseLoopFilter`, as
-before. Qualification covers the original 800×600 top-down opening's legacy
+Forced whole-frame filtering preserves the unfiltered prediction
+reference. In contrast, the authored local filter flag (0x08) filters the
+prediction surface itself, so later P/B frames reference the changed
+pixels. An independent, well-formed variant established that behavior;
+the shipped opening has no authored local filter flags. A requested
+`NoLoopFilter` overrides `UseLoopFilter` and the authored local flag.
+Qualification covers the original 800×600 top-down opening's legacy
 profile, including I/P/B and automatic, disabled, and forced filter modes.
-It does not establish alpha, other format or orientation variants, authored
-local filter flags absent from the opening, or newer SDK compatibility.
+It does not establish alpha, other format or orientation variants, or newer
+SDK compatibility.
 The original playback cursor does not emit its last stored picture: the
 2,519 reference playback pictures are distinct from the 2,520 stored and
 locally decoded picture sections. A direct official decode proves the
