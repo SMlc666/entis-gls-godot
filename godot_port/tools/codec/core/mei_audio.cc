@@ -39,6 +39,11 @@ uint64_t estimate_mei_open_working_set(
     size_t input_bytes, const MeiIndexMetadata &index) {
     const MioDecodeEstimate &audio = index.audio_estimate;
     const uint64_t input_size = input_bytes;
+    const uint64_t video_live = frame_bytes(index) * 6
+        + coefficient_bytes(index) * 4
+        + static_cast<uint64_t>(index.frames.size()) * 512;
+    if (!index.has_audio())
+        return input_size + index.metadata_estimate_bytes + video_live;
     const uint64_t expected_audio_bytes = static_cast<uint64_t>(index.declared_samples)
         * index.channels * (index.bits_per_sample / 8);
     const uint64_t copy_phase = input_size * 3 + index.metadata_estimate_bytes;
@@ -62,9 +67,6 @@ uint64_t estimate_mei_open_working_set(
     const uint64_t decoder_scratch = audio.transformation == 0x03020000U
         ? audio.max_decoded_chunk_bytes * 2
         : audio.max_decoded_chunk_bytes * 8 + kMeiDctFixedScratchBytes;
-    const uint64_t video_live = frame_bytes(index) * 6
-        + coefficient_bytes(index) * 4
-        + static_cast<uint64_t>(index.frames.size()) * 512;
     const uint64_t decode_phase = input_size * 2 + index.metadata_estimate_bytes
         + compressed_live + aggregate_audio + decoder_scratch
         + expected_audio_bytes + video_live;
@@ -91,6 +93,8 @@ Status detail::decode_mei_audio_preflighted(ByteView movie, const MeiIndexMetada
     const auto working_set = estimate_mei_open_working_set(movie.size, index);
     if (working_set > kMaxMeiWorkingSetBytes)
         return {ErrorCode::exhausted, "MEI estimated live working set would exceed the 256 MiB session budget."};
+
+    if (!index.has_audio()) return {};
 
     // MEI and MIO share SoundInf/SoundStm coding. Adapt only an owned copy
     // of the signature and release it before the decoder allocates chunks.
@@ -135,7 +139,7 @@ Status decode_mei_audio(ByteView movie, ConsumeOutput output) noexcept try {
     if (!output.call) return {ErrorCode::invalid_input, "MEI PCM output destination is missing."};
     detail::StagedPcm staged;
     auto status = decode_mei_audio_into(movie, staged.destination());
-    if (status && !staged.consume(output))
+    if (status && !staged.bytes.empty() && !staged.consume(output))
         return {ErrorCode::sink_rejected, "MEI output destination rejected the PCM data."};
     return status;
 } catch (const std::bad_alloc &) {

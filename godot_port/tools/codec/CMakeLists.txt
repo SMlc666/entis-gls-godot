@@ -19,12 +19,24 @@ list(FILTER AU_ENTIS_SOURCES EXCLUDE REGEX "/common/erisan_decoder\\.cc$")
 list(FILTER AU_ENTIS_SOURCES EXCLUDE REGEX "/audio/lossy\\.cc$")
 list(FILTER AU_ENTIS_SOURCES EXCLUDE REGEX "/audio/lossless\\.cc$")
 list(FILTER AU_ENTIS_SOURCES EXCLUDE REGEX "/common/huffman_decoder\\.cc$")
+list(FILTER AU_ENTIS_SOURCES EXCLUDE REGEX "/common/gamma_decoder\\.cc$")
+list(FILTER AU_ENTIS_SOURCES EXCLUDE REGEX "/image/lossless\\.cc$")
+include("${CMAKE_CURRENT_LIST_DIR}/prepare_arc_gamma.cmake")
+yzk_prepare_arc_gamma("${AU_SOURCE_DIR}/src" "${CMAKE_CURRENT_BINARY_DIR}/yzk-au-overlay"
+  YZK_GAMMA_SOURCES)
 include("${CMAKE_CURRENT_LIST_DIR}/prepare_arc_pcm8.cmake")
 yzk_prepare_arc_pcm8("${AU_SOURCE_DIR}/src" "${CMAKE_CURRENT_BINARY_DIR}/yzk-au-overlay"
   YZK_PCM8_SOURCES)
 include("${CMAKE_CURRENT_LIST_DIR}/prepare_arc_lossy_audio.cmake")
 yzk_prepare_arc_lossy_audio("${AU_SOURCE_DIR}/src" "${CMAKE_CURRENT_BINARY_DIR}/yzk-au-overlay"
   YZK_LOSSY_AUDIO_SOURCE)
+
+# Native Win32 reference PCM rounds the LOT operations separately.
+# On AArch64, contracted multiply-adds otherwise change signed PCM by 1 LSB.
+if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+  set_property(SOURCE "${YZK_LOSSY_AUDIO_SOURCE}" APPEND PROPERTY
+    COMPILE_OPTIONS "-ffp-contract=off")
+endif()
 include("${CMAKE_CURRENT_LIST_DIR}/prepare_arc_erisan.cmake")
 yzk_prepare_arc_erisan("${AU_SOURCE_DIR}/src" "${CMAKE_CURRENT_BINARY_DIR}/yzk-au-overlay"
   YZK_ERISAN_SOURCE YZK_ERISAN_INCLUDE_DIR)
@@ -45,6 +57,7 @@ add_library(yzk_codec_core_objects OBJECT
   "${YZK_ERISAN_SOURCE}"
   "${YZK_LOSSY_AUDIO_SOURCE}"
   ${YZK_PCM8_SOURCES}
+  ${YZK_GAMMA_SOURCES}
   "${AU_SOURCE_DIR}/src/types.cc"
   "${AU_SOURCE_DIR}/src/err.cc"
   "${AU_SOURCE_DIR}/src/algo/format.cc"
@@ -68,7 +81,7 @@ add_library(yzk_codec_core_objects OBJECT
 )
 target_compile_features(yzk_codec_core_objects PUBLIC cxx_std_17)
 target_include_directories(yzk_codec_core_objects BEFORE PRIVATE "${YZK_ERISAN_INCLUDE_DIR}")
-target_include_directories(yzk_codec_core_objects PRIVATE "${AU_SOURCE_DIR}/src")
+target_include_directories(yzk_codec_core_objects PRIVATE "${CMAKE_CURRENT_LIST_DIR}" "${AU_SOURCE_DIR}/src")
 target_compile_options(yzk_codec_core_objects PRIVATE -include cstdint)
 set_target_properties(yzk_codec_core_objects PROPERTIES
   CXX_VISIBILITY_PRESET hidden

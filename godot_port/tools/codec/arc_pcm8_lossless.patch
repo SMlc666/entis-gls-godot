@@ -40,6 +40,9 @@
 +        size_t decode_counted(u8 *output, const size_t output_size);
 --- a/dec/entis/common/huffman_decoder.cc
 +++ b/dec/entis/common/huffman_decoder.cc
+@@ -73 +73 @@
+-    if (code == -1)
++    if (code == 0 || code == HuffmanFlags::Escape)
 @@ -104,0 +105,5 @@
 +    (void)decode_counted(output, output_size);
 +}

@@ -128,6 +128,13 @@ void check_eri_and_mio() {
     CHECK(image.value.height == 2);
     CHECK(pixels == solid_rgba(4, 0));
 
+    const auto long_eri = make_eri_large_gamma_block();
+    const auto long_image = decode_eri(view(long_eri), {allocate_bytes, &pixels});
+    REQUIRE_OK(long_image.status);
+    CHECK(long_image.value.width == 256);
+    CHECK(long_image.value.height == 256);
+    CHECK(pixels == solid_rgba(65536, 0));
+
     for (const auto chunks : {1u, 2u, 7u, 64u}) {
         const auto mio = make_mio(chunks);
         Bytes pcm;
@@ -186,6 +193,35 @@ void check_zero_residual(const DecodedMeiFrame &frame) {
     CHECK(frame.maximum_luma == 0);
 }
 
+void check_video_only_mei() {
+    const auto movie_bytes = make_mei(0, 0, false);
+    const auto inspected = inspect_mei(view(movie_bytes));
+    REQUIRE_OK(inspected.status);
+    const auto &info = inspected.value;
+    CHECK(!info.has_audio());
+    CHECK(info.channels == 0 && info.declared_samples == 0
+        && info.sample_rate == 0 && info.bits_per_sample == 0);
+    CHECK(info.audio_estimate.pcm_ranges.empty());
+    bool allocated = false;
+    bool consumed = false;
+    const AllocateOutput allocator{[](void *state, std::size_t) -> std::uint8_t * {
+        *static_cast<bool *>(state) = true;
+        return nullptr;
+    }, &allocated};
+    const ConsumeOutput sink{[](void *state, ByteView) {
+        *static_cast<bool *>(state) = true;
+        return false;
+    }, &consumed};
+    REQUIRE_OK(decode_mei_audio_into(view(movie_bytes), allocator));
+    REQUIRE_OK(decode_mei_audio(view(movie_bytes), sink));
+    CHECK(!allocated && !consumed);
+    CHECK(info.frames.size() == 3);
+    const auto &i = info.frames[0];
+    const auto decoded = decode_mei_frame(payload_for(movie_bytes, i), info.width, info.height, i);
+    REQUIRE_OK(decoded.status);
+    CHECK(decoded.value.rgba == solid_rgba(info.width * info.height, 0));
+}
+
 void check_mei_frames() {
     const auto movie_bytes = make_mei();
     const auto index = inspect_mei(view(movie_bytes));
@@ -195,6 +231,7 @@ void check_mei_frames() {
     for (const auto chunks : {1u, 2u, 7u, 64u}) {
         const auto with_soundtrack = make_mei(chunks);
         Bytes pcm;
+        CHECK(inspect_mei(view(with_soundtrack)).value.has_audio());
         REQUIRE_OK(decode_mei_audio(view(with_soundtrack), {collect_bytes, &pcm}));
         CHECK(pcm == Bytes(8 * chunks, 0));
     }
@@ -275,5 +312,6 @@ int main() {
     check_eri_and_mio();
     check_unsigned_pcm8();
     check_mei_frames();
+    check_video_only_mei();
     std::cout << "PASS standalone ERISA-N context and NOA byte parity, ERI RGBA, MIO PCM, and MEI PCM and I/B/P pixels/references\n";
 }

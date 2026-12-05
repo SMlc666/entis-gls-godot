@@ -59,6 +59,9 @@ struct MeiIndexMetadata {
     std::uint32_t bits_per_sample = 0;
     MioDecodeEstimate audio_estimate;
     std::uint64_t metadata_estimate_bytes = 0;
+
+    // Video-only MEI has no SoundInf, no SoundStm, and zero PCM metadata.
+    bool has_audio() const noexcept { return channels != 0; }
 };
 
 // These calculate decode bounds and metadata; they never decode payloads.

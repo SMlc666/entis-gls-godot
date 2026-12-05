@@ -362,7 +362,8 @@ Dictionary YzkCodec::decode_mei(const PackedByteArray &input) const {
         result["channels"] = static_cast<int64_t>(channels);
         result["sample_rate"] = static_cast<int64_t>(sample_rate);
         result["bits_per_sample"] = static_cast<int64_t>(bits_per_sample);
-        result["pcm_encoding"] = bits_per_sample == 8 ? "pcm_u8" : "pcm_s16le";
+        result["has_audio"] = index.has_audio();
+        result["pcm_encoding"] = !index.has_audio() ? "" : (bits_per_sample == 8 ? "pcm_u8" : "pcm_s16le");
         result["audio_data"] = samples;
         result["first_frame_entropy_decoded"] = first_frame_entropy_decoded;
         result["first_frame_decoded"] = first_frame_decoded;
