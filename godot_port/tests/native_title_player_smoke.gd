@@ -306,39 +306,44 @@ func _run() -> void:
 		if input_var.get("name", "") == "input":
 			native_input_filter = input_var.get("value", null)
 			break
-	if not _require(
-		native_input_filter is CsxHostClass.HostInputFilter
-		and native_input_filter.filter_file == "input.xml"
-		and native_input_filter.input_assignments.get("button:5", []).size() > 0,
-		"The original input.xml Q-to-button-5 mapping must be available to LoadSaveWindow after the title window detaches it (value=%s open=%s file=%s mappings=%s)" % [
-			str(native_input_filter),
-			str(native_input_filter.is_open if native_input_filter is CsxHostClass.HostInputFilter else false),
-			str(native_input_filter.filter_file if native_input_filter is CsxHostClass.HostInputFilter else ""),
-			str(native_input_filter.input_assignments.get("button:5", []) if native_input_filter is CsxHostClass.HostInputFilter else [])
-		]
-	): return
-	if not _require(_native_stack_has(player.vm.call_stack, "Starting"), "Continue must keep the authored application frame through LoadSave"): return
 	var quit_load_event := InputEventKey.new()
-	quit_load_event.keycode = KEY_Q
-	quit_load_event.unicode = KEY_Q
+	quit_load_event.keycode = KEY_ESCAPE
 	quit_load_event.pressed = true
-	Input.parse_input_event(quit_load_event)
-	config_wait_frames = 0
-	while config_wait_frames < 180 and _native_stack_has(player.vm.call_stack, "LoadSaveWindow::run"):
-		await process_frame
-		config_wait_frames += 1
+	if not _require(native_input_filter is CsxHostClass.HostInputFilter
+		and native_input_filter.authored_button_index_for_press(quit_load_event) >= 0,
+		"The original input.xml must author the physical Esc used to close LoadSaveWindow"): return
+	if not _require(_native_stack_has(player.vm.call_stack, "Starting"), "Continue must keep the authored application frame through LoadSave"): return
+	await create_timer(0.45).timeout
+	root.push_input(quit_load_event)
 	var release_load_event := InputEventKey.new()
-	release_load_event.keycode = KEY_Q
-	release_load_event.unicode = KEY_Q
+	release_load_event.keycode = KEY_ESCAPE
 	release_load_event.pressed = false
-	Input.parse_input_event(release_load_event)
-	if not _require(not _native_stack_has(player.vm.call_stack, "LoadSaveWindow::run") and player.is_title_mode, "The original input.xml Q command must return from LoadSaveWindow to Title()"): return
+	root.push_input(release_load_event)
+	var load_close_deadline := Time.get_ticks_msec() + 6000
+	while Time.get_ticks_msec() < load_close_deadline:
+		await process_frame
+		if not _native_stack_has(player.vm.call_stack, "LoadSaveWindow::run") and _native_stack_has(player.vm.call_stack, "GetCommand"):
+			break
+	if not _require(not _native_stack_has(player.vm.call_stack, "LoadSaveWindow::run") and player.is_title_mode, "The original physical Esc must return from LoadSaveWindow to Title()"): return
 	var exit_requested := OS.get_cmdline_user_args().has("--verify-exit")
 	if exit_requested:
-		var exit_sprite = _find_button_sprite(native_window.root_sprites, "ID_EXITGAME")
-		var exit_wrapper: Control = player.host_sprite_controls.get(exit_sprite.get_instance_id())
-		if not _require(exit_wrapper.is_visible_in_tree(), "Exit must be visible before clicking"): return
-		_click(exit_wrapper.get_node("NativeButton"))
+		var exit_button: TextureButton
+		var exit_deadline := Time.get_ticks_msec() + 6000
+		while Time.get_ticks_msec() < exit_deadline:
+			await process_frame
+			native_window = player.vm.native_ui_host_window()
+			if native_window == null:
+				continue
+			var exit_sprite = _find_button_sprite(native_window.root_sprites, "ID_EXITGAME")
+			if exit_sprite == null or not player._can_deliver_native_sprite_input(exit_sprite):
+				continue
+			var exit_wrapper: Control = player.host_sprite_controls.get(exit_sprite.get_instance_id())
+			exit_button = exit_wrapper.get_node_or_null("NativeButton") if exit_wrapper != null else null
+			if exit_button != null and exit_button.is_visible_in_tree() and not exit_button.disabled:
+				break
+			exit_button = null
+		if not _require(exit_button != null, "Exit must be visible and owned by the active authored command scope"): return
+		_click(exit_button)
 		var confirm_deadline := Time.get_ticks_msec() + 6000
 		var yes_button: TextureButton
 		while Time.get_ticks_msec() < confirm_deadline:
