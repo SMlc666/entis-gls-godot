@@ -105,8 +105,8 @@ func _run() -> void:
 		printerr("FAIL Native HostWindow renderer is hidden")
 		await _finish(1)
 		return
-	if player.title_bg.visible or player.title_logo.visible:
-		printerr("FAIL Legacy title artwork should be hidden while the native title runs")
+	if player.title_panel.get_child_count() != 0:
+		printerr("FAIL Authored Title must not have hand-painted controls or artwork")
 		await _finish(1)
 		return
 

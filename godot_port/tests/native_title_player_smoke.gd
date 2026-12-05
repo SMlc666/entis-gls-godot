@@ -208,7 +208,7 @@ func _run() -> void:
 	if not _require(tile_material.get_shader_parameter("scroll_uv").is_equal_approx(expected_scroll), "TileImage speed must advance in source-pixel units at each 100 ms interval"): return
 	await process_frame
 	var hand_made_menu = player.title_panel.find_child("TitleMenu", true, false)
-	if not _require(hand_made_menu != null and not hand_made_menu.visible, "Hand-authored title menu must be hidden"): return
+	if not _require(hand_made_menu == null, "Native Title must not construct any hand-authored menu"): return
 	var config_sprite = null
 	for sprite in native_window.root_sprites:
 		if sprite.fields.get("form_page_id") == "ID_PAGE_MENU":

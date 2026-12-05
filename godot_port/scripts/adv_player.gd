@@ -226,9 +226,6 @@ var tex_save_close_focus: Texture2D
 
 # Title Screen UI Nodes
 var title_panel: PanelContainer
-var title_bg: TextureRect
-var title_logo: TextureRect
-var title_sublogo: TextureRect
 var is_title_mode: bool = false
 var native_appreciation_mode: bool = false
 var start_in_title: bool = false
@@ -969,7 +966,7 @@ func run_runtime_frame(delta: float, now_usec: int) -> void:
 	# With the frontend acting as the outer game loop, a normal return from
 	# ScenarioLoop (including confirmed ID_TITLE) must resume the original
 	# Title entry after CSX runs cleanup. Never convert a VM failure into it.
-	if is_running and not is_recollect_mode and vm.is_halted and vm.completed_entry_name == "ScenarioLoop" and vm.last_error.is_empty() and vm.has_function("Title"):
+	if is_running and not is_recollect_mode and vm.is_halted and vm.completed_entry_name == "ScenarioLoop" and vm.last_error.is_empty():
 		_show_title_screen()
 		return
 	# Animation and any synchronous CSX mutations are ready to present.
@@ -2563,96 +2560,7 @@ func _build_title_screen_ui() -> void:
 	title_panel.add_theme_stylebox_override("panel", style)
 	add_child(title_panel)
 
-	# Title background
-	title_bg = TextureRect.new()
-	title_bg.name = "TitleBg"
-	title_bg.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
-	title_bg.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
-	title_bg.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_COVERED
-	title_bg.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	title_panel.add_child(title_bg)
-
-	# Title Logo
-	title_logo = TextureRect.new()
-	title_logo.name = "TitleLogo"
-	title_logo.position = Vector2(223, 95)
-	title_logo.size = Vector2(354, 75)
-	title_logo.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
-	title_logo.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
-	title_logo.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	title_panel.add_child(title_logo)
-
-	# Title Sublogo
-	title_sublogo = TextureRect.new()
-	title_sublogo.name = "TitleSublogo"
-	title_sublogo.position = Vector2(511, 171)
-	title_sublogo.size = Vector2(68, 25)
-	title_sublogo.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
-	title_sublogo.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
-	title_sublogo.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	title_panel.add_child(title_sublogo)
-
-	# Button menu container
-	var menu_box := VBoxContainer.new()
-	menu_box.name = "TitleMenu"
-	menu_box.anchor_left = 0.58
-	menu_box.anchor_right = 0.92
-	menu_box.anchor_top = 0.55
-	menu_box.anchor_bottom = 0.90
-	menu_box.add_theme_constant_override("separation", 12)
-	menu_box.alignment = BoxContainer.ALIGNMENT_CENTER
-	title_panel.add_child(menu_box)
-
-	var start_btn := Button.new()
-	start_btn.name = "TitleStartBtn"
-	start_btn.text = "▶ 开始新游戏 (Start Game)"
-	start_btn.custom_minimum_size = Vector2(0, 42)
-	start_btn.add_theme_font_size_override("font_size", 17)
-	start_btn.pressed.connect(_on_title_start_game)
-	menu_box.add_child(start_btn)
-
-	var continue_btn := Button.new()
-	continue_btn.name = "TitleContinueBtn"
-	continue_btn.text = "📂 读取存档 (Continue)"
-	continue_btn.custom_minimum_size = Vector2(0, 42)
-	continue_btn.add_theme_font_size_override("font_size", 17)
-	continue_btn.pressed.connect(func(): _open_save_load_modal("load"))
-	menu_box.add_child(continue_btn)
-
-	var config_btn := Button.new()
-	config_btn.name = "TitleConfigBtn"
-	config_btn.text = "⚙ 选项设置 (Config)"
-	config_btn.custom_minimum_size = Vector2(0, 42)
-	config_btn.add_theme_font_size_override("font_size", 17)
-	config_btn.pressed.connect(_open_config_modal)
-	menu_box.add_child(config_btn)
-
-	var qload_btn := Button.new()
-	qload_btn.name = "TitleQloadBtn"
-	qload_btn.text = "⚡ 快速读取 (Quick Load)"
-	qload_btn.custom_minimum_size = Vector2(0, 42)
-	qload_btn.add_theme_font_size_override("font_size", 17)
-	qload_btn.pressed.connect(_on_quick_load)
-	menu_box.add_child(qload_btn)
-
-	var gallery_btn := Button.new()
-	gallery_btn.name = "TitleGalleryBtn"
-	gallery_btn.text = "🎨 鉴赏与回想 (Extra / Gallery)"
-	gallery_btn.custom_minimum_size = Vector2(0, 42)
-	gallery_btn.add_theme_font_size_override("font_size", 17)
-	gallery_btn.pressed.connect(_open_appreciation_modal)
-	menu_box.add_child(gallery_btn)
-
-	var quit_btn := Button.new()
-	quit_btn.name = "TitleQuitBtn"
-	quit_btn.text = "✕ 退出游戏 (Exit)"
-	quit_btn.custom_minimum_size = Vector2(0, 42)
-	quit_btn.add_theme_font_size_override("font_size", 17)
-	quit_btn.pressed.connect(func(): get_tree().quit(0))
-	menu_box.add_child(quit_btn)
-
-	# The original CSX Title() function owns the title-window tree. Render that
-	# HostWindow separately from the legacy fallback menu above.
+	# Authored Title() is the only source of title controls and artwork.
 	host_window_layer = Control.new()
 	host_window_layer.name = "HostWindowLayer"
 	host_window_layer.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
@@ -2667,86 +2575,6 @@ func _build_title_screen_ui() -> void:
 	host_window_canvas.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	host_window_canvas.clip_contents = true
 	host_window_layer.add_child(host_window_canvas)
-
-
-func _load_title_assets() -> void:
-	if host == null:
-		return
-	var bg_res := host.load_image("FRM_0611.eri", "title.noa")
-	if bg_res.get("ok", false) and bg_res.get("texture") != null:
-		title_bg.texture = bg_res["texture"]
-	var logo_res := host.load_image("FRM_0612.eri", "title.noa")
-	if logo_res.get("ok", false) and logo_res.get("texture") != null:
-		title_logo.texture = logo_res["texture"]
-	var sublogo_res := host.load_image("FRM_0613.eri", "title.noa")
-	if sublogo_res.get("ok", false) and sublogo_res.get("texture") != null:
-		title_sublogo.texture = sublogo_res["texture"]
-
-	_apply_native_title_skin()
-
-	# Play title theme
-	host.play_bgm("BGM07.mio")
-
-
-func _apply_native_title_skin() -> void:
-	if host == null or title_panel == null:
-		return
-	var res_mgr := CsxHostClass.HostResourceManager.new(host)
-	if res_mgr.load_resource("title.noa") != 1:
-		return
-	var page_spr := CsxHostClass.HostSprite.new(0, host)
-	if res_mgr.create_form_page(page_spr, "ID_PAGE_MENU_FULL") != 1:
-		return
-
-	var menu_box: Control = title_panel.find_child("TitleMenu", true, false)
-	if menu_box != null:
-		menu_box.set_anchors_preset(Control.PRESET_TOP_LEFT)
-		menu_box.position = Vector2(338, 324)
-		menu_box.size = Vector2(127, 155)
-		if menu_box is VBoxContainer:
-			(menu_box as VBoxContainer).add_theme_constant_override("separation", 7)
-
-	var qload_btn: Control = title_panel.find_child("TitleQloadBtn", true, false)
-	if qload_btn != null:
-		qload_btn.visible = false
-
-	var btn_map := {
-		"ID_START": title_panel.find_child("TitleStartBtn", true, false),
-		"ID_CONTINUE": title_panel.find_child("TitleContinueBtn", true, false),
-		"ID_CONFIG": title_panel.find_child("TitleConfigBtn", true, false),
-		"ID_APPRECIATION": title_panel.find_child("TitleGalleryBtn", true, false),
-		"ID_EXITGAME": title_panel.find_child("TitleQuitBtn", true, false),
-	}
-
-	for child in page_spr.children:
-		var btn: Button = btn_map.get(child.btn_id, null)
-		if btn != null:
-			btn.text = ""
-			btn.icon = child.btn_normal_tex
-			btn.flat = true
-			btn.custom_minimum_size = Vector2(127, 24)
-			var empty_style := StyleBoxEmpty.new()
-			btn.add_theme_stylebox_override("normal", empty_style)
-			btn.add_theme_stylebox_override("hover", empty_style)
-			btn.add_theme_stylebox_override("pressed", empty_style)
-			btn.add_theme_stylebox_override("focus", empty_style)
-
-			var normal_tex: Texture2D = child.btn_normal_tex
-			var focus_tex: Texture2D = child.btn_focus_tex
-			var pushed_tex: Texture2D = child.btn_pushed_tex if child.btn_pushed_tex else focus_tex
-			btn.mouse_entered.connect(func(): if focus_tex: btn.icon = focus_tex)
-			btn.mouse_exited.connect(func(): if normal_tex: btn.icon = normal_tex)
-			btn.button_down.connect(func(): if pushed_tex: btn.icon = pushed_tex)
-			btn.button_up.connect(func(): if btn.is_hovered() and focus_tex: btn.icon = focus_tex else: if normal_tex: btn.icon = normal_tex)
-
-	if not title_panel.has_node("TitleVersionLabel"):
-		var ver_label := Label.new()
-		ver_label.name = "TitleVersionLabel"
-		ver_label.text = "Ver 1.01"
-		ver_label.position = Vector2(730, 575)
-		ver_label.add_theme_font_size_override("font_size", 13)
-		ver_label.add_theme_color_override("font_color", Color(1, 1, 1, 0.8))
-		title_panel.add_child(ver_label)
 
 
 ## Change VM and input scope together. A host-owned confirmation cannot outlive
@@ -2780,22 +2608,23 @@ func _reset_story_controls() -> void:
 
 
 func _show_title_screen() -> void:
-	if title_bg != null: title_bg.visible = false
-	if title_logo != null: title_logo.visible = false
-	if title_sublogo != null: title_sublogo.visible = false
-	var old_menu := title_panel.find_child("TitleMenu", true, false) if title_panel != null else null
-	if old_menu is Control: old_menu.visible = false
-	var old_version := title_panel.find_child("TitleVersionLabel", true, false) if title_panel != null else null
-	if old_version is Control: old_version.visible = false
-	title_panel.visible = true
 	if not _start_native_title_script():
-		_reset_story_interaction_state("title-fallback")
-		# Keep a visible fallback if this CSX build has no native Title function.
-		_load_title_assets()
-		if title_bg != null: title_bg.visible = true
-		if title_logo != null: title_logo.visible = true
-		if title_sublogo != null: title_sublogo.visible = true
-		if old_menu is Control: old_menu.visible = true
+		_reset_story_interaction_state("title-contract-failed")
+		is_running = false
+		is_title_mode = false
+		if title_panel != null:
+			title_panel.hide()
+		if host_window_layer != null:
+			host_window_layer.hide()
+		if host_window_canvas != null:
+			for child in host_window_canvas.get_children():
+				host_window_canvas.remove_child(child)
+				child.queue_free()
+		host_sprite_controls.clear()
+		var error_text := "Entis 兼容性错误：无法启动原版 Title()。"
+		if message_label != null:
+			message_label.text = error_text
+		push_error("[AdvPlayer] " + error_text)
 		return
 	print("[AdvPlayer] Switched to original CSX Title() screen.")
 
