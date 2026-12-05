@@ -12,7 +12,7 @@ func _run() -> void:
 		printerr("FAIL native Story dialogue body: ", failure)
 		quit(1)
 	else:
-		print("PASS native Story body tap/hold advances once; wheel/PageUp/button still open authored History, and first ready click advances after it closes")
+		print("PASS native Story body tap/hold advances once; authored wheel/H/Up/button open History, and first ready click advances after it closes")
 		quit(0)
 
 
@@ -30,12 +30,20 @@ func _probe(game: String) -> String:
 	for index in range(4):
 		if not await _expect_one_line(_body_point(index), 90 if index % 2 else 0):
 			return "ordinary body press %d did not advance exactly once without History" % index
-	for route: String in ["wheel", "pageup", "button"]:
+	# PageUp was a port-only alias, not an input.xml mapping.
+	_tap(KEY_PAGEUP)
+	for _frame in range(10):
+		await process_frame
+	if not _body_ready():
+		return "unbound PageUp must not invent a Story action"
+	for route: String in ["wheel", "H", "Up", "button"]:
 		match route:
 			"wheel":
 				_pointer_button(_body_point(0), MOUSE_BUTTON_WHEEL_UP, true)
-			"pageup":
-				_tap(KEY_PAGEUP)
+			"H":
+				_tap(KEY_H)
+			"Up":
+				_tap(KEY_UP)
 			"button":
 				if not _activate(_find("ID_HISTORY")):
 					return "genuine History button was not interactive"

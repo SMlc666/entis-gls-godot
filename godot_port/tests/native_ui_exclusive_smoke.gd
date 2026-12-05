@@ -15,15 +15,14 @@ func _run() -> void:
 	root.add_child(player)
 	player.set_process(false)
 	var node_count := _subtree_count(player)
-	# An empty runtime has no authored GUI to invoke. An attempted command
-	# may report that absence, but must not construct a substitute.
-	player._open_save_load_modal("load")
-	expect(player.last_missing_native_surface == "LoadSaveWindow:load",
-		"Missing original Load should be reported explicitly")
-	player._open_config_modal()
-	player._request_native_history()
+	# Unbound input must not invent a Story command without an authored filter.
+	for key: Key in [KEY_H, KEY_C, KEY_L, KEY_V]:
+		var event := InputEventKey.new()
+		event.keycode = key
+		event.pressed = true
+		root.push_input(event)
 	expect(not player._begin_native_application("main", "missing-original-entry"),
-		"Appreciation without a native script must fail closed")
+		"Application without a native script must fail closed")
 	expect(_subtree_count(player) == node_count, "Missing authored UI must not allocate its own controls")
 	for name in [
 		"TitleMenu", "DialogueBox", "AdvMenuBox", "BacklogPanel",
@@ -35,6 +34,8 @@ func _run() -> void:
 		"_build_backlog_ui", "_build_config_ui", "_build_voice_details_ui",
 		"_build_save_load_ui", "_build_confirm_dialog", "_build_appreciation_ui",
 		"_build_cg_fullscreen_viewer", "_show_confirm_dialog",
+		"_try_open_native_story_menu", "_request_native_history",
+		"_open_config_modal", "_open_save_load_modal",
 	]:
 		expect(not player.has_method(fn), "Do not leave a dormant fallback builder: " + fn)
 	player.free()

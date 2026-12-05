@@ -113,7 +113,11 @@ func _run() -> void:
 		await _fail_after_cleanup(player, save_dir, original_hashes, "Story ID_CONFIG must use the original CSX ConfigWindow, not the title or project-owned fallback state")
 		return
 
-	player._open_config_modal()
+	for pressed in [true, false]:
+		var key := InputEventKey.new()
+		key.keycode = KEY_C
+		key.pressed = pressed
+		root.push_input(key)
 	if _has_replacement_settings(player):
 		await _fail_after_cleanup(player, save_dir, original_hashes, "Project fallback must not open over the active native ConfigWindow")
 		return

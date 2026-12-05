@@ -3,10 +3,10 @@ extends SceneTree
 const Host = preload("res://scripts/csx_host.gd")
 const TestSupport = preload("res://tests/test_support.gd")
 const ROUTES := {
-	"ID_HISTORY": ["HistoryWindow::run", "ID_PAGE_HISTORY"],
-	"ID_CONFIG": ["ConfigWindow::run", "ID_PAGE_CONFIG"],
-	"ID_SAVE": ["LoadSaveWindow::run", "ID_PAGE_SAVE"],
-	"ID_LOAD": ["LoadSaveWindow::run", "ID_PAGE_LOAD"],
+	"ID_HISTORY": ["HistoryWindow::run", "ID_PAGE_HISTORY", KEY_H],
+	"ID_CONFIG": ["ConfigWindow::run", "ID_PAGE_CONFIG", KEY_C],
+	"ID_SAVE": ["LoadSaveWindow::run", "ID_PAGE_SAVE", KEY_V],
+	"ID_LOAD": ["LoadSaveWindow::run", "ID_PAGE_LOAD", KEY_L],
 }
 
 var player: Variant = null
@@ -33,11 +33,6 @@ func _run() -> void:
 		quit(1)
 		return
 	player = scene.instantiate()
-	if not player.has_method("_open_config_modal"):
-		player.free()
-		printerr("FAIL AdvPlayer script is unavailable")
-		quit(1)
-		return
 	player.game_dir = game_dir
 	player.start_in_title = false
 	player.start_scenario = "00_Z000"
@@ -65,30 +60,9 @@ func _run() -> void:
 	if player.find_child("ConfigPanel", true, false) != null or player.find_child("SaveLoadPanel", true, false) != null or player.find_child("BacklogPanel", true, false) != null or player.find_child("VoiceDetailsPanel", true, false) != null:
 		await _finish("Native Story startup eagerly allocated a compatibility panel")
 		return
-	var window_id := window.get_instance_id()
-	var command_scope: int = player.host.current_command_scope()
-	var targets: Array[Host.HostSprite] = []
-	player._collect_native_story_menu_targets(window.root_sprites, command, targets)
-	if targets.size() != 1:
-		await _finish("Expected one original Story menu control for %s" % command)
-		return
-	var sprite_id := targets[0].get_instance_id()
-	# A projected, supported Story must not open a fallback during a moment
-	# when the original input owner isn't ready to handle the request.
-	targets[0].enable(false)
 	_request(command)
-	targets[0].enable(true)
-	if player.host.pending_command_count() != 0:
-		await _finish("Disabled original %s must not enqueue or open a Godot fallback" % command)
-		return
-	_request(command)
-	_request(command)
-	var queued: Dictionary = player.host.peek_command_for_window(window_id)
-	if (queued.get("id") != command or int(queued.get("window_id", -1)) != window_id
-			or int(queued.get("scope_generation", -1)) != command_scope or int(queued.get("source_sprite_id", -1)) != sprite_id
-			or not queued.get("cursor_position") is Vector2i or player.host.pending_command_count() != 1
-			or player.is_config_open):
-		await _finish("Expected exactly one native window/sprite-owned %s command and no project overlay: %s" % [command, str(queued)])
+	if player.host.pending_command_count() != 0 or not player.host.has_pending_platform_input():
+		await _finish("Physical shortcut must queue only an InputFilter edge, not fabricate a HostWindow command")
 		return
 
 	var modal: String = ROUTES[command][0]
@@ -102,8 +76,8 @@ func _run() -> void:
 	if not modal_visible:
 		await _finish("Native %s did not reach visible %s (vm error=%s; host error=%s)" % [command, page, player.vm.last_error, player.host.last_error])
 		return
-	player._open_config_modal()
-	player._open_save_load_modal("load")
+	_tap_key(KEY_C)
+	_tap_key(KEY_L)
 	if player.find_child("ConfigPanel", true, false) != null or player.find_child("SaveLoadPanel", true, false) != null:
 		await _finish("Project Config/Save/Load fallback opened over the native %s modal" % command)
 		return
@@ -124,12 +98,7 @@ func _run() -> void:
 
 
 func _request(command: String) -> void:
-	if command == "ID_CONFIG":
-		player._open_config_modal()
-	elif command == "ID_HISTORY":
-		_tap_key(KEY_PAGEUP)
-	else:
-		player._open_save_load_modal("save" if command == "ID_SAVE" else "load")
+	_tap_key(ROUTES[command][2])
 
 
 func _tap_key(key: Key) -> void:
@@ -164,7 +133,7 @@ func _finish(error: String, command: String = "", page: String = "") -> void:
 		printerr("FAIL ", error)
 		quit(1)
 		return
-	print("PASS Story alternate %s entry uses one original HostWindow command and shows %s without fallback overlay" % [command, page])
+	print("PASS Story shortcut %s passes the original InputFilter and shows %s without fallback overlay" % [command, page])
 	quit(0)
 
 func _has_replacement_settings() -> bool:

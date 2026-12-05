@@ -191,12 +191,8 @@ func _run() -> void:
 		return
 	print("  Bustup is retained and displayed by the original HostWindow/HostSprite path.")
 
-	print("[3/5] Verifying absent History cannot construct a substitute ...")
-	var previous_compositor: bool = player.story_window_compositor_active
-	player.story_window_compositor_active = false
-	player._request_native_history()
-	player.story_window_compositor_active = previous_compositor
-	if not await _require(player.find_child("BacklogPanel", true, false) == null, "Missing authored History must not create a Godot replacement"):
+	print("[3/5] Verifying no legacy History interface is present ...")
+	if not await _require(player.find_child("BacklogPanel", true, false) == null and not player.has_method("_request_native_history"), "Only the authored input filter may open History"):
 		return
 
 	print("[4/5] Testing QuickSave, QuickLoad, audio restore and Video Fallback ...")

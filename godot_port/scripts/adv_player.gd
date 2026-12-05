@@ -78,7 +78,6 @@ var voice_char_mutes: Dictionary = {
 
 
 # Diagnostics for an authored UI feature unavailable in the current context.
-var last_missing_native_surface := ""
 
 # Title Screen UI Nodes
 var title_panel: PanelContainer
@@ -404,6 +403,7 @@ func _start_engine() -> void:
 	print("[AdvPlayer] Using game resources from: %s" % game_dir)
 
 	host = CsxHostClass.new(game_dir)
+	host.platform_input_events = true
 	host.cursor_position_provider = Callable(self, "_get_host_cursor_position")
 	if not save_dir_override.is_empty():
 		host.save_dir = save_dir_override
@@ -547,10 +547,10 @@ var _native_cancel_visual_frame: WeakRef
 
 
 func _input(event: InputEvent) -> void:
-	# Clear on release and on the start of every new press (before GUI
-	# dispatch), including a press aimed at an authored button or modal.
-	if host != null and event is InputEventMouseButton and event.button_index == MOUSE_BUTTON_LEFT:
-		host.story_advance_owns_left_press = false
+	# Releases must reach the same physical state even when a projected
+	# control now owns the pointer or focus moved during the press.
+	if host != null and (event is InputEventKey or event is InputEventMouseButton) and not event.is_pressed():
+		host.forward_platform_input(event)
 	# Cancel is not keyboard focus navigation and must not choose new art.
 	var wants_cancel: bool = (
 		(event is InputEventKey and event.pressed and not event.echo and event.keycode == KEY_ESCAPE)
@@ -563,14 +563,6 @@ func _input(event: InputEvent) -> void:
 	elif (event is InputEventKey and event.pressed and event.keycode != KEY_ESCAPE) or (event is InputEventJoypadButton and event.pressed):
 		last_host_input_was_pointer = false
 		_native_cancel_visual_frame = null
-
-	# Hidden authored dialogue is waiting in its own filter poll, not the
-	# ordinary line-advance path. Do not deliver this click to both.
-	if (event is InputEventMouseButton and event.pressed and event.button_index == MOUSE_BUTTON_LEFT
-		and story_window_compositor_active and not is_title_mode and not _is_story_paused()
-		and runtime_kernel.submit_dialogue_reveal(vm, host)):
-		get_viewport().set_input_as_handled()
-		return
 
 	# Capture a quick cancel tap before the focused Godot Control can eat it.
 	if not wants_cancel or host == null or vm == null:
@@ -588,13 +580,6 @@ func _input(event: InputEvent) -> void:
 			_native_cancel_visual_frame = weakref(modal)
 			runtime_kernel.submit_modal_cancel(host, window, modal, filter, index)
 			get_viewport().set_input_as_handled()
-
-
-func _native_modal_name() -> String:
-	if vm == null:
-		return ""
-	var modal = vm.front_native_modal_frame()
-	return modal.name if modal != null else ""
 
 
 func _native_window_ready_for_input(window: CsxHostClass.HostWindow) -> bool:
@@ -619,40 +604,20 @@ func _can_deliver_native_sprite_input(sprite: CsxHostClass.HostSprite) -> bool:
 
 
 func _gui_input(event: InputEvent) -> void:
-	if is_title_mode or not _native_modal_name().is_empty():
-		return
-	if event is InputEventMouseButton and event.pressed:
-		if event.button_index == MOUSE_BUTTON_WHEEL_UP:
-			_request_native_history()
-			accept_event()
-		elif event.button_index == MOUSE_BUTTON_LEFT and host != null and host.is_waiting_input:
-			if story_window_compositor_active and _native_stack_contains("AdvScreen::hitret"):
-				host.story_advance_owns_left_press = true
-			_advance_line()
-			accept_event()
+	# Projected buttons and scroll controls get first refusal. For an
+	# unclaimed pointer press, deliver the physical event, not a game ID.
+	if host != null and event is InputEventMouseButton and event.is_pressed() and host.forward_platform_input(event):
+		accept_event()
 
 
 func _unhandled_input(event: InputEvent) -> void:
-	if not _native_modal_name().is_empty():
-		return
-	if event is InputEventKey and event.pressed and not event.echo and event.keycode == KEY_CTRL:
-		if host != null and not _is_story_paused():
-			host.skip_input_pending = true
-	if event is InputEventKey and event.pressed and not event.echo:
-		if event.keycode == KEY_ESCAPE:
-			if not is_title_mode:
-				_open_config_modal()
-				get_viewport().set_input_as_handled()
-				return
-		elif event.keycode == KEY_PAGEUP and not is_title_mode:
-			_request_native_history()
-			get_viewport().set_input_as_handled()
-			return
-	if is_title_mode:
-		return
-	if event.is_action_pressed("ui_accept") or (event is InputEventKey and event.pressed and (event.keycode == KEY_SPACE or event.keycode == KEY_ENTER)):
-		if host != null and host.is_waiting_input:
-			_advance_line()
+	if event is InputEventKey and event.is_pressed() and not event.is_echo() and host != null and host.forward_platform_input(event):
+		get_viewport().set_input_as_handled()
+
+
+func _notification(what: int) -> void:
+	if what == NOTIFICATION_WM_WINDOW_FOCUS_OUT and host != null:
+		host.clear_platform_input()
 
 
 func _advance_line() -> void:
@@ -1564,12 +1529,6 @@ func _escape_native_message_brackets(text: String) -> String:
 		else:
 			parts.append(character)
 	return "".join(parts)
-
-
-func _request_native_history() -> void:
-	if _native_story_menu_modal_active() or _try_open_native_story_menu("ID_HISTORY"):
-		return
-	_report_missing_native_surface("Story:HistoryWindow")
 
 
 func _on_bg_updated(bg_name: String, texture: Texture2D) -> void:
@@ -2883,61 +2842,6 @@ func _queue_host_sprite_command(sprite: CsxHostClass.HostSprite, cursor: Vector2
 	return queued
 
 
-func _native_story_menu_modal_active() -> bool:
-	return not is_title_mode and not _native_modal_name().is_empty()
-
-
-## True means the verified native path owns this Story menu request. A
-## temporarily unavailable control must not open a second Godot UI.
-func _try_open_native_story_menu(command_id: String, diagnose_unavailable: bool = false) -> bool:
-	if is_title_mode or not story_window_compositor_active or host == null or vm == null or vm.data_vars.size() <= 4:
-		return false
-	var native_entry: String = NativeUiModal.STORY_MENU.get(command_id, "")
-	if native_entry.is_empty() or not vm.has_function(native_entry):
-		return false
-	var window := vm.native_ui_host_window() as CsxHostClass.HostWindow
-	if window == null:
-		return false
-	var window_id := window.get_instance_id()
-	if host.has_pending_commands_for_window(window_id) or host.is_native_command_dispatch_pending(window_id):
-		return true
-	if _is_story_paused() or not _native_stack_contains("AdvScreen::hitret") or not host.is_waiting_input:
-		return true
-
-	var targets: Array[CsxHostClass.HostSprite] = []
-	_collect_native_story_menu_targets(window.root_sprites, command_id, targets)
-	# Leave ambiguous, hidden, or disabled requests to the original UI. A
-	# Godot overlay must not bypass a restriction of the native control.
-	if targets.size() != 1:
-		if diagnose_unavailable:
-			push_warning("Original Story command %s has %d authored controls in the active window; expected exactly one." % [command_id, targets.size()])
-		return true
-	var sprite := targets[0]
-	var wrapper := host_sprite_controls.get(sprite.get_instance_id(), null) as Control
-	var button := wrapper.get_node_or_null("NativeButton") as TextureButton if is_instance_valid(wrapper) else null
-	if (sprite.get_root_window() == window and sprite.is_effectively_input_enabled() and button != null
-			and not button.disabled and button.is_visible_in_tree()
-			and button.mouse_filter != Control.MOUSE_FILTER_IGNORE):
-		# Match the projected button's input eligibility, not a parent
-		# transition alpha. The original Story menu can be interactive while
-		# an ancestor is fading. An alternate entry uses the target's position.
-		_queue_host_sprite_command(sprite, _host_sprite_logical_center(sprite))
-	elif diagnose_unavailable and button == null:
-		push_warning("Original Story command %s has no projected control; no replacement UI is provided." % command_id)
-	return true
-
-
-func _collect_native_story_menu_targets(sprites: Array, command_id: String, targets: Array[CsxHostClass.HostSprite], inside_menu: bool = false) -> void:
-	for sprite: CsxHostClass.HostSprite in sprites:
-		var is_menu_branch: bool = inside_menu or sprite.fields.get("form_page_id") == "ID_PAGE_ADV_MENU"
-		if is_menu_branch and sprite.is_button and sprite.btn_id == command_id:
-			targets.append(sprite)
-		if targets.size() < 2:
-			_collect_native_story_menu_targets(sprite.children, command_id, targets, is_menu_branch)
-		if targets.size() >= 2:
-			return
-
-
 func _host_sprite_logical_center(sprite: CsxHostClass.HostSprite) -> Vector2i:
 	var wrapper: Control = host_sprite_controls.get(sprite.get_instance_id(), null)
 	if wrapper != null and is_instance_valid(wrapper) and wrapper.is_inside_tree() and host_window_canvas != null:
@@ -3094,12 +2998,6 @@ func _disconnect_host_callback(signal_name: String, method_name: String) -> void
 		source_signal.disconnect(callback)
 
 
-func _open_config_modal() -> void:
-	if _native_story_menu_modal_active() or _native_stack_contains("ConfigWindow::run") or _try_open_native_story_menu("ID_CONFIG", true):
-		return
-	_report_missing_native_surface("Story:ConfigWindow")
-
-
 func _exit_title_to_game() -> void:
 	is_title_mode = false
 	title_panel.visible = false
@@ -3147,15 +3045,6 @@ func _resume_loaded_scenario_from_current_state(context_id: String) -> bool:
 	return true
 
 
-func _report_missing_native_surface(surface: String) -> void:
-	last_missing_native_surface = surface
-	push_warning("[Entis] Authored UI unavailable in this context: %s; no substitute interface was opened." % surface)
-
-
-func _open_save_load_modal(mode: String = "load") -> void:
-	if _native_story_menu_modal_active() or _try_open_native_story_menu("ID_SAVE" if mode == "save" else "ID_LOAD"):
-		return
-	_report_missing_native_surface("LoadSaveWindow:%s" % mode)
 
 
 func get_slot_info(slot: int) -> Dictionary:

@@ -103,10 +103,6 @@ var current_env_se: String = ""
 var auto_advance: bool = false
 var advance_requested: bool = false
 var advance_ticks: int = 0
-# A physical left press claimed by the Story surface as semantic advance.
-# Only its original Hitret edge poll filters this source; modal/choice and
-# authored keyboard mappings continue to use their unmodified input paths.
-var story_advance_owns_left_press := false
 var skip_input_pending: bool = false
 var _scoped_input_press_owner: int = -1
 var _scoped_input_press_frame: WeakRef
@@ -151,6 +147,10 @@ var pending_confirmation_active: bool = false
 var pending_confirmation_prompt: String = ""
 var command_cursor_override_expires_usec: int = 0
 var active_input_filter_ref: WeakRef = null
+# The viewport owns physical event delivery. Host-only clients without a
+# viewport still use the polling source in HostInputFilter.
+var platform_input_events := false
+var _polled_input_filter_ref: WeakRef
 var active_sprites: Dictionary[int, WeakRef] = {}
 var active_messages: Dictionary[int, WeakRef] = {}
 var active_effect_sprites: Dictionary[int, WeakRef] = {}
@@ -541,6 +541,15 @@ class HostInputFilter extends RefCounted:
 	var input_queue: Array = []
 	var joy_buttons: Dictionary = {}
 	var input_assignments: Dictionary = {}
+	var _delivered_sources: Dictionary[String, bool] = {}
+	var _button_edges: Dictionary[int, int] = {}
+	var _sampled_edges: Dictionary[int, int] = {}
+	# A control not queried by the active script must not wake it forever.
+	var _edge_deadline_usec: int = 0
+	const EDGE_TIMEOUT_USEC := 250_000
+	const DIRECTION_INDICES := {"up": 0, "down": 1, "left": 2, "right": 3}
+	const FIRST_BUTTON_INDEX := 4
+	const MAX_BUTTON_INDEX := 31
 	var fields: Dictionary = {}
 
 	func _init(p_host: CsxHost) -> void:
@@ -588,15 +597,28 @@ class HostInputFilter extends RefCounted:
 				"output":
 					var output_device := parser.get_named_attribute_value("device")
 					var output_key := parser.get_named_attribute_value("key")
-					if output_device == "joystick" and output_key.begins_with("button:"):
-						var button_id := output_key.trim_prefix("button:").to_int()
+					if output_device == "joystick":
+						var query_index := _output_query_index(output_key)
 						var assignment := _decode_input_assignment(str(current.get("input_device", "")), str(current.get("input_key", "")))
-						if not assignment.is_empty():
-							var key_name := "button:%d" % button_id
+						if query_index >= 0 and not assignment.is_empty():
+							var key_name := "button:%d" % query_index
 							var mappings: Array = input_assignments.get(key_name, [])
 							mappings.append(assignment)
 							input_assignments[key_name] = mappings
 		return 0
+
+	# InputFilter uses one joystick namespace: four directions first, then
+	# the numbered XML button assignments. XML button:0 is query 4, not Up.
+	static func _output_query_index(output_key: String) -> int:
+		if DIRECTION_INDICES.has(output_key):
+			return DIRECTION_INDICES[output_key]
+		if not output_key.begins_with("button:"):
+			return -1
+		var suffix := output_key.trim_prefix("button:")
+		if not suffix.is_valid_int():
+			return -1
+		var index := suffix.to_int()
+		return index + FIRST_BUTTON_INDEX if index >= 0 and index <= MAX_BUTTON_INDEX else -1
 
 	func _decode_input_assignment(device: String, key_name: String) -> Dictionary:
 		if device == "keyboard":
@@ -625,10 +647,15 @@ class HostInputFilter extends RefCounted:
 									key_code = KEY_F1 + (virtual_key - 0x70)
 			if key_code > 0:
 				return {"device": "keyboard", "key": key_code}
-		elif device == "mouse" and key_name.begins_with("code:"):
-			var button_code := key_name.trim_prefix("code:").to_int()
-			if button_code > 0:
-				return {"device": "mouse", "key": button_code}
+		elif device == "mouse":
+			if key_name == "up" or key_name == "down":
+				# The original XML names the wheel-axis direction (negative
+				# delta is "down"). Its own outputs decide the action.
+				return {"device": "mouse", "key": MOUSE_BUTTON_WHEEL_DOWN if key_name == "up" else MOUSE_BUTTON_WHEEL_UP}
+			if key_name.begins_with("code:"):
+				var button_code := key_name.trim_prefix("code:").to_int()
+				if button_code > 0:
+					return {"device": "mouse", "key": button_code}
 		return {}
 
 	## Convert a platform edge into the unique authored filter query.
@@ -664,14 +691,63 @@ class HostInputFilter extends RefCounted:
 				return Input.is_mouse_button_pressed(int(assignment.get("key", 0)))
 		return false
 
-	func _is_button_pressed(key: int, omit_left_pointer: bool = false) -> bool:
+	func _is_button_pressed(key: int) -> bool:
 		var mappings: Array = input_assignments.get("button:%d" % key, [])
 		for assignment: Dictionary in mappings:
-			if omit_left_pointer and assignment.get("device") == "mouse" and assignment.get("key") == MOUSE_BUTTON_LEFT:
-				continue
-			if _is_assignment_pressed(assignment):
+			if host != null and host.platform_input_events:
+				if _delivered_sources.has(_source_key(assignment.get("device", ""), int(assignment.get("key", 0)))):
+					return true
+			elif _is_assignment_pressed(assignment):
 				return true
 		return false
+
+	static func _source_key(device: String, key: int) -> String:
+		return "%s:%d" % [device, key]
+
+	static func _event_source(event: InputEvent) -> String:
+		if event is InputEventKey:
+			return _source_key("keyboard", int(event.keycode if event.keycode != KEY_NONE else event.physical_keycode))
+		if event is InputEventMouseButton:
+			return _source_key("mouse", int(event.button_index))
+		return ""
+
+	func forward_platform_input(event: InputEvent) -> bool:
+		var source := _event_source(event)
+		if source.is_empty():
+			return false
+		if not event.is_pressed():
+			return _delivered_sources.erase(source)
+		if event.is_echo() or _delivered_sources.has(source):
+			return false
+		var impulse: bool = event is InputEventMouseButton and event.button_index in [MOUSE_BUTTON_WHEEL_UP, MOUSE_BUTTON_WHEEL_DOWN]
+		_expire_platform_edges()
+		var matched := false
+		for mapping: String in input_assignments:
+			for assignment: Dictionary in input_assignments[mapping]:
+				if _source_key(assignment.get("device", ""), int(assignment.get("key", 0))) != source:
+					continue
+				var index := mapping.trim_prefix("button:").to_int()
+				if not _is_button_pressed(index):
+					_button_edges[index] = mini(int(_button_edges.get(index, 0)) + 1, 255)
+					_edge_deadline_usec = Time.get_ticks_usec() + EDGE_TIMEOUT_USEC
+				matched = true
+				break
+		if matched and not impulse:
+			_delivered_sources[source] = true
+		return matched
+
+	func _expire_platform_edges() -> void:
+		if not _button_edges.is_empty() and Time.get_ticks_usec() >= _edge_deadline_usec:
+			_button_edges.clear()
+
+	func has_pending_platform_edges() -> bool:
+		_expire_platform_edges()
+		return not _button_edges.is_empty()
+
+	func clear_platform_input() -> void:
+		_button_edges.clear()
+		_sampled_edges.clear()
+		_delivered_sources.clear()
 
 	func delete_input_filter() -> int:
 		filter_file = ""
@@ -687,6 +763,7 @@ class HostInputFilter extends RefCounted:
 
 	func close_filter() -> int:
 		is_open = false
+		clear_platform_input()
 		if (host != null and host.active_input_filter_ref != null
 			and host.active_input_filter_ref.get_ref() == self):
 			host.active_input_filter_ref = null
@@ -716,14 +793,23 @@ class HostInputFilter extends RefCounted:
 			return target_window.get_instance_id()
 		return -1
 
-	func get_joy_button_pushed(key: int, _dev: int = 0, during_activation: bool = false, window_id: int = -1, omit_left_pointer: bool = false) -> int:
+	func get_joy_button_pushed(key: int, _dev: int = 0, during_activation: bool = false, window_id: int = -1) -> int:
 		if host != null:
 			var dispatch_window_id := window_id if window_id != -1 else _native_dispatch_window_id()
 			var host_result := host.poll_advance_button(key, during_activation, dispatch_window_id)
 			if host_result != 0:
-				joy_buttons[key] = _is_button_pressed(key, omit_left_pointer)
+				joy_buttons[key] = _is_button_pressed(key)
 				return host_result
-		var pressed := _is_button_pressed(key, omit_left_pointer)
+		if host != null and host.platform_input_events:
+			_expire_platform_edges()
+			var edge := int(_button_edges.get(key, 0))
+			if _button_edges.erase(key):
+				host.is_waiting_input = false
+				_sampled_edges[key] = mini(int(_sampled_edges.get(key, 0)) + edge, 255)
+			# The authored shortcut helper can inspect the same button
+			# later read by Hitret. Flush/Reset, not Get, ends that sample.
+			return int(_sampled_edges.get(key, 0))
+		var pressed := _is_button_pressed(key)
 		var was_pressed := bool(joy_buttons.get(key, false))
 		joy_buttons[key] = pressed
 		# Entis exposes a press count here, not a CSX Boolean. Original code
@@ -731,6 +817,12 @@ class HostInputFilter extends RefCounted:
 		return 1 if pressed and not was_pressed else 0
 
 	func flush_joy_button_pushed(_dev: int = 0, _key: int = -1) -> int:
+		if _key >= 0:
+			_button_edges.erase(_key)
+			_sampled_edges.erase(_key)
+		else:
+			_button_edges.clear()
+			_sampled_edges.clear()
 		if host != null:
 			host.skip_input_pending = false
 		for key in input_assignments.keys():
@@ -741,8 +833,12 @@ class HostInputFilter extends RefCounted:
 	func reset_joy_button_pushing(_dev: int = 0, _key: int = -1) -> int:
 		if _key >= 0:
 			joy_buttons.erase(_key)
+			_button_edges.erase(_key)
+			_sampled_edges.erase(_key)
 		else:
 			joy_buttons.clear()
+			_button_edges.clear()
+			_sampled_edges.clear()
 		return 0
 
 	func get_cursor_pos() -> Vector2i:
@@ -3467,10 +3563,48 @@ func _register_runtime_member(kind: StringName, registry: Dictionary, member: Re
 	registry[member.get_instance_id()] = weakref(member)
 
 
+## Some authored scripts poll a loaded filter directly without OpenFilter.
+## Observe the real receiver, not a predetermined global slot or filename.
+func observe_platform_input_filter(filter: HostInputFilter) -> void:
+	if not platform_input_events or filter.input_assignments.is_empty():
+		return
+	if _polled_input_filter_ref == null or _polled_input_filter_ref.get_ref() != filter:
+		if _polled_input_filter_ref != null:
+			var previous := _polled_input_filter_ref.get_ref() as HostInputFilter
+			if previous != null:
+				previous.clear_platform_input()
+		_polled_input_filter_ref = weakref(filter)
+
+
+func platform_input_filter() -> HostInputFilter:
+	var opened := active_input_filter_ref.get_ref() as HostInputFilter if active_input_filter_ref != null else null
+	if opened != null and not opened.input_assignments.is_empty():
+		return opened
+	return _polled_input_filter_ref.get_ref() as HostInputFilter if _polled_input_filter_ref != null else null
+
+
+func forward_platform_input(event: InputEvent) -> bool:
+	var filter := platform_input_filter()
+	return platform_input_events and filter != null and filter.forward_platform_input(event)
+
+
+func has_pending_platform_input() -> bool:
+	var filter := platform_input_filter()
+	return platform_input_events and filter != null and filter.has_pending_platform_edges()
+
+
+func clear_platform_input() -> void:
+	var filter := platform_input_filter()
+	if filter != null:
+		filter.clear_platform_input()
+
+
 func begin_command_scope(context_id: String) -> int:
 	if runtime_shutdown:
 		return -1
 	var scope := _command_events.begin_scope(context_id)
+	clear_platform_input()
+	_polled_input_filter_ref = null
 	clear_scoped_input_press()
 	native_command_dispatch_windows.clear()
 	clear_command_cursor_override()

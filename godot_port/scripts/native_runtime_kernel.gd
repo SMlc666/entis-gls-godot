@@ -47,7 +47,6 @@ func reset_interaction(host: Host, context: String) -> void:
 		return
 	host.advance_requested = false
 	host.advance_ticks = 0
-	host.story_advance_owns_left_press = false
 	host.skip_input_pending = false
 	host.advance_query_count = 0
 	host.is_waiting_input = false
@@ -97,19 +96,6 @@ func submit_modal_cancel(host: Host, window: Host.HostWindow, frame: VM.StackFra
 	host.queue_scoped_input_press(window.get_instance_id(), frame, index, filter)
 	if _trace_capacity > 0:
 		_record({"kind": "cancel", "scope": host.current_command_scope(), "window": _alias(window), "index": index})
-
-
-func submit_dialogue_reveal(vm: VM, host: Host) -> bool:
-	if vm == null or host == null or vm.host != host or host.runtime_shutdown:
-		return false
-	var frame := vm.native_dialogue_reveal_wait_frame()
-	var window := vm.native_ui_host_window()
-	if frame == null or window == null or window.host != host:
-		return false
-	host.queue_scoped_input_press(window.get_instance_id(), frame, VM.DIALOGUE_REVEAL_INPUT_INDEX)
-	if _trace_capacity > 0:
-		_record({"kind": "dialogue_reveal_input", "scope": host.current_command_scope(), "window": _alias(window)})
-	return true
 
 
 func run_slice(vm: VM, host: Host, now_usec: int, budget: int, watch_story_input: bool,
@@ -172,7 +158,7 @@ func _run_slice(vm: VM, host: Host, budget: int, watch_story_input: bool,
 
 
 func _blocked_on_story_input(vm: VM, host: Host, watch_story_input: bool) -> bool:
-	if not watch_story_input or not host.is_waiting_input:
+	if not watch_story_input or not host.is_waiting_input or host.has_pending_platform_input():
 		return false
 	var window := vm.native_ui_host_window() as Host.HostWindow
 	return not host.has_pending_commands_for_window(window.get_instance_id()) if window != null else not host.has_pending_commands()

@@ -1,13 +1,5 @@
 extends RefCounted
-## UI contract for original CSX dialogs that share one HostWindow.
-## A missing registration is deliberately not treated as a modal.
-
-const STORY_MENU := {
-	"ID_CONFIG": "ConfigWindow::run",
-	"ID_HISTORY": "HistoryWindow::run",
-	"ID_SAVE": "LoadSaveWindow::run",
-	"ID_LOAD": "LoadSaveWindow::run",
-}
+## Input scope follows live original sprite instances, never page names.
 
 # Compare the original sprite instance, not matching page names or geometry.
 static func accepts_input(surface: Variant, sprite: Variant) -> bool:
