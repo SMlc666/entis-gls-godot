@@ -161,7 +161,11 @@ func _blocked_on_story_input(vm: VM, host: Host, watch_story_input: bool) -> boo
 	if not watch_story_input or not host.is_waiting_input or host.has_pending_platform_input():
 		return false
 	var window := vm.native_ui_host_window() as Host.HostWindow
-	return not host.has_pending_commands_for_window(window.get_instance_id()) if window != null else not host.has_pending_commands()
+	if window == null:
+		return not host.has_pending_commands()
+	var window_id := window.get_instance_id()
+	var cancel_owns_input := host.has_pending_scoped_input_press_for(window_id, vm.front_native_modal_frame())
+	return not cancel_owns_input and not host.has_pending_commands_for_window(window_id)
 
 
 func _cooperative_reason(vm: VM) -> int:

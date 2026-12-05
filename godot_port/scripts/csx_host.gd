@@ -793,10 +793,10 @@ class HostInputFilter extends RefCounted:
 			return target_window.get_instance_id()
 		return -1
 
-	func get_joy_button_pushed(key: int, _dev: int = 0, during_activation: bool = false, window_id: int = -1) -> int:
+	func get_joy_button_pushed(key: int, _dev: int = 0, during_activation: bool = false, window_id: int = -1, story_wait: bool = true) -> int:
 		if host != null:
 			var dispatch_window_id := window_id if window_id != -1 else _native_dispatch_window_id()
-			var host_result := host.poll_advance_button(key, during_activation, dispatch_window_id)
+			var host_result := host.poll_advance_button(key, during_activation, dispatch_window_id, story_wait)
 			if host_result != 0:
 				joy_buttons[key] = _is_button_pressed(key)
 				return host_result
@@ -3094,12 +3094,12 @@ class HostWindow extends RefCounted:
 	func lock() -> int:
 		return 0
 
-	func get_joy_button_pushed(key: int, _dev: int = 0, during_activation: bool = false) -> int:
+	func get_joy_button_pushed(key: int, _dev: int = 0, during_activation: bool = false, story_wait: bool = true) -> int:
 		if host != null and host.active_input_filter_ref != null:
 			var active_filter = host.active_input_filter_ref.get_ref()
 			if active_filter is HostInputFilter:
-				return active_filter.get_joy_button_pushed(key, 0, during_activation, get_instance_id())
-		return host.poll_advance_button(key, during_activation, get_instance_id()) if host != null else 0
+				return active_filter.get_joy_button_pushed(key, 0, during_activation, get_instance_id(), story_wait)
+		return host.poll_advance_button(key, during_activation, get_instance_id(), story_wait) if host != null else 0
 
 	func is_joy_button_pushing(key: int, _dev: int = 0) -> int:
 		if host != null and host.active_input_filter_ref != null:
@@ -3407,6 +3407,12 @@ func has_pending_scoped_input_press() -> bool:
 	return _scoped_input_press_frame != null
 
 
+func has_pending_scoped_input_press_for(window_id: int, frame: RefCounted) -> bool:
+	return (frame != null and _scoped_input_press_frame != null and _scoped_input_press_owner == window_id
+		and _scoped_input_press_frame.get_ref() == frame
+		and (_scoped_input_press_filter == null or _scoped_input_press_filter.get_ref() != null))
+
+
 func clear_scoped_input_press() -> void:
 	_scoped_input_press_owner = -1
 	_scoped_input_press_frame = null
@@ -3431,14 +3437,16 @@ func consume_scoped_input_press(window_id: int, frame: RefCounted, index: int, f
 	return true
 
 
-func poll_advance_button(key: int, during_activation: bool, window_id: int = -1) -> int:
+func poll_advance_button(key: int, during_activation: bool, window_id: int = -1, story_wait: bool = true) -> int:
 	if during_activation:
 		yield_for_sprite_activation = true
 	if key == 4:
 		var skip_pressed := skip_input_pending
 		skip_input_pending = false
 		return 1 if skip_pressed else 0
-	if key != 1:
+	# Query 1 is Down across the ABI, not intrinsically Story advance.
+	# Only the actual Story wait may use the scheduler's synthetic tick.
+	if key != 1 or not story_wait:
 		return 0
 	var pushed := advance_ticks > 0 or auto_advance
 	if advance_ticks > 0:

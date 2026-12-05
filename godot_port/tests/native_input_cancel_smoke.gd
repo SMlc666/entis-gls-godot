@@ -35,6 +35,12 @@ func _run() -> void:
 	expect(vm.front_native_modal_frame() == null, "A familiar function name without a form cannot claim input")
 	vm.call_stack = [root_frame, config]
 	expect(vm.front_native_modal_frame() == config, "An attached authored form is owned without a game-specific name")
+	# Modal Down uses the same index as the Story scheduler's legacy
+	# synthetic advance query, but must never park or consume that tick.
+	host.advance_ticks = 1
+	host.is_waiting_input = false
+	expect(vm._dispatch_input_filter_method(filter, "GetJoyButtonPushed", [1]) == 0 and host.advance_ticks == 1 and not host.is_waiting_input, "Modal Down must not consume a Story tick or park the scheduler")
+	host.advance_ticks = 0
 	var owner := foreground.get_instance_id()
 	var tap := InputEventKey.new()
 	tap.pressed = true
