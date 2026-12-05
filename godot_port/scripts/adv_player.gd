@@ -1753,8 +1753,8 @@ func _update_native_application_presentation() -> void:
 		return
 	# These flags select existing renderer and input adapters only. No
 	# function calls, return values or control flow are chosen here.
-	native_appreciation_mode = _native_stack_contains("Appreciation")
-	is_title_mode = not _native_stack_contains("ScenarioLoop") or native_appreciation_mode
+	is_title_mode = not _native_stack_contains("ScenarioLoop")
+	native_appreciation_mode = is_title_mode and _native_stack_contains("Appreciation")
 	if title_panel != null:
 		title_panel.visible = is_title_mode
 	if is_title_mode and host_window_layer != null:
