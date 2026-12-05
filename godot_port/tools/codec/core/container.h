@@ -104,6 +104,8 @@ struct EriReadPlan {
     std::uint64_t dct_working_set_bytes = 0;
     std::uint64_t lossless_padded_bytes = 0;
     std::uint64_t lossless_scratch_bytes = 0;
+    // Nonzero only for the SDK-qualified one-picture explicit-reference profile.
+    std::uint8_t explicit_reference_components = 0;
 };
 
 Result<EriReadPlan> inspect_eri_read_plan(ByteView input) noexcept;

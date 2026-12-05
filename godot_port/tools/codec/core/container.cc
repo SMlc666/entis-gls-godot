@@ -13,6 +13,10 @@
 namespace yzk::codec {
 namespace {
 
+constexpr char kEriSignature[] =
+    "Entis\x1a\x00\x00\x00\x01\x00\x03\x00\x00\x00\x00"
+    "Entis Rasterized Image";
+
 struct SectionRange {
     std::string name;
     size_t offset = 0;
@@ -175,9 +179,6 @@ bool validate_eri_shape(const uint8_t *data, size_t size, const char *&error,
     const uint32_t degree = read_u32_le(info + 52);
     constexpr uint32_t kDct = 1;
     if (read_u32_le(info + 4) == kDct) {
-        static constexpr char kEriSignature[] =
-            "Entis\x1a\x00\x00\x00\x01\x00\x03\x00\x00\x00\x00"
-            "Entis Rasterized Image";
         const auto chroma = static_cast<MeiChromaSampling>(read_u32_le(info + 32));
         static constexpr uint8_t kIntraPacket[] = {0x28, 0, 1, 8};
         const bool independent = (!description || description->size == 0)
@@ -244,6 +245,27 @@ bool validate_eri_shape(const uint8_t *data, size_t size, const char *&error,
     plan.shape.height = static_cast<size_t>(height * frame_count);
     plan.lossless_padded_bytes = padded_width * padded_height * channels;
     plan.lossless_scratch_bytes = scratch;
+    const auto *file_header = find_unique_section(sections.header, "FileHdr");
+    if (sections.top.size() == 2 && sections.header.size() == (description ? 3U : 2U)
+        && (!description || description->size <= 4096) && image_info->size == 68
+        && file_header && file_header->size == 20
+        && read_u32_le(data + file_header->offset + 12) == 1
+        && std::memcmp(data, kEriSignature, sizeof(kEriSignature) - 1) == 0
+        && read_u32_le(info) == 0x00020100U
+        && read_u32_le(info + 4) == 0x03020000U // lossless
+        && read_u32_le(info + 8) == 0xffffffffU // Gamma
+        && width_signed > 0 && height_signed < 0 && degree == 3
+        && read_u32_le(info + 28) == 0 && read_u32_le(info + 32) == 0
+        && read_u64_le(info + 36) == 0 && read_u64_le(info + 44) == 0
+        && read_u32_le(info + 56) == 0 && read_u32_le(info + 60) == 0
+        && read_u32_le(info + 64) == 0
+        && frame_count == 1 && sections.stream.size() == 1
+        && read_u32_le(data + first_frame->offset) == 1) {
+        if (format == 1 && bit_depth == 24)
+            plan.explicit_reference_components = 3;
+        else if (format == 0x04000001U && bit_depth == 32)
+            plan.explicit_reference_components = 4;
+    }
     return true;
 }
 

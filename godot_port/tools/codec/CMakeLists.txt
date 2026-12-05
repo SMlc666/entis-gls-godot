@@ -234,8 +234,10 @@ if(YZK_CODEC_CORE_TESTS)
   endforeach()
   add_executable(codec_mei_tile_probe core/tests/mei_tile_probe.cc)
   target_link_libraries(codec_mei_tile_probe PRIVATE yzk_codec_core Threads::Threads)
+  add_executable(codec_eri_reference_base_probe core/tests/eri_reference_base_probe.cc)
+  target_link_libraries(codec_eri_reference_base_probe PRIVATE yzk_codec_core)
   if(YZK_CODEC_SANITIZERS)
-    foreach(test IN ITEMS codec_mei_tile_probe codec_public_consumer_test codec_shading_test
+    foreach(test IN ITEMS codec_mei_tile_probe codec_eri_reference_base_probe codec_public_consumer_test codec_shading_test
         codec_container_test codec_decode_test codec_valid_corpus_test codec_media_worker_test
         codec_media_prefetch_test codec_media_budget_test codec_mei_pcm_stream_test
         codec_mei_worker_concurrency_test codec_mei_adaptive_tiles_test)

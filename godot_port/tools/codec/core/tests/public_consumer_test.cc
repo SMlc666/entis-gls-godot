@@ -24,5 +24,6 @@ int main() {
     };
     const auto status = yzk::codec::build_shading_levels(
         {pixel, sizeof(pixel)}, 1, 1, count_level, &levels);
-    return status && levels == 5 ? 0 : 1;
+    const auto reference = yzk::codec::decode_eri_with_reference({}, {}, {});
+    return status && levels == 5 && reference.status.code == yzk::codec::ErrorCode::invalid_input ? 0 : 1;
 }
