@@ -9,8 +9,8 @@
 | 资源打包 | 支持将原始 .noa 与 yosuga.csx 无损复制到 assets/；导出 preset 显式包含这两类文件和 CP932 `.tbl` 表。 |
 | 横屏 | project.godot 设置 display/window/handheld/orientation=0（横屏）。 |
 | Godot 主场景 | 指向 ADV 播放器；资源来源可为显式游戏目录、环境变量或工程内资源。 |
-| Android 导出 preset | 有 ARM64 脚手架；尚未在此环境完成导出。 |
-| 原生 codec | GDExtension 源码包含 ERISAN、ERI、MIO 进程内入口，Android 构建脚本固定使用 NDK r28b；本地 Android `.so` 尚未生成/验证。 |
+| Android 导出 preset | 有 ARM64 脚手架；项目交付的 APK 与设备安装是独立验收项。 |
+| 原生 codec | GDExtension 源码包含 ERISAN、ERI、MIO 进程内入口，Android 构建脚本固定使用 NDK r28b；已交叉链接 Android ARM64 `.so` 并检查 ELF/ABI；手机内加载仍待验。 |
 | 触屏交互 | 当前 ADV 推进与全屏 CG 交互监听鼠标按钮；没有显式触屏/手势输入处理，也未完成 Android 设备验证。 |
 | APK/AAB 安装和完整剧情 | 尚未验证。 |
 
@@ -65,9 +65,17 @@
       (cd "android/libs/$abi" && sha256sum --check SHA256SUMS)
     done
 
-脚本依赖可用的 CMake、Git 和网络访问，会编译 ERISAN、ERI 和 MIO 三个进程内方法。Android export preset 目前只选择 ARM64，所以另外两个 ABI 不会被这个 preset 使用。该构建脚本不是 APK 导出脚本；本工作区尚无 Android 库产物，也没有 Android 环境下的 GDExtension 加载或实际解码验证。
+脚本依赖可用的 CMake、Git 和网络访问，会编译 ERISAN、ERI 和 MIO 三个进程内方法。Android export preset 目前只选择 ARM64，所以另外两个 ABI 不会被这个 preset 使用。该构建脚本不是 APK 导出脚本；扩展链接与 ABI 检查已经通过；尚不能据此认定手机上的 Godot 能加载该扩展。
 
-Godot 4.7 的完整 Android 导出还需要 Android SDK、Java SDK 和匹配的导出模板。当前机器只有 `/usr/lib/android-sdk/platform-tools/adb`，缺少 cmdline-tools、platforms、build-tools、NDK r28b、Java SDK 和 Godot 导出模板；因此没有 APK 导出、设备安装或剧情验证结果。Android SDK 包版本要求见 [Godot 4.7 Android 导出文档](https://docs.godotengine.org/en/4.7/tutorials/export/exporting_for_android.html)；其 NDK r28b 版本与本项目扩展构建检查一致。Linux 的 `tools/build_arc_unpacker.sh` 只构建 Linux helper 和 GDExtension。
+Godot 4.7 的完整 Android 导出还需要 Android SDK、Java SDK 和相同 Godot
+版本的导出模板。安装要求见 [Godot 4.7 Android 导出文档](https://docs.godotengine.org/en/4.7/tutorials/export/exporting_for_android.html)。
+下面的结果必须分开记录：
+
+1. **ELF/ABI**：NDK r28b 的 ARM64 GDExtension 已验证 C 导出和 16 KiB ELF 段对齐。该检查没有启动 Godot。
+2. **受控计算**：[原生 ARM64 Linux runner 的 Android Bionic 流程](https://github.com/SMlc666/entis-gls-godot/actions/runs/47529389703)
+   直接执行 NDK 编译的静态 codec 见证程序。该流程没有打包 APK，也没有使用 Android UI、声音设备或 GPU。
+3. **APK**：另记录 APK 哈希、ABI、版本、签名校验、ZIP 对齐，以及是否只带公开自制测试资源。仅导出成功不证明安装或播放。
+4. **设备**：另记录实机型号、Android 版本、渲染驱动、首次出帧、暂停/恢复、跳转、读档、进程退出和内存回落。未测的数据标明缺失，不用 CI 或模拟器替代。
 
 ## 编解码器接口要求
 
@@ -75,7 +83,7 @@ Linux 开发机可运行 `tools/verify_linux_runtime.sh` 复核扩展 ELF 架构
 
 tools/yzk_codec.gdextension 声明的入口符号、原生库实际导出的符号和库路径必须一致，并在 Godot 中完成加载与 GDScript 调用验证。GDExtension 初始化成功本身不足以证明解码方法可用；还需确认 ERISAN、ERI 图像和 MIO 音频路径都使用可用的运行时实现。
 
-Android 运行时不得依赖 OS.execute() 调起 Linux ELF。Android preset 排除 `tools/bin/linux/*`，并包含 CP932 `.tbl`；GDScript 解码器在加载到原生扩展时优先走 ERISAN、ERI 与 MIO 进程内路径，但 Android `.so` 尚未构建和验证，因此不能据此宣称 Android 解码已可用。资源暂存脚本不复制 `.mei` 视频；当前播放代码从 `game_dir` 的文件系统路径读取 MEI。Android 上游戏目录的提供方式、文件访问权限以及 MEI 可访问性尚未实现或验证，不能假设视频会随 PCK 自动打包。
+Android 运行时不得依赖 OS.execute() 调起 Linux ELF。Android preset 排除 `tools/bin/linux/*`，并包含 CP932 `.tbl`；GDScript 解码器在加载到原生扩展时优先走 ERISAN、ERI 与 MIO 进程内路径，但本机播放链仍需在 Android APK 内实测，不能由扩展链接与静态见证程序的结果推断。资源暂存脚本不复制 `.mei` 视频；当前播放代码从 `game_dir` 的文件系统路径读取 MEI。Android 上游戏目录的提供方式、文件访问权限以及 MEI 可访问性尚未实现或验证，不能假设视频会随 PCK 自动打包。
 
 ## Android 验收清单
 
