@@ -1,0 +1,436 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+#include "container.h"
+#include "limits.h"
+
+#include <algorithm>
+#include <cstring>
+#include <initializer_list>
+#include <limits>
+#include <new>
+#include <string_view>
+#include <utility>
+
+namespace yzk::codec {
+namespace {
+
+struct SectionRange {
+    std::string name;
+    size_t offset = 0;
+    size_t size = 0;
+};
+
+uint32_t read_u32_le(const uint8_t *data) {
+    return static_cast<uint32_t>(data[0])
+        | (static_cast<uint32_t>(data[1]) << 8)
+        | (static_cast<uint32_t>(data[2]) << 16)
+        | (static_cast<uint32_t>(data[3]) << 24);
+}
+
+uint64_t read_u64_le(const uint8_t *data) {
+    return static_cast<uint64_t>(read_u32_le(data))
+        | (static_cast<uint64_t>(read_u32_le(data + 4)) << 32);
+}
+
+bool read_sections(
+    const uint8_t *data,
+    size_t begin,
+    size_t end,
+    std::vector<SectionRange> &sections) {
+    sections.clear();
+    if (!data || begin > end) return false;
+    size_t cursor = begin;
+    while (cursor < end) {
+        if (end - cursor < 16 || sections.size() >= kMaxSectionCount) return false;
+        std::string name(reinterpret_cast<const char *>(data + cursor), 8);
+        // Match the pinned SectionReader: only an ASCII space ends a tag.
+        const size_t trim_at = name.find(' ');
+        if (trim_at != std::string::npos) name.resize(trim_at);
+        const uint64_t section_size_u64 = read_u64_le(data + cursor + 8);
+        cursor += 16;
+        if (section_size_u64 > static_cast<uint64_t>(end - cursor)) return false;
+        const size_t section_size = static_cast<size_t>(section_size_u64);
+        sections.push_back({name, cursor, section_size});
+        cursor += section_size;
+    }
+    return cursor == end;
+}
+
+const SectionRange *find_unique_section(
+    const std::vector<SectionRange> &sections, std::string_view name) {
+    const SectionRange *match = nullptr;
+    for (const SectionRange &section : sections) {
+        if (section.name != name) continue;
+        if (match) return nullptr;
+        match = &section;
+    }
+    return match;
+}
+
+struct ContainerSections {
+    std::vector<SectionRange> top;
+    std::vector<SectionRange> header;
+    std::vector<SectionRange> stream;
+    size_t header_offset = 0;
+    size_t stream_offset = 0;
+};
+
+bool read_container_sections(const uint8_t *data, size_t size,
+    ContainerSections &sections) {
+    if (!read_sections(data, 0x40, size, sections.top)) return false;
+    const auto *header = find_unique_section(sections.top, "Header");
+    const auto *stream = find_unique_section(sections.top, "Stream");
+    if (!header || !stream) return false;
+    sections.header_offset = header->offset;
+    sections.stream_offset = stream->offset;
+    return read_sections(data, header->offset, header->offset + header->size, sections.header)
+        && read_sections(data, stream->offset, stream->offset + stream->size, sections.stream);
+}
+
+// The pinned arc_unpacker starts its nested SectionReaders at Header/Stream
+// payload offsets, but each scans to EOF, including later top-level siblings.
+// Bounded child tables plus the already-validated suffix are exactly what
+// those readers traverse. Reject consumed records outside their parent and
+// charge every visited section, including suffix records that are skipped.
+bool validate_native_section_scope(const ContainerSections &sections,
+    size_t begin, size_t child_count, std::initializer_list<std::string_view> consumed,
+    size_t &scanned_count) {
+    scanned_count = child_count;
+    for (const SectionRange &section : sections.top) {
+        if (section.offset <= begin) continue;
+        if (++scanned_count > kMaxSectionCount
+            || std::find(consumed.begin(), consumed.end(), section.name) != consumed.end())
+            return false;
+    }
+    return true;
+}
+
+int64_t read_s32_le(const uint8_t *data) {
+    const uint32_t bits = read_u32_le(data);
+    return bits <= static_cast<uint32_t>(std::numeric_limits<int32_t>::max())
+        ? static_cast<int64_t>(bits) : static_cast<int64_t>(bits) - (int64_t{1} << 32);
+}
+
+bool validate_eri_shape(const uint8_t *data, size_t size, const char *&error,
+    EriDecodeShape &shape) {
+    ContainerSections sections;
+    size_t scanned_count = 0;
+    if (!read_container_sections(data, size, sections)
+        || !validate_native_section_scope(sections, sections.header_offset,
+            sections.header.size(), {"ImageInf", "descript"}, scanned_count)
+        || !validate_native_section_scope(sections, sections.stream_offset,
+            sections.stream.size(), {"ImageFrm"}, scanned_count)) {
+        error = "ERI section table is malformed or extends outside its decoder scope.";
+        return false;
+    }
+    const SectionRange *image_info = find_unique_section(sections.header, "ImageInf");
+    // The pinned decoder unconditionally reads all 68 bytes, even though
+    // the wrapper needs only a subset for preflight.
+    if (!image_info || image_info->size < 68) {
+        error = "ERI ImageInf section is missing, duplicate, or truncated.";
+        return false;
+    }
+    const size_t description_count = std::count_if(sections.header.begin(), sections.header.end(),
+        [](const SectionRange &section) { return section.name == "descript"; });
+    if (description_count > 1) {
+        error = "ERI has duplicate description sections.";
+        return false;
+    }
+    const auto *description = find_unique_section(sections.header, "descript");
+    if (description && description->size > 1024U * 1024U) {
+        error = "ERI description exceeds its metadata limit.";
+        return false;
+    }
+
+    const auto *info = data + image_info->offset;
+    const int64_t width_signed = read_s32_le(info + 16);
+    const int64_t height_signed = read_s32_le(info + 20);
+    const uint64_t width = width_signed < 0 ? -width_signed : width_signed;
+    const uint64_t height = height_signed < 0 ? -height_signed : height_signed;
+    if (width == 0 || height == 0 || width > 16384 || height > 16384) {
+        error = "ERI dimensions are outside supported bounds.";
+        return false;
+    }
+
+    size_t frame_count = 0;
+    for (const SectionRange &section : sections.stream) {
+        if (section.name != "ImageFrm") continue;
+        if (section.size < 5) {
+            error = "ERI ImageFrm section is truncated.";
+            return false;
+        }
+        ++frame_count;
+    }
+    const uint64_t pixels = width * height;
+    if (frame_count == 0 || frame_count > (kMaxCodecOutputBytes / 4) / pixels) {
+        error = "ERI has no image frames or would exceed the output limit.";
+        return false;
+    }
+
+    const uint32_t format = read_u32_le(info + 12);
+    const uint32_t format_type = format & 0x00ffffffU;
+    const uint32_t format_flags = format >> 24;
+    const uint32_t bit_depth = read_u32_le(info + 24);
+    const uint32_t degree = read_u32_le(info + 52);
+    if ((format_type != 1 && format_type != 2) || format_flags > 0x1f || degree == 0 || degree > 14) {
+        error = "ERI pixel format or blocking degree is outside supported bounds.";
+        return false;
+    }
+    // Matches get_channel_count() and the first allocations in the pinned
+    // ERI lossless decoder. Check padded (not merely visible) bytes and the
+    // per-block permutation, sample buffers, and predictor row/column state.
+    const uint64_t channels = format_type == 2 || bit_depth <= 8 ? 1 : (format_flags & 4U ? 4 : 3);
+    const uint64_t side = uint64_t{1} << degree;
+    const uint64_t padded_width = ((width + side - 1) / side) * side;
+    const uint64_t padded_height = ((height + side - 1) / side) * side;
+    const uint64_t block_samples = side * side * channels;
+    const uint64_t scratch = block_samples * (4 * sizeof(int) + 2)
+        + (padded_width + padded_height) * channels;
+    if (padded_width * padded_height * channels > kMaxCodecOutputBytes
+        || scratch > kMaxCodecOutputBytes) {
+        error = "ERI padded image or block scratch exceeds its decode limit.";
+        return false;
+    }
+
+    shape.width = static_cast<size_t>(width);
+    shape.height = static_cast<size_t>(height * frame_count);
+    return true;
+}
+
+bool validate_mio_size(const uint8_t *data, const ContainerSections &sections,
+    const char *&error, MioDecodeEstimate &estimate) {
+    size_t header_scan_count = 0, stream_scan_count = 0;
+    if (!validate_native_section_scope(sections, sections.header_offset,
+        sections.header.size(), {"SoundInf"}, header_scan_count)
+        || !validate_native_section_scope(sections, sections.stream_offset,
+        sections.stream.size(), {"SoundStm"}, stream_scan_count)) {
+        error = "MIO section table extends outside its decoder scope.";
+        return false;
+    }
+    const SectionRange *sound_info_entry = find_unique_section(sections.header, "SoundInf");
+    if (!sound_info_entry || sound_info_entry->size < 40) {
+        error = "MIO SoundInf section is missing, duplicate, or truncated.";
+        return false;
+    }
+    const SectionRange &sound_info = *sound_info_entry;
+    const uint32_t channels = read_u32_le(data + sound_info.offset + 12);
+    const uint32_t sample_rate = read_u32_le(data + sound_info.offset + 16);
+    const uint32_t header_samples = read_u32_le(data + sound_info.offset + 28);
+    const uint32_t bits_per_sample = read_u32_le(data + sound_info.offset + 36);
+    const uint32_t transformation = read_u32_le(data + sound_info.offset + 4);
+    const uint32_t subband_degree = read_u32_le(data + sound_info.offset + 24);
+    const uint32_t lapped_degree = read_u32_le(data + sound_info.offset + 32);
+    const bool lossless = transformation == 0x03020000U;
+    const bool lossy = transformation == 0x00000005U || transformation == 0x00000105U;
+    if (channels == 0 || channels > 8 || sample_rate < 8000 || sample_rate > 384000
+        || (bits_per_sample != 8 && bits_per_sample != 16 && bits_per_sample != 24 && bits_per_sample != 32)
+        || (!lossless && !lossy)
+        || (lossy && (subband_degree < 8 || subband_degree > 11 || lapped_degree != 1))) {
+        error = "MIO audio format fields are outside supported bounds.";
+        return false;
+    }
+    // arc_unpacker's Entis audio decoders emit signed 16-bit PCM. Lossy DCT
+    // chunks round each channel's sample count up to the subband block width;
+    // budget against that allocation rather than only the declared/raw count.
+    const uint64_t block_width = lossless ? 1ULL : (1ULL << subband_degree);
+    uint64_t total_samples = 0;
+    uint64_t declared_samples = 0;
+    uint64_t compressed_chunk_bytes = 0;
+    uint64_t max_decoded_chunk_bytes = 0;
+    uint64_t max_compressed_chunk_bytes = 0;
+    uint64_t chunk_count = 0;
+    for (const SectionRange &section : sections.stream) {
+        if (section.name != "SoundStm") continue;
+        if (section.size < 8) {
+            error = "MIO SoundStm chunk is truncated.";
+            return false;
+        }
+        const uint64_t chunk_samples = read_u32_le(data + section.offset + 4);
+        const uint64_t padded_samples = ((chunk_samples + block_width - 1) / block_width) * block_width;
+        const uint64_t chunk_pcm_bytes = padded_samples * channels * sizeof(int16_t);
+        if (padded_samples > std::numeric_limits<uint64_t>::max() - total_samples) {
+            error = "Decoded MIO audio sample count overflows.";
+            return false;
+        }
+        if (section.size - 8 > std::numeric_limits<uint64_t>::max() - compressed_chunk_bytes) {
+            error = "Decoded MIO compressed chunk size overflows.";
+            return false;
+        }
+        total_samples += padded_samples;
+        compressed_chunk_bytes += section.size - 8;
+        max_decoded_chunk_bytes = std::max(max_decoded_chunk_bytes, chunk_pcm_bytes);
+        max_compressed_chunk_bytes = std::max<uint64_t>(max_compressed_chunk_bytes, section.size - 8);
+        ++chunk_count;
+        if (total_samples > kMaxCodecOutputBytes / channels / sizeof(int16_t)) {
+            error = "Decoded MIO audio would exceed the output limit.";
+            return false;
+        }
+        declared_samples += chunk_samples;
+        estimate.pcm_ranges.push_back({
+            static_cast<size_t>(chunk_samples * channels * sizeof(int16_t)),
+            static_cast<size_t>(chunk_pcm_bytes),
+        });
+    }
+    if (total_samples == 0 || header_samples == 0) {
+        error = "MIO contains no samples.";
+        return false;
+    }
+    if (declared_samples != header_samples) {
+        error = "MIO SoundStm sample totals disagree with SoundInf.";
+        return false;
+    }
+    estimate.decoded_audio_bytes = total_samples * channels * sizeof(int16_t);
+    estimate.declared_audio_bytes = declared_samples * channels * sizeof(int16_t);
+    estimate.compressed_chunk_bytes = compressed_chunk_bytes;
+    estimate.max_decoded_chunk_bytes = max_decoded_chunk_bytes;
+    estimate.max_compressed_chunk_bytes = max_compressed_chunk_bytes;
+    estimate.chunk_count = chunk_count;
+    estimate.outer_section_count = sections.top.size();
+    estimate.max_nested_section_count = std::max(header_scan_count, stream_scan_count);
+    estimate.transformation = transformation;
+    estimate.subband_degree = subband_degree;
+    return true;
+}
+
+bool validate_mei_size(
+    const uint8_t *data,
+    size_t size,
+    const char *&error,
+    size_t &width,
+    size_t &height,
+    std::vector<MeiFrameRecord> &frame_records,
+    uint32_t &declared_frames,
+    uint32_t &duration_ms,
+    uint32_t &declared_samples,
+    uint32_t &channels,
+    uint32_t &sample_rate,
+    uint32_t &bits_per_sample,
+    MioDecodeEstimate &audio_estimate,
+    uint64_t &metadata_estimate_bytes) {
+    static constexpr uint8_t prefix[] = {'E','n','t','i','s',0x1a,0,0};
+    static constexpr char title[] = "Moving Entis Image";
+    if (!data || size < 64 || std::memcmp(data, prefix, sizeof(prefix)) != 0
+        || std::memcmp(data + 16, title, sizeof(title) - 1) != 0) {
+        error = "Input is not an Entis MEI movie.";
+        return false;
+    }
+    ContainerSections sections;
+    if (!read_container_sections(data, size, sections)) {
+        error = "MEI section table is malformed or incomplete.";
+        return false;
+    }
+    const auto *file_info = find_unique_section(sections.header, "FileHdr");
+    const auto *image_info = find_unique_section(sections.header, "ImageInf");
+    const auto *sound_info = find_unique_section(sections.header, "SoundInf");
+    if (!file_info || !image_info || !sound_info
+        || file_info->size < 20 || image_info->size < 68 || sound_info->size < 40) {
+        error = "MEI FileHdr, ImageInf, or SoundInf metadata is missing, duplicate, or truncated.";
+        return false;
+    }
+    const int64_t width_signed = read_s32_le(data + image_info->offset + 16);
+    const int64_t height_signed = read_s32_le(data + image_info->offset + 20);
+    if (width_signed == 0 || height_signed == 0) {
+        error = "MEI image dimensions are invalid.";
+        return false;
+    }
+    width = static_cast<size_t>(width_signed < 0 ? -width_signed : width_signed);
+    height = static_cast<size_t>(height_signed < 0 ? -height_signed : height_signed);
+    if (width > 16384 || height > 16384 || width > kMaxCodecOutputBytes / 4 / height) {
+        error = "MEI image dimensions exceed supported bounds.";
+        return false;
+    }
+    duration_ms = read_u32_le(data + file_info->offset + 16);
+    declared_frames = read_u32_le(data + file_info->offset + 12);
+    channels = read_u32_le(data + sound_info->offset + 12);
+    sample_rate = read_u32_le(data + sound_info->offset + 16);
+    declared_samples = read_u32_le(data + sound_info->offset + 28);
+    bits_per_sample = read_u32_le(data + sound_info->offset + 36);
+    frame_records.clear();
+    for (const SectionRange &section : sections.stream) {
+        if (section.name != "ImageFrm" && section.name != "DiffeFrm") continue;
+        if (section.size < 4) {
+            error = "MEI image frame header is truncated.";
+            return false;
+        }
+        const uint8_t *frame = data + section.offset;
+        if (frame[0] != 0x28 || frame[3] != 8) {
+            error = "MEI frame uses an unsupported ERI frame header.";
+            return false;
+        }
+        MeiFrameRecord record;
+        record.record_type = section.name;
+        record.offset = section.offset;
+        record.payload_size = section.size;
+        record.eri_version = frame[0];
+        record.operation_flags = frame[1];
+        record.encode_type = frame[2];
+        record.bit_count = frame[3];
+        record.picture_type = section.name == "ImageFrm"
+            ? 'I' : ((frame[1] & 0x02) != 0 ? 'B' : 'P');
+        frame_records.push_back(std::move(record));
+    }
+    if (frame_records.empty() || frame_records.size() > kMaxSectionCount || declared_frames == 0
+        || declared_frames > kMaxSectionCount || declared_samples == 0 || channels == 0
+        || (bits_per_sample != 8 && bits_per_sample != 16 && bits_per_sample != 24 && bits_per_sample != 32)
+        || declared_samples > kMaxCodecOutputBytes / channels / (bits_per_sample / 8)) {
+        error = "MEI has no frames or an invalid declared frame count.";
+        return false;
+    }
+    if (!validate_mio_size(data, sections, error, audio_estimate)) return false;
+    // The three bounded parser tables are destroyed after indexing. The
+    // persistent index keeps frame records and decoded audio chunk ranges.
+    metadata_estimate_bytes = static_cast<uint64_t>(frame_records.capacity()) * sizeof(MeiFrameRecord)
+        + static_cast<uint64_t>(audio_estimate.pcm_ranges.capacity()) * sizeof(MioChunkPcmRange);
+    return true;
+}
+
+} // namespace
+
+Result<EriDecodeShape> inspect_eri(ByteView input) noexcept try {
+    if (!input.data || input.size < 64 || input.size > kMaxCodecInputBytes)
+        return {{}, {ErrorCode::invalid_input, "ERI input size is outside the supported bounds."}};
+    EriDecodeShape shape;
+    const char *error = nullptr;
+    if (!validate_eri_shape(input.data, input.size, error, shape))
+        return {{}, {ErrorCode::invalid_input, error}};
+    return {shape, {}};
+} catch (const std::bad_alloc &) {
+    return {{}, {ErrorCode::allocation_failure, "Cannot allocate the ERI section table."}};
+} catch (...) {
+    return {{}, {ErrorCode::internal_error, "Unknown native ERI section parsing error."}};
+}
+
+Result<MioDecodeEstimate> inspect_mio(ByteView input) noexcept try {
+    if (!input.data || input.size < 64 || input.size > kMaxCodecInputBytes)
+        return {{}, {ErrorCode::invalid_input, "MIO input size is outside the supported bounds."}};
+    ContainerSections sections;
+    if (!read_container_sections(input.data, input.size, sections))
+        return {{}, {ErrorCode::invalid_input, "MIO section table is malformed or incomplete."}};
+    MioDecodeEstimate estimate;
+    const char *error = nullptr;
+    if (!validate_mio_size(input.data, sections, error, estimate))
+        return {{}, {ErrorCode::invalid_input, error}};
+    return {std::move(estimate), {}};
+} catch (const std::bad_alloc &) {
+    return {{}, {ErrorCode::allocation_failure, "Cannot allocate the MIO section table."}};
+} catch (...) {
+    return {{}, {ErrorCode::internal_error, "Unknown native MIO section parsing error."}};
+}
+
+Result<MeiIndexMetadata> inspect_mei(ByteView input) noexcept try {
+    if (!input.data || input.size < 64 || input.size > kMaxCodecInputBytes)
+        return {{}, {ErrorCode::invalid_input, "MEI input size is outside the supported bounds."}};
+    MeiIndexMetadata index;
+    const char *error = nullptr;
+    if (!validate_mei_size(input.data, input.size, error, index.width, index.height, index.frames,
+            index.declared_frames, index.duration_ms, index.declared_samples, index.channels,
+            index.sample_rate, index.bits_per_sample, index.audio_estimate,
+            index.metadata_estimate_bytes))
+        return {{}, {ErrorCode::invalid_input, error}};
+    return {std::move(index), {}};
+} catch (const std::bad_alloc &) {
+    return {{}, {ErrorCode::allocation_failure, "Cannot allocate the MEI index."}};
+} catch (...) {
+    return {{}, {ErrorCode::internal_error, "Unknown native MEI section parsing error."}};
+}
+
+} // namespace yzk::codec

@@ -1,6 +1,8 @@
 cmake_minimum_required(VERSION 3.18)
 project(yzk_codec LANGUAGES CXX)
 
+option(YZK_BUILD_GDEXTENSION "Build the Godot C++ adapter" ON)
+option(YZK_CODEC_CORE_TESTS "Build standalone codec tests and benchmark" OFF)
 option(YZK_CODEC_SANITIZERS "Instrument the Linux codec with AddressSanitizer and UndefinedBehaviorSanitizer" OFF)
 if(YZK_CODEC_SANITIZERS AND
     (NOT CMAKE_SYSTEM_NAME STREQUAL "Linux" OR NOT CMAKE_CXX_COMPILER_ID STREQUAL "GNU"))
@@ -10,22 +12,6 @@ endif()
 if(NOT DEFINED AU_SOURCE_DIR OR NOT EXISTS "${AU_SOURCE_DIR}/src/dec/entis/common/erisan_decoder.cc")
   message(FATAL_ERROR "AU_SOURCE_DIR must point to the pinned arc_unpacker source tree")
 endif()
-if(NOT DEFINED GODOTCPP_SOURCE_DIR OR NOT EXISTS "${GODOTCPP_SOURCE_DIR}/CMakeLists.txt")
-  message(FATAL_ERROR "GODOTCPP_SOURCE_DIR must point to the pinned godot-cpp source tree")
-endif()
-
-set(GODOTCPP_DEFAULT_API_VERSION "4.7" CACHE STRING "Godot GDExtension API version")
-set(GODOTCPP_API_VERSION "4.7" CACHE STRING "Godot GDExtension API version")
-set(GODOTCPP_TARGET "template_release" CACHE STRING "godot-cpp target profile")
-# The codec only registers a RefCounted extension and uses Godot value types.
-# Restrict wrapper generation to its direct API, not the entire engine surface.
-# The codec uses RefCounted and the variant API, not the full engine class tree.
-# Keep the Android build unmodified until each NDK ABI is verified.
-if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
-  set(GODOTCPP_BUILD_PROFILE "${CMAKE_CURRENT_LIST_DIR}/godot-bindings.json"
-    CACHE FILEPATH "Godot-cpp binding profile for yzk_codec (empty builds all bindings)")
-endif()
-add_subdirectory("${GODOTCPP_SOURCE_DIR}" "${CMAKE_BINARY_DIR}/godot-cpp")
 
 file(GLOB_RECURSE AU_ENTIS_SOURCES CONFIGURE_DEPENDS "${AU_SOURCE_DIR}/src/dec/entis/*.cc")
 list(FILTER AU_ENTIS_SOURCES EXCLUDE REGEX "/noa_archive_decoder\\.cc$")
@@ -34,8 +20,18 @@ include("${CMAKE_CURRENT_LIST_DIR}/prepare_arc_erisan.cmake")
 yzk_prepare_arc_erisan("${AU_SOURCE_DIR}/src" "${CMAKE_CURRENT_BINARY_DIR}/yzk-au-overlay"
   YZK_ERISAN_SOURCE YZK_ERISAN_INCLUDE_DIR)
 
-add_library(yzk_codec SHARED
-  "${CMAKE_CURRENT_LIST_DIR}/../yzk_codec.cc"
+# Preserve the extension's historical explicit load of every pinned native
+# translation unit (including registration-only AU objects), while allowing
+# non-Godot consumers to link a regular static archive.
+add_library(yzk_codec_core_objects OBJECT
+  core/container.cc
+  core/erisan.cc
+  core/mei_audio.cc
+  core/mei_frame.cc
+  core/pcm_output.cc
+  core/shading.cc
+  core/still_audio.cc
+  core/vendor/arc_memory.cc
   "${CMAKE_CURRENT_LIST_DIR}/erisan_literal_encoder.cc"
   "${YZK_ERISAN_SOURCE}"
   "${AU_SOURCE_DIR}/src/types.cc"
@@ -59,9 +55,78 @@ add_library(yzk_codec SHARED
   "${AU_SOURCE_DIR}/src/res/pixel_format.cc"
   ${AU_ENTIS_SOURCES}
 )
-target_include_directories(yzk_codec BEFORE PRIVATE "${YZK_ERISAN_INCLUDE_DIR}")
-target_include_directories(yzk_codec PRIVATE "${AU_SOURCE_DIR}/src")
-target_link_libraries(yzk_codec PRIVATE godot-cpp)
+target_compile_features(yzk_codec_core_objects PUBLIC cxx_std_17)
+target_include_directories(yzk_codec_core_objects BEFORE PRIVATE "${YZK_ERISAN_INCLUDE_DIR}")
+target_include_directories(yzk_codec_core_objects PRIVATE "${AU_SOURCE_DIR}/src")
+target_compile_options(yzk_codec_core_objects PRIVATE -include cstdint)
+set_target_properties(yzk_codec_core_objects PROPERTIES
+  CXX_VISIBILITY_PRESET hidden
+  VISIBILITY_INLINES_HIDDEN ON
+  POSITION_INDEPENDENT_CODE ON
+)
+add_library(yzk_codec_core STATIC $<TARGET_OBJECTS:yzk_codec_core_objects>)
+target_compile_features(yzk_codec_core PUBLIC cxx_std_17)
+target_include_directories(yzk_codec_core PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/core")
+
+if(YZK_CODEC_SANITIZERS)
+  target_compile_options(yzk_codec_core_objects PRIVATE
+    -g -O1 -fno-omit-frame-pointer
+    -fsanitize=address,undefined -fno-sanitize-recover=all)
+  target_link_options(yzk_codec_core INTERFACE -fsanitize=address,undefined)
+endif()
+
+if(YZK_CODEC_CORE_TESTS)
+  enable_testing()
+  add_executable(codec_shading_test core/tests/shading_test.cc)
+  target_link_libraries(codec_shading_test PRIVATE yzk_codec_core)
+  add_test(NAME codec_shading_parity COMMAND codec_shading_test)
+  add_executable(codec_container_test core/tests/container_test.cc)
+  target_link_libraries(codec_container_test PRIVATE yzk_codec_core)
+  add_test(NAME codec_container_metadata COMMAND codec_container_test)
+  add_executable(codec_decode_test core/tests/decode_test.cc)
+  target_link_libraries(codec_decode_test PRIVATE yzk_codec_core)
+  add_test(NAME codec_positive_decode COMMAND codec_decode_test)
+  add_executable(codec_valid_corpus_test core/tests/valid_corpus_test.cc)
+  target_link_libraries(codec_valid_corpus_test PRIVATE yzk_codec_core)
+  add_test(NAME codec_valid_corpus_properties COMMAND codec_valid_corpus_test)
+  add_executable(codec_core_benchmark core/tests/core_benchmark.cc)
+  target_link_libraries(codec_core_benchmark PRIVATE yzk_codec_core)
+  if(YZK_CODEC_SANITIZERS)
+    foreach(test IN ITEMS codec_shading_test codec_container_test codec_decode_test codec_valid_corpus_test)
+      target_compile_options(${test} PRIVATE
+        -g -O1 -fno-omit-frame-pointer -fno-pie
+        -fsanitize=address,undefined -fno-sanitize-recover=all)
+      target_link_options(${test} PRIVATE -no-pie)
+    endforeach()
+  endif()
+endif()
+
+if(NOT YZK_BUILD_GDEXTENSION)
+  return()
+endif()
+
+if(NOT DEFINED GODOTCPP_SOURCE_DIR OR NOT EXISTS "${GODOTCPP_SOURCE_DIR}/CMakeLists.txt")
+  message(FATAL_ERROR "GODOTCPP_SOURCE_DIR must point to the pinned godot-cpp source tree")
+endif()
+
+set(GODOTCPP_DEFAULT_API_VERSION "4.7" CACHE STRING "Godot GDExtension API version")
+set(GODOTCPP_API_VERSION "4.7" CACHE STRING "Godot GDExtension API version")
+set(GODOTCPP_TARGET "template_release" CACHE STRING "godot-cpp target profile")
+# The codec only registers a RefCounted extension and uses Godot value types.
+# Restrict wrapper generation to its direct API, not the entire engine surface.
+# The codec uses RefCounted and the variant API, not the full engine class tree.
+# Keep the Android build unmodified until each NDK ABI is verified.
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+  set(GODOTCPP_BUILD_PROFILE "${CMAKE_CURRENT_LIST_DIR}/godot-bindings.json"
+    CACHE FILEPATH "Godot-cpp binding profile for yzk_codec (empty builds all bindings)")
+endif()
+add_subdirectory("${GODOTCPP_SOURCE_DIR}" "${CMAKE_BINARY_DIR}/godot-cpp")
+
+add_library(yzk_codec SHARED
+  "${CMAKE_CURRENT_LIST_DIR}/../yzk_codec.cc"
+
+)
+target_link_libraries(yzk_codec PRIVATE godot-cpp yzk_codec_core_objects)
 target_compile_features(yzk_codec PRIVATE cxx_std_17)
 target_compile_options(yzk_codec PRIVATE -include cstdint)
 target_link_options(yzk_codec PRIVATE -Wl,--no-undefined)
