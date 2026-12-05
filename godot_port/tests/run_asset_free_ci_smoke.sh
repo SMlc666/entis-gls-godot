@@ -37,6 +37,7 @@ case "$mode" in
       native_message_rendering
       native_sprite_error_contract
       native_bitmap_compositor
+      native_canvas_layout
       native_sprite_methods
       native_sprite_pointer_hit
       native_texture_opacity
