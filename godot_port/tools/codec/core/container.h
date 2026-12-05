@@ -20,6 +20,7 @@ struct MioChunkPcmRange {
 };
 
 struct MioDecodeEstimate {
+    std::uint32_t pcm_bytes_per_sample = 0;
     std::uint64_t decoded_audio_bytes = 0;
     std::uint64_t declared_audio_bytes = 0;
     std::vector<MioChunkPcmRange> pcm_ranges;

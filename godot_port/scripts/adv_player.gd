@@ -16,6 +16,7 @@ const NativeMessageFadeEffect = preload("res://scripts/native_message_fade_effec
 const BoundedFileReader = preload("res://scripts/bounded_file_reader.gd")
 const MeiGroupDecoder = preload("res://scripts/mei_group_decoder.gd")
 const MeiSeekDecoder = preload("res://scripts/mei_seek_decoder.gd")
+const MioPcmAdapter = preload("res://scripts/mio_decoder.gd")
 const MAX_MEI_FILE_BYTES := 128 * 1024 * 1024
 const MAX_MEI_GOP_BUFFER_BYTES := 64 * 1024 * 1024
 const MEI_MAX_DECODES_PER_TICK := 3
@@ -114,18 +115,27 @@ var tone_material: ShaderMaterial
 class DetachedMeiAudio extends RefCounted:
 	var stream: AudioStreamWAV
 	var pcm: PackedByteArray
+	var pcm_bits: int
+	var pcm_encoding: String
+	var prepared := false
 	var task := -1
 
-	func _init(target: AudioStreamWAV, samples: PackedByteArray) -> void:
+	func _init(target: AudioStreamWAV, samples: PackedByteArray, bits: int, encoding: String) -> void:
 		stream = target
 		pcm = samples
+		pcm_bits = bits
+		pcm_encoding = encoding
 
 	func begin() -> bool:
 		task = WorkerThreadPool.add_task(_attach_pcm, false, "Prepare detached MEI audio")
 		return task >= 0
 
 	func _attach_pcm() -> void:
-		stream.data = pcm
+		var wav_data := MioPcmAdapter.pcm_for_wav(pcm, pcm_bits, pcm_encoding)
+		if wav_data.is_empty():
+			return
+		stream.data = wav_data
+		prepared = true
 
 	func ready() -> bool:
 		return task >= 0 and WorkerThreadPool.is_task_completed(task)
@@ -136,7 +146,7 @@ class DetachedMeiAudio extends RefCounted:
 		var status := WorkerThreadPool.wait_for_task_completion(task)
 		task = -1
 		pcm = PackedByteArray()
-		return status == OK
+		return status == OK and prepared
 
 
 var mei_video_backdrop: ColorRect
@@ -1175,7 +1185,8 @@ func _advance_background_movie_open() -> void:
 	if wav == null:
 		_commit_background_movie_open(path, decoded)
 		return
-	var pending := DetachedMeiAudio.new(wav, decoded["audio_data"])
+	var pending := DetachedMeiAudio.new(wav, decoded["audio_data"],
+		int(decoded["bits_per_sample"]), str(decoded.get("pcm_encoding", "")))
 	if not pending.begin():
 		_fail_background_movie_open(path, "cannot schedule detached audio preparation")
 		return
@@ -1279,7 +1290,12 @@ func _install_mei_movie(path: String, codec: Object, bytes: PackedByteArray, dec
 	if prepared_audio == null:
 		prepared_audio = _make_mei_audio_stream(decoded)
 		if prepared_audio != null:
-			prepared_audio.data = decoded["audio_data"]
+			var wav_data := MioPcmAdapter.pcm_for_wav(decoded["audio_data"],
+				int(decoded["bits_per_sample"]), str(decoded.get("pcm_encoding", "")))
+			if wav_data.is_empty():
+				prepared_audio = null
+			else:
+				prepared_audio.data = wav_data
 	mei_audio_player.stream = prepared_audio
 	if host != null:
 		host.movie_total_frames = frame_count

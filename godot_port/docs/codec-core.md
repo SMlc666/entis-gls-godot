@@ -56,6 +56,10 @@ contract.
   alignment scratch between chunks (the PR B behavior). The production
   adapter allocates the final PCM once. Independent users can instead
   request a consuming callback over a staged contiguous output.
+- The bounded lossless Huffman mono/stereo PCM8 variant retains the
+  original unsigned sample bytes in core and in native decode results.
+  Only the playback adapter recenters them for Godot's signed PCM8 WAV.
+  Existing signed little-endian PCM16 does not undergo that conversion.
 - Each operation reports a stable status category and bounded text.
   The legacy ERISA-N C ABI still returns 0, -1, -2, -3 or -4, and native
   context streams are not mistakenly interpreted as NOA checksummed data.
