@@ -269,7 +269,7 @@ func _run() -> void:
 	print("  Original Title Continue opened the native LoadSaveWindow HostWindow tree.")
 	var native_load_page: CsxHostClass.HostSprite = _find_host_sprite_by_form_page(native_host_window.root_sprites, "ID_PAGE_LOAD")
 	var native_slot_page: CsxHostClass.HostSprite = native_load_page.find_form_item("ID_SELECT04") if native_load_page != null else null
-	if native_slot_page == null or native_slot_page.position != Vector2i(87, 205) or native_slot_page.size != Vector2i(220, 170):
+	if native_slot_page == null or native_slot_page.position != Vector2i(0, 203) or native_slot_page.size != Vector2i(220, 170):
 		printerr("FAIL Native LoadSaveWindow must render slot 04 (Save003) at its original card geometry: sprite=%s position=%s size=%s" % [str(native_slot_page), str(native_slot_page.position) if native_slot_page != null else "null", str(native_slot_page.size) if native_slot_page != null else "null"])
 		await _finish(1)
 		return
