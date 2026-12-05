@@ -19,13 +19,11 @@ func _run() -> void:
 	player.set_process(false)
 	# The real native Story smoke also asserts this before and after its
 	# original routes. This synthetic test picks the no-native path.
-	expect(player.config_panel == null and player.save_load_panel == null
+	expect(player.config_panel == null and player.find_child("SaveLoadPanel", true, false) == null
 		and player.voice_details_panel == null and player.backlog_panel == null,
 		"Starting the scene must not construct compatibility menus")
 	var base_nodes := _subtree_count(player)
-	player._populate_save_load_slots()
-	player._close_save_load_modal()
-	expect(_subtree_count(player) == base_nodes, "Save/Load refresh and close must not create an unopened panel")
+	expect(_subtree_count(player) == base_nodes, "Inspection must not create an unopened panel")
 
 	var host := Host.new("")
 	var save_dir := TestSupport.new_save_dir("fallback_modal_lazy")
@@ -40,7 +38,7 @@ func _run() -> void:
 	player._open_config_modal()
 	var config := player.config_panel
 	expect(config != null and config.visible and player.is_config_open, "Config must build on genuine fallback")
-	expect(player.voice_details_panel == null and player.backlog_panel == null and player.save_load_panel == null,
+	expect(player.voice_details_panel == null and player.backlog_panel == null and player.find_child("SaveLoadPanel", true, false) == null,
 		"Opening one fallback must not allocate the other overlays")
 	player._open_voice_details_modal()
 	expect(player.voice_details_panel != null and player.voice_details_panel.visible
@@ -51,11 +49,12 @@ func _run() -> void:
 	expect(player.config_panel == config, "Reopening fallback Config must reuse its panel")
 	player._close_config_modal()
 
+	var node_count_before_load := _subtree_count(player)
 	player._open_save_load_modal("load")
-	var save_load := player.save_load_panel
-	expect(save_load != null and save_load.visible and player.is_save_load_open
-		and save_load.get_index() < player.confirm_panel.get_index(), "Save/Load must build below confirmation")
-	player._close_save_load_modal()
+	expect(player.last_missing_native_surface == "LoadSaveWindow:load"
+		and _subtree_count(player) == node_count_before_load
+		and player.find_child("SaveLoadPanel", true, false) == null,
+		"Unavailable authored Load must report the missing surface and never construct a substitute")
 
 	player._toggle_backlog()
 	expect(player.backlog_panel != null and player.backlog_panel.visible and player.is_backlog_open, "Backlog must build only when fallback is requested")

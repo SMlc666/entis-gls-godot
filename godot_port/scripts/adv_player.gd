@@ -202,29 +202,8 @@ var backlog_scroll: ScrollContainer
 var backlog_vbox: VBoxContainer
 var is_backlog_open: bool = false
 
-# Save/Load Modal UI Nodes
-var save_load_panel: PanelContainer
-var save_load_box: Control
-var save_load_title: Label
-var save_load_title_img: TextureRect
-var save_load_grid: GridContainer
-var save_load_scroll: VScrollBar
-var save_load_mode_btn_save: Button
-var save_load_mode_btn_load: Button
-var btn_qload: TextureButton
-var is_save_load_open: bool = false
-var save_load_mode: String = "load" # "save" or "load"
-var save_load_page: int = 1 # 0: QSave, 1..6: slots 1-60
-var page_buttons: Array[Button] = []
-var tex_save_title: Texture2D
-var tex_load_title: Texture2D
-var tex_slot_bg_normal: Texture2D
-var tex_slot_bg_focus: Texture2D
-var tex_badge_new: Texture2D
-var tex_qload_normal: Texture2D
-var tex_qload_focus: Texture2D
-var tex_save_close_normal: Texture2D
-var tex_save_close_focus: Texture2D
+# Diagnostics for an authored UI feature unavailable in the current context.
+var last_missing_native_surface := ""
 
 # Title Screen UI Nodes
 var title_panel: PanelContainer
@@ -849,8 +828,6 @@ func _start_engine() -> void:
 		_apply_config_skin()
 	if voice_details_panel != null:
 		_apply_voice_details_skin()
-	if save_load_panel != null:
-		_apply_save_load_skin()
 	if backlog_panel != null:
 		_apply_backlog_skin()
 	_apply_confirm_skin()
@@ -922,7 +899,7 @@ func run_runtime_frame(delta: float, now_usec: int) -> void:
 	if mei_movie_active:
 		return
 	if is_title_mode:
-		if not is_running or is_appreciation_open or is_config_open or is_save_load_open or confirm_panel.visible:
+		if not is_running or is_appreciation_open or is_config_open or confirm_panel.visible:
 			return
 		host.advance_sprite_animations(delta)
 		_process_native_title(now_usec)
@@ -980,7 +957,6 @@ func run_runtime_frame(delta: float, now_usec: int) -> void:
 func _is_story_paused() -> bool:
 	return (
 		not is_running
-		or is_save_load_open
 		or is_backlog_open
 		or is_config_open
 		or is_voice_details_open
@@ -1035,7 +1011,7 @@ func _input(event: InputEvent) -> void:
 
 func _project_ui_owns_input() -> bool:
 	return (
-		is_config_open or is_voice_details_open or is_save_load_open or is_appreciation_open or is_backlog_open
+		is_config_open or is_voice_details_open or is_appreciation_open or is_backlog_open
 		or (confirm_panel != null and confirm_panel.visible)
 		or (cg_fullscreen_panel != null and cg_fullscreen_panel.visible)
 	)
@@ -1074,7 +1050,7 @@ func _can_deliver_native_sprite_input(sprite: CsxHostClass.HostSprite) -> bool:
 func _gui_input(event: InputEvent) -> void:
 	if not _native_modal_name().is_empty():
 		return
-	if is_title_mode or is_save_load_open or (confirm_panel != null and confirm_panel.visible) or is_appreciation_open or (cg_fullscreen_panel != null and cg_fullscreen_panel.visible) or is_config_open or is_voice_details_open:
+	if is_title_mode or (confirm_panel != null and confirm_panel.visible) or is_appreciation_open or (cg_fullscreen_panel != null and cg_fullscreen_panel.visible) or is_config_open or is_voice_details_open:
 		return
 	if event is InputEventMouseButton and event.pressed:
 		if event.button_index == MOUSE_BUTTON_WHEEL_UP:
@@ -1135,10 +1111,6 @@ func _unhandled_input(event: InputEvent) -> void:
 				_close_confirm_dialog()
 				get_viewport().set_input_as_handled()
 				return
-			if is_save_load_open:
-				_close_save_load_modal()
-				get_viewport().set_input_as_handled()
-				return
 			if is_backlog_open:
 				_toggle_backlog()
 				get_viewport().set_input_as_handled()
@@ -1157,11 +1129,11 @@ func _unhandled_input(event: InputEvent) -> void:
 				get_viewport().set_input_as_handled()
 				return
 		elif event.keycode == KEY_PAGEUP:
-			if not is_backlog_open and not is_title_mode and not is_save_load_open and not is_appreciation_open and not is_config_open:
+			if not is_backlog_open and not is_title_mode and not is_appreciation_open and not is_config_open:
 				_toggle_backlog()
 				get_viewport().set_input_as_handled()
 				return
-	if is_title_mode or is_save_load_open or (confirm_panel != null and confirm_panel.visible) or is_appreciation_open or (cg_fullscreen_panel != null and cg_fullscreen_panel.visible) or is_config_open or is_voice_details_open:
+	if is_title_mode or (confirm_panel != null and confirm_panel.visible) or is_appreciation_open or (cg_fullscreen_panel != null and cg_fullscreen_panel.visible) or is_config_open or is_voice_details_open:
 		return
 	if event.is_action_pressed("ui_accept") or (event is InputEventKey and event.pressed and (event.keycode == KEY_SPACE or event.keycode == KEY_ENTER)):
 		if dialogue_box != null and not dialogue_box.visible and not story_window_compositor_active:
@@ -4805,206 +4777,6 @@ func _update_voice_char_button_visual(char_id: String) -> void:
 # Save / Load Modal UI & Slot Logic (方案 B: 原生皮肤与视口规格)
 # ==============================================================================
 
-func _build_save_load_ui() -> void:
-	save_load_panel = PanelContainer.new()
-	save_load_panel.name = "SaveLoadPanel"
-	save_load_panel.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
-	save_load_panel.visible = false
-	save_load_panel.mouse_filter = Control.MOUSE_FILTER_STOP
-
-	var style := StyleBoxFlat.new()
-	style.bg_color = Color(0.02, 0.03, 0.05, 0.88)
-	save_load_panel.add_theme_stylebox_override("panel", style)
-	add_child(save_load_panel)
-	# Keep confirmations in front when both controls share a z index,
-	# regardless of which one was constructed first.
-	if confirm_panel != null:
-		move_child(save_load_panel, confirm_panel.get_index())
-
-	var center := Control.new()
-	center.name = "SaveLoadCenterRoot"
-	center.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
-	center.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	save_load_panel.add_child(center)
-
-	# Authentic 690 x 574 window box centered
-	save_load_box = Control.new()
-	save_load_box.name = "SaveLoadWindowBox"
-	save_load_box.anchor_left = 0.5
-	save_load_box.anchor_right = 0.5
-	save_load_box.anchor_top = 0.5
-	save_load_box.anchor_bottom = 0.5
-	save_load_box.offset_left = -345.0
-	save_load_box.offset_right = 345.0
-	save_load_box.offset_top = -287.0
-	save_load_box.offset_bottom = 287.0
-	center.add_child(save_load_box)
-
-	# Header Title Image (FRM_0506 / FRM_0505 at 8, 0, size 131x27)
-	save_load_title_img = TextureRect.new()
-	save_load_title_img.name = "SaveLoadTitleImg"
-	save_load_title_img.position = Vector2(8, 0)
-	save_load_title_img.size = Vector2(131, 27)
-	save_load_box.add_child(save_load_title_img)
-
-	# Compatibility Title Label
-	save_load_title = Label.new()
-	save_load_title.name = "SaveLoadTitle"
-	save_load_title.text = "💾 游戏存档 / Save"
-	save_load_title.position = Vector2(148, 2)
-	save_load_title.add_theme_font_size_override("font_size", 16)
-	save_load_title.add_theme_color_override("font_color", Color("#abb2bf"))
-	save_load_box.add_child(save_load_title)
-
-	# Mode toggle buttons (Save / Load)
-	save_load_mode_btn_save = Button.new()
-	save_load_mode_btn_save.name = "BtnModeSave"
-	save_load_mode_btn_save.text = "💾 存档模式"
-	save_load_mode_btn_save.position = Vector2(340, 0)
-	save_load_mode_btn_save.size = Vector2(90, 26)
-	save_load_mode_btn_save.pressed.connect(func(): _switch_save_load_mode("save"))
-	save_load_box.add_child(save_load_mode_btn_save)
-
-	save_load_mode_btn_load = Button.new()
-	save_load_mode_btn_load.name = "BtnModeLoad"
-	save_load_mode_btn_load.text = "📂 读档模式"
-	save_load_mode_btn_load.position = Vector2(438, 0)
-	save_load_mode_btn_load.size = Vector2(90, 26)
-	save_load_mode_btn_load.pressed.connect(func(): _switch_save_load_mode("load"))
-	save_load_box.add_child(save_load_mode_btn_load)
-
-	# Close button at top right (pos 665, 4, size 16x17)
-	var close_btn := TextureButton.new()
-	close_btn.name = "ID_CLOSE"
-	close_btn.position = Vector2(665, 4)
-	close_btn.size = Vector2(16, 17)
-	close_btn.pressed.connect(_close_save_load_modal)
-	save_load_box.add_child(close_btn)
-
-	# Quick Load Button beside the page bar (ID_QSAVE)
-	btn_qload = TextureButton.new()
-	btn_qload.name = "ID_QSAVE"
-	btn_qload.position = Vector2(580, 547)
-	btn_qload.size = Vector2(84, 25)
-	btn_qload.pressed.connect(_on_quick_load_clicked)
-	save_load_box.add_child(btn_qload)
-
-	# ScrollBar at (671, 33), size 18x504
-	save_load_scroll = VScrollBar.new()
-	save_load_scroll.name = "ID_SCROLL"
-	save_load_scroll.position = Vector2(671, 33)
-	save_load_scroll.size = Vector2(18, 504)
-	save_load_scroll.min_value = 0.0
-	save_load_scroll.max_value = 5.0
-	save_load_scroll.step = 1.0
-	save_load_scroll.value = 0.0
-	save_load_scroll.value_changed.connect(func(v: float): _select_save_load_page(int(v) + 1))
-	save_load_box.add_child(save_load_scroll)
-
-	# Scroll Container & Grid Container for slots (668 x 508 at 0, 33)
-	var scroll := ScrollContainer.new()
-	scroll.name = "SaveSlotScroll"
-	scroll.position = Vector2(0, 33)
-	scroll.size = Vector2(668, 508)
-	scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
-	save_load_box.add_child(scroll)
-
-	save_load_grid = GridContainer.new()
-	save_load_grid.name = "SaveLoadGrid"
-	save_load_grid.columns = 3
-	save_load_grid.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	save_load_grid.add_theme_constant_override("h_separation", 4)
-	save_load_grid.add_theme_constant_override("v_separation", 4)
-	scroll.add_child(save_load_grid)
-
-	# Page buttons (0..6)
-	page_buttons.clear()
-	var page_labels: Array[String] = [
-		"⚡ 快存/快读", "第 1 页", "第 2 页", "第 3 页", "第 4 页", "第 5 页", "第 6 页"
-	]
-	var page_bar := HBoxContainer.new()
-	page_bar.name = "SavePageBar"
-	page_bar.position = Vector2(8, 547)
-	page_bar.add_theme_constant_override("separation", 6)
-	save_load_box.add_child(page_bar)
-
-	for p in range(page_labels.size()):
-		var p_btn := Button.new()
-		p_btn.name = "PageBtn_%d" % p
-		p_btn.text = page_labels[p]
-		p_btn.pressed.connect(_select_save_load_page.bind(p))
-		page_bar.add_child(p_btn)
-		page_buttons.append(p_btn)
-
-
-func _apply_save_load_skin() -> void:
-	if host == null or save_load_panel == null:
-		return
-	var res_mgr := CsxHostClass.HostResourceManager.new(host)
-	if res_mgr.load_resource("frame.noa") != 1:
-		return
-
-	# Load titles
-	var save_title_res := host.load_image("FRM_0506.eri", res_mgr.loaded_archive_name)
-	if save_title_res.get("ok", false) and save_title_res.get("texture") != null:
-		tex_save_title = save_title_res["texture"]
-
-	var load_title_res := host.load_image("FRM_0505.eri", res_mgr.loaded_archive_name)
-	if load_title_res.get("ok", false) and load_title_res.get("texture") != null:
-		tex_load_title = load_title_res["texture"]
-
-	# Slot backgrounds
-	var card_norm := res_mgr._resolve_skin_image("ID_FRM_0501:RECT(0,0,220,170)")
-	if card_norm.has("texture"): tex_slot_bg_normal = card_norm["texture"]
-	var card_foc := res_mgr._resolve_skin_image("ID_FRM_0501:RECT(220,0,220,170)")
-	if card_foc.has("texture"): tex_slot_bg_focus = card_foc["texture"]
-
-	# NEW badge
-	var badge_res := host.load_image("FRM_0502.eri", res_mgr.loaded_archive_name)
-	if badge_res.get("ok", false) and badge_res.get("texture") != null:
-		tex_badge_new = badge_res["texture"]
-
-	# QLoad button
-	var qload_st: Dictionary = res_mgr.skin_styles.get("ID_BTN_ADV_QLOAD", {})
-	var ql_norm := res_mgr._resolve_skin_image(qload_st.get("normal", ""))
-	var ql_foc := res_mgr._resolve_skin_image(qload_st.get("focus", ""))
-	if ql_norm.has("texture"): tex_qload_normal = ql_norm["texture"]
-	if ql_foc.has("texture"): tex_qload_focus = ql_foc["texture"]
-
-	if btn_qload != null:
-		if tex_qload_normal != null: btn_qload.texture_normal = tex_qload_normal
-		if tex_qload_focus != null: btn_qload.texture_hover = tex_qload_focus
-
-	# Close button
-	var close_st: Dictionary = res_mgr.skin_styles.get("ID_BTN_ADV_CLOSE", {})
-	var cl_norm := res_mgr._resolve_skin_image(close_st.get("normal", ""))
-	var cl_foc := res_mgr._resolve_skin_image(close_st.get("focus", ""))
-	if cl_norm.has("texture"): tex_save_close_normal = cl_norm["texture"]
-	if cl_foc.has("texture"): tex_save_close_focus = cl_foc["texture"]
-
-	var close_btn: TextureButton = save_load_box.find_child("ID_CLOSE", true, false)
-	if close_btn != null:
-		if tex_save_close_normal != null: close_btn.texture_normal = tex_save_close_normal
-		if tex_save_close_focus != null: close_btn.texture_hover = tex_save_close_focus
-
-	# Scrollbar
-	if save_load_scroll != null:
-		var scrl_st: Dictionary = res_mgr.skin_styles.get("ID_SCRL_HISTORY", {})
-		var col_img := host.load_image("FRM_0302.eri", res_mgr.loaded_archive_name)
-		var bar_norm := res_mgr._resolve_skin_image(scrl_st.get("normal_bar", ""))
-		var bar_foc := res_mgr._resolve_skin_image(scrl_st.get("focus_bar", ""))
-		if bar_norm.has("texture"):
-			save_load_scroll.add_theme_icon_override("grabber", bar_norm["texture"])
-		if bar_foc.has("texture"):
-			save_load_scroll.add_theme_icon_override("grabber_highlight", bar_foc["texture"])
-		if col_img.get("ok", false) and col_img.get("texture") != null:
-			var track_style := StyleBoxTexture.new()
-			track_style.texture = col_img["texture"]
-			save_load_scroll.add_theme_stylebox_override("scroll", track_style)
-
-	_update_save_load_mode_buttons()
-
-
 func _apply_appreciation_skin() -> void:
 	if host == null or appreciation_panel == null:
 		return
@@ -5055,76 +4827,15 @@ func _apply_appreciation_skin() -> void:
 		app_close_btn.icon = tex_app_close_normal
 
 
+func _report_missing_native_surface(surface: String) -> void:
+	last_missing_native_surface = surface
+	push_warning("[Entis] Authored UI unavailable in this context: %s; no substitute interface was opened." % surface)
+
+
 func _open_save_load_modal(mode: String = "load") -> void:
 	if _native_story_menu_modal_active() or _try_open_native_story_menu("ID_SAVE" if mode == "save" else "ID_LOAD"):
 		return
-	if save_load_panel == null:
-		_build_save_load_ui()
-		_apply_save_load_skin()
-	if is_title_mode and mode == "save":
-		mode = "load"
-	save_load_mode = mode
-	is_save_load_open = true
-	save_load_panel.z_index = 4096 if is_title_mode else 0
-	save_load_panel.visible = true
-	if save_load_mode_btn_save != null:
-		save_load_mode_btn_save.visible = not is_title_mode
-	_update_save_load_mode_buttons()
-	_populate_save_load_slots()
-	print("[AdvPlayer] Opened native Save/Load Modal (%s mode)." % mode)
-
-
-func _close_save_load_modal() -> void:
-	is_save_load_open = false
-	if save_load_panel == null:
-		return
-	save_load_panel.hide()
-	print("[AdvPlayer] Closed native Save/Load Modal.")
-
-
-func _switch_save_load_mode(mode: String) -> void:
-	save_load_mode = mode
-	_update_save_load_mode_buttons()
-	_populate_save_load_slots()
-
-
-func _update_save_load_mode_buttons() -> void:
-	if save_load_mode == "save":
-		if save_load_title != null: save_load_title.text = "💾 游戏存档 (Save)"
-		if save_load_title_img != null and tex_save_title != null:
-			save_load_title_img.texture = tex_save_title
-		if btn_qload != null:
-			btn_qload.visible = false
-		if save_load_mode_btn_save != null: save_load_mode_btn_save.modulate = Color("#98c379")
-		if save_load_mode_btn_load != null: save_load_mode_btn_load.modulate = Color("#ffffff")
-	else:
-		if save_load_title != null: save_load_title.text = "📂 读取存档 (Load)"
-		if save_load_title_img != null and tex_load_title != null:
-			save_load_title_img.texture = tex_load_title
-		if btn_qload != null:
-			btn_qload.visible = true
-		if save_load_mode_btn_load != null: save_load_mode_btn_load.modulate = Color("#61afef")
-		if save_load_mode_btn_save != null: save_load_mode_btn_save.modulate = Color("#ffffff")
-
-
-func _select_save_load_page(page: int) -> void:
-	save_load_page = page
-	for i in range(page_buttons.size()):
-		if i == page:
-			page_buttons[i].modulate = Color("#e5c07b")
-		else:
-			page_buttons[i].modulate = Color("#ffffff")
-	if save_load_scroll != null and page >= 1:
-		save_load_scroll.value = float(page - 1)
-	_populate_save_load_slots()
-
-
-func _on_quick_load_clicked() -> void:
-	var info := get_slot_info(0)
-	if info["exists"]:
-		_show_confirm_dialog("确定要读取快速存档 (QSave) 吗？未保存的进度将会丢失。", func(): load_from_slot(0))
-	else:
-		print("[AdvPlayer] Quick Save is empty, cannot load.")
+	_report_missing_native_surface("LoadSaveWindow:%s" % mode)
 
 
 func get_slot_info(slot: int) -> Dictionary:
@@ -5166,128 +4877,6 @@ func get_slot_info(slot: int) -> Dictionary:
 	return info
 
 
-func _populate_save_load_slots() -> void:
-	# QuickSave and programmatic save can complete without any fallback UI.
-	if not is_save_load_open or save_load_grid == null:
-		return
-	for c in save_load_grid.get_children():
-		save_load_grid.remove_child(c)
-		c.queue_free()
-
-	# Find newest slot among all saves
-	var newest_slot: int = -1
-	var newest_time: int = -1
-	if host != null:
-		for slot in range(61):
-			var path := _readable_slot_path(slot)
-			if path.is_empty():
-				continue
-			var modified := FileAccess.get_modified_time(path)
-			if modified > newest_time:
-				newest_time = modified
-				newest_slot = slot
-
-	var slots_to_show: Array[int] = []
-	if save_load_page == 0:
-		slots_to_show.append(0)
-	else:
-		var start_slot: int = (save_load_page - 1) * 10 + 1
-		for s in range(start_slot, start_slot + 10):
-			if s <= 60:
-				slots_to_show.append(s)
-
-	for slot_idx in slots_to_show:
-		_add_slot_card(slot_idx, slot_idx == newest_slot)
-
-
-func _add_slot_card(slot_idx: int, is_newest: bool = false) -> void:
-	var info := get_slot_info(slot_idx)
-
-	var card_btn := TextureButton.new()
-	card_btn.name = "SlotCard_%02d" % slot_idx
-	card_btn.custom_minimum_size = Vector2(218, 166)
-	card_btn.size = Vector2(220, 170)
-	card_btn.ignore_texture_size = true
-	card_btn.stretch_mode = TextureButton.STRETCH_SCALE
-	if tex_slot_bg_normal != null:
-		card_btn.texture_normal = tex_slot_bg_normal
-	if tex_slot_bg_focus != null:
-		card_btn.texture_hover = tex_slot_bg_focus
-		card_btn.texture_pressed = tex_slot_bg_focus
-
-	# Thumbnail (sprThumb) at (95, 2), size 120x90
-	var thumb_rect := TextureRect.new()
-	thumb_rect.name = "ID_THUMBNAIL"
-	thumb_rect.position = Vector2(95, 2)
-	thumb_rect.size = Vector2(120, 90)
-	thumb_rect.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
-	thumb_rect.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_COVERED
-	thumb_rect.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	if info["thumbnail"] != null:
-		thumb_rect.texture = info["thumbnail"]
-	card_btn.add_child(thumb_rect)
-
-	# NEW badge (ID_NEW) at (8, 3), size 43x33
-	var new_badge := TextureRect.new()
-	new_badge.name = "ID_NEW"
-	new_badge.position = Vector2(8, 3)
-	new_badge.size = Vector2(43, 33)
-	new_badge.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	if tex_badge_new != null:
-		new_badge.texture = tex_badge_new
-	new_badge.visible = info["exists"] and is_newest
-	card_btn.add_child(new_badge)
-
-	# Slot Number (ID_NUMBER) at (15, 38)
-	var num_lbl := Label.new()
-	num_lbl.name = "ID_NUMBER"
-	num_lbl.position = Vector2(15, 38)
-	num_lbl.text = ("⚡ 快存" if slot_idx == 0 else "No. %02d" % slot_idx)
-	num_lbl.add_theme_font_size_override("font_size", 15)
-	num_lbl.add_theme_color_override("font_color", Color("#e5c07b"))
-	num_lbl.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	card_btn.add_child(num_lbl)
-
-	# Save Date/Time (ID_DATE) at (7, 100)
-	var time_lbl := Label.new()
-	time_lbl.name = "ID_DATE"
-	time_lbl.position = Vector2(7, 100)
-	time_lbl.text = info["timestamp"] if info["exists"] else "----/--/-- --:--:--"
-	time_lbl.add_theme_font_size_override("font_size", 12)
-	time_lbl.add_theme_color_override("font_color", Color("#abb2bf") if info["exists"] else Color("#5c6370"))
-	time_lbl.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	card_btn.add_child(time_lbl)
-
-	# Save Comment (ID_COMMENT) at (14, 121)
-	var comment_lbl := Label.new()
-	comment_lbl.name = "ID_COMMENT"
-	comment_lbl.position = Vector2(14, 121)
-	comment_lbl.size = Vector2(195, 42)
-	comment_lbl.text = info["comment"] if info["exists"] else "（无存档数据）"
-	comment_lbl.add_theme_font_size_override("font_size", 11)
-	comment_lbl.add_theme_color_override("font_color", Color("#98c379") if info["exists"] else Color("#5c6370"))
-	comment_lbl.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-	comment_lbl.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
-	comment_lbl.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	card_btn.add_child(comment_lbl)
-
-	card_btn.pressed.connect(_on_slot_clicked.bind(slot_idx, info))
-	save_load_grid.add_child(card_btn)
-
-
-func _on_slot_clicked(slot_idx: int, info: Dictionary) -> void:
-	if save_load_mode == "save":
-		if info["exists"]:
-			_show_confirm_dialog("确定要覆盖存档 Slot %02d 吗？" % slot_idx, func(): save_to_slot(slot_idx))
-		else:
-			save_to_slot(slot_idx)
-	else: # load
-		if info["exists"]:
-			_show_confirm_dialog("确定要读取存档 Slot %02d 吗？未保存的进度将会丢失。" % slot_idx, func(): load_from_slot(slot_idx))
-		else:
-			print("[AdvPlayer] Slot %02d is empty, cannot load." % slot_idx)
-
-
 func save_to_slot(slot: int) -> bool:
 	if vm == null or not is_running:
 		print("[AdvPlayer] Cannot save: engine not running.")
@@ -5306,7 +4895,6 @@ func save_to_slot(slot: int) -> bool:
 	if _is_csx_operation_success(res) and _is_valid_save_document(save_path):
 		print("[AdvPlayer] Successfully saved to Slot %02d" % slot)
 		message_label.text = "[color=#98c379]★ 存档成功 (Slot %02d)[/color]\n" % slot + host.current_dialogue
-		_populate_save_load_slots()
 		return true
 	else:
 		var error_text := _csx_operation_error(res)
@@ -5341,7 +4929,6 @@ func load_from_slot(slot: int) -> bool:
 		return false
 
 	print("[AdvPlayer] Successfully loaded from Slot %02d" % slot)
-	_close_save_load_modal()
 	if not _resume_loaded_scenario_from_current_state("load-slot:%d" % slot):
 		return false
 	if message_label != null:
