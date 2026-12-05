@@ -65,3 +65,15 @@ PATH_TO_VENDOR_GAMMA_MEI PATH_TO_ORIGINAL_RGB_JSON` runs a real vendor-written
 7-picture Gamma clip, verifies all published RGB hashes, and observes
 application suspend, scoped seek/rewind and natural end. Keep the clip and
 reference pixels in a separate approved work directory, not in the sources.
+
+### Scheduling from a bursty mixer cursor
+
+The audio generator consumes source samples in engine-sized batches. Treating
+the end of each batch as a simultaneous presentation deadline collapses
+multiple frames into one even when all required pictures are already queued.
+The experimental presentation clock smooths only **already confirmed**
+source progress. It never grants additional samples on an underrun, app
+pause, or canceled scope. The deliberately small synthetic control exercises
+92.9ms mixer bursts at a 50ms picture cadence; the full authored control
+remains necessary for real performance measurement. It is not a direct
+physical speaker timestamp or a device recommendation.

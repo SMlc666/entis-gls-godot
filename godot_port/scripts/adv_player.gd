@@ -17,6 +17,7 @@ const BoundedFileReader = preload("res://scripts/bounded_file_reader.gd")
 const MeiGroupDecoder = preload("res://scripts/mei_group_decoder.gd")
 const MeiSeekDecoder = preload("res://scripts/mei_seek_decoder.gd")
 const MeiPcmController = preload("res://scripts/mei_pcm_playback_preview.gd")
+const MeiPresentedSampleClock = preload("res://scripts/mei_presented_sample_clock.gd")
 const MioPcmAdapter = preload("res://scripts/mio_decoder.gd")
 const MAX_MEI_FILE_BYTES := 128 * 1024 * 1024
 const MAX_MEI_GOP_BUFFER_BYTES := 64 * 1024 * 1024
@@ -193,6 +194,7 @@ var _mei_retiring_audio: DetachedMeiAudio
 var _mei_open_stream: MeiPcmController
 var _mei_open_use_wav := false
 var _mei_stream_audio: MeiPcmController
+var _mei_stream_clock := MeiPresentedSampleClock.new()
 var _mei_retiring_stream: MeiPcmController
 var _mei_stream_source := false
 var _mei_stream_extra_bytes := 0
@@ -749,6 +751,7 @@ func _suspend_mei_application() -> void:
 	_cancel_mei_background()
 	_mei_background_rewind = rewind
 	if _mei_stream_audio != null:
+		_mei_stream_clock.hold(Time.get_ticks_usec())
 		_mei_stream_audio.pause_application()
 		return
 	if mei_audio_player != null and mei_audio_player.playing and not mei_audio_player.stream_paused:
@@ -761,6 +764,7 @@ func _resume_mei_application() -> void:
 		return
 	_mei_application_suspended = false
 	if _mei_stream_audio != null:
+		_mei_stream_clock.hold(Time.get_ticks_usec())
 		if _mei_authored_seek_ticket == null:
 			_mei_stream_audio.resume_application()
 		return
@@ -1550,6 +1554,8 @@ func _start_native_mei_movie(path: String, play_mode: int = 0, rewind_frame: int
 	mei_video_rect.move_to_front()
 	if _mei_stream_audio == null:
 		_restart_mei_audio(_mei_frame_position_seconds(resume_index))
+	else:
+		_mei_stream_clock.reset(_mei_stream_audio.media_seconds(), Time.get_ticks_usec())
 	mei_movie_audio_clock_frame = resume_index
 	_queue_mei_background()
 	if host != null:
@@ -1605,7 +1611,7 @@ func _mei_frame_position_seconds(frame_index: int) -> float:
 
 func _mei_audio_target_frame() -> int:
 	if _mei_stream_audio != null:
-		return _update_mei_audio_clock_frame(_mei_stream_audio.media_seconds())
+		return _update_mei_audio_clock_frame(_mei_stream_clock.advance(_mei_stream_audio.media_seconds(), Time.get_ticks_usec()))
 	if mei_audio_player == null or mei_audio_player.stream == null or mei_movie_frame_duration <= 0.0:
 		return mei_movie_audio_clock_frame
 	var position_seconds := mei_audio_player.get_playback_position()
@@ -1643,6 +1649,7 @@ func _process_mei_movie(delta: float) -> void:
 			return
 		match _mei_stream_audio.phase:
 			MeiPcmController.Phase.BUFFERING, MeiPcmController.Phase.STARVED:
+				_mei_stream_clock.hold(Time.get_ticks_usec())
 				if not _mei_stream_audio.can_commit_prepared() or not _mei_stream_audio.commit_prepared():
 					return
 			MeiPcmController.Phase.FAILED:
@@ -1893,6 +1900,7 @@ func _begin_authored_movie_seek(ticket: CsxHostClass.MovieSeekTicket) -> bool:
 	_mei_authored_seek_codec = mei_movie_codec
 	host.movie_seek_result = false
 	if _mei_stream_audio != null:
+		_mei_stream_clock.hold(Time.get_ticks_usec())
 		_mei_stream_audio.pause_application()
 		return true
 	if mei_movie_active and mei_audio_player != null and mei_audio_player.playing and not mei_audio_player.stream_paused:
@@ -1917,6 +1925,7 @@ func _finish_authored_movie_seek(status: int, restore_audio: bool) -> void:
 	_mei_seek_pcm_bytes = PackedByteArray()
 	_mei_seek_pcm_reservation = null
 	if restore_audio and _mei_stream_audio != null and not _mei_application_suspended:
+		_mei_stream_clock.hold(Time.get_ticks_usec())
 		_mei_stream_audio.resume_application()
 	if _mei_audio_paused_for_seek and restore_audio and mei_audio_player != null:
 		if _mei_application_suspended:
