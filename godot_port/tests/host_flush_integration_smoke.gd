@@ -118,8 +118,18 @@ func _initialize() -> void:
 	input_filter.open_filter(0, other_window)
 	host.is_waiting_input = false
 	var direct_other_window_poll: Variant = vm._dispatch_input_filter_method(input_filter, "GetJoyButtonPushed", [1, 0])
-	if direct_other_window_poll != 0 or not host.is_waiting_input or not host.is_native_command_dispatch_pending(window_id):
-		_fail(host, vm, "Direct HostInputFilter polling must not let another window's pending dispatch suppress this window's input wait")
+	if direct_other_window_poll != 0 or host.is_waiting_input or not host.is_native_command_dispatch_pending(window_id):
+		_fail(host, vm, "A non-Story direction poll must not park the scheduler or touch another window's pending dispatch")
+		return
+	vm.call_stack.append(CsxVMReader.StackFrame.new("AdvScreen::hitret"))
+	var authored_story_poll: Variant = vm._dispatch_input_filter_method(input_filter, "GetJoyButtonPushed", [1, 0])
+	if authored_story_poll != 0 or host.is_waiting_input:
+		_fail(host, vm, "An empty authored Story poll waits at the loop boundary, not before shortcut checks")
+		return
+	vm._commit_idle_input_boundary()
+	vm.call_stack.clear()
+	if not host.is_waiting_input or not host.is_native_command_dispatch_pending(window_id):
+		_fail(host, vm, "Story may park at its boundary without consuming a different window's dispatch")
 		return
 	input_filter.close_filter()
 	host.is_waiting_input = false

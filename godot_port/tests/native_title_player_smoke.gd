@@ -395,7 +395,8 @@ func _run() -> void:
 	var native_app_window = null
 	var rec_tab_sprite = null
 	var cg_item_sprite = null
-	while frames < 600:
+	var gallery_ready_deadline := Time.get_ticks_msec() + 12000
+	while Time.get_ticks_msec() < gallery_ready_deadline:
 		await process_frame
 		frames += 1
 		if player.native_appreciation_mode and player.vm.data_vars.size() > 4:
@@ -406,6 +407,7 @@ func _run() -> void:
 			if (rec_tab_sprite != null and cg_item_sprite != null
 			and player.host_sprite_controls.has(rec_tab_sprite.get_instance_id())
 			and player.host_sprite_controls.has(cg_item_sprite.get_instance_id())
+			and player._can_deliver_native_sprite_input(rec_tab_sprite)
 			and native_app_window.has_polled_command_scope()):
 				break
 	if not _require(player.is_title_mode and player.native_appreciation_mode, "Native CSX Appreciation() must start"): return
