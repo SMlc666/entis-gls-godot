@@ -8,7 +8,6 @@ const NativeBitmapCompositor = preload("res://scripts/native_bitmap_compositor.g
 const CsxVMReader = preload("res://scripts/csx_vm.gd")
 const CsxHostClass = preload("res://scripts/csx_host.gd")
 const PlayerSettingsState = preload("res://scripts/player_settings_state.gd")
-const CgThumbnailCache = preload("res://scripts/cg_thumbnail_cache.gd")
 const NativeScrollView = preload("res://scripts/native_scroll_view.gd")
 const NativeButtonView = preload("res://scripts/native_button_view.gd")
 const NativeTextStyle = preload("res://scripts/native_text_style.gd")
@@ -32,91 +31,6 @@ class NativeSpriteButton extends TextureButton:
 		var sprite := sprite_ref.get_ref() as CsxHostClass.HostSprite if sprite_ref != null else null
 		return sprite != null and sprite.accepts_projected_button_pointer(point, size)
 
-
-const CG_CATEGORIES: Array[Dictionary] = [
-	{"id": "EA", "name": "春日野 穹", "sub": "Kasugano Sora"},
-	{"id": "EB", "name": "依媛 奈绪", "sub": "Yorihime Nao"},
-	{"id": "EC", "name": "天女目 瑛", "sub": "Amatsume Akira"},
-	{"id": "ED", "name": "渚 一叶", "sub": "Migiwa Kazuha"},
-	{"id": "EE", "name": "初佳 / 梢", "sub": "Motoka & Kozue"},
-	{"id": "EZ", "name": "剧情共通", "sub": "Common / Story"}
-]
-
-const RECOLLECTION_HEROINES: Array[Dictionary] = [
-	{
-		"heroine": "春日野 穹 (Sora)",
-		"tag_id": 0,
-		"scenes": [
-			{"flag": 1, "scenario": "00_A020", "banner": "REC_SR1.eri", "title": "回想 1 (00_A020)"},
-			{"flag": 2, "scenario": "00_A022", "banner": "REC_SR2.eri", "title": "回想 2 (00_A022)"},
-			{"flag": 3, "scenario": "00_A025B", "banner": "REC_SR3.eri", "title": "回想 3 (00_A025B)"},
-			{"flag": 4, "scenario": "00_A026", "banner": "REC_SR4.eri", "title": "回想 4 (00_A026)"},
-			{"flag": 5, "scenario": "00_A032", "banner": "REC_SR5.eri", "title": "回想 5 (00_A032)"},
-		]
-	},
-	{
-		"heroine": "依媛 奈绪 (Nao)",
-		"tag_id": 1,
-		"scenes": [
-			{"flag": 6, "scenario": "00_B005", "banner": "REC_NO1.eri", "title": "回想 1 (00_B005)"},
-			{"flag": 7, "scenario": "00_B021", "banner": "REC_NO2.eri", "title": "回想 2 (00_B021)"},
-			{"flag": 8, "scenario": "00_B025", "banner": "REC_NO3.eri", "title": "回想 3 (00_B025)"},
-			{"flag": 9, "scenario": "00_B032", "banner": "REC_NO4.eri", "title": "回想 4 (00_B032)"},
-		]
-	},
-	{
-		"heroine": "天女目 瑛 (Akira)",
-		"tag_id": 2,
-		"scenes": [
-			{"flag": 10, "scenario": "00_C019B", "banner": "REC_AK1.eri", "title": "回想 1 (00_C019B)"},
-			{"flag": 11, "scenario": "00_C023", "banner": "REC_AK2.eri", "title": "回想 2 (00_C023)"},
-			{"flag": 12, "scenario": "00_C034", "banner": "REC_AK3.eri", "title": "回想 3 (00_C034)"},
-		]
-	},
-	{
-		"heroine": "渚 一叶 (Kazuha)",
-		"tag_id": 3,
-		"scenes": [
-			{"flag": 13, "scenario": "00_D025B", "banner": "REC_KA1.eri", "title": "回想 1 (00_D025B)"},
-			{"flag": 14, "scenario": "00_D028B", "banner": "REC_KA2.eri", "title": "回想 2 (00_D028B)"},
-			{"flag": 15, "scenario": "00_D042B", "banner": "REC_KA3.eri", "title": "回想 3 (00_D042B)"},
-		]
-	},
-	{
-		"heroine": "乃木坂 初佳 (Motoka)",
-		"tag_id": 4,
-		"scenes": [
-			{"flag": 16, "scenario": "00_E013C", "banner": "REC_MT1.eri", "title": "回想 1 (00_E013C)"},
-			{"flag": 17, "scenario": "00_E024B", "banner": "REC_MT2.eri", "title": "回想 2 (00_E024B)"},
-			{"flag": 18, "scenario": "00_E036", "banner": "REC_MT3.eri", "title": "回想 3 (00_E036)"},
-		]
-	}
-]
-
-const BGM_TRACKS: Array[Dictionary] = [
-	{"file": "BGM01.mio", "title": "道の先、空の向こう", "sub": "道路的前方、苍穹的彼方 (Main Theme)"},
-	{"file": "BGM02.mio", "title": "陽だまりの小道", "sub": "阳光洒落的小径"},
-	{"file": "BGM02_S.mio", "title": "陽だまりの小道 (Short)", "sub": "阳光洒落的小径 (短版)"},
-	{"file": "BGM03.mio", "title": "碧い花", "sub": "碧蓝之花"},
-	{"file": "BGM04.mio", "title": "頬をなでる風", "sub": "拂颊微风"},
-	{"file": "BGM05.mio", "title": "弾む足取り", "sub": "轻快的脚步"},
-	{"file": "BGM06.mio", "title": "遠い日の記憶", "sub": "远昔记忆"},
-	{"file": "BGM07.mio", "title": "悠久の想い", "sub": "悠久思念 (Title Theme)"},
-	{"file": "BGM08.mio", "title": "夕立のあと", "sub": "阵雨过后"},
-	{"file": "BGM09.mio", "title": "星の降る夜", "sub": "星落之夜"},
-	{"file": "BGM10.mio", "title": "暮れなずむ空", "sub": "暮色苍茫的天空"},
-	{"file": "BGM11.mio", "title": "静かなる夜", "sub": "静寂之夜"},
-	{"file": "BGM12.mio", "title": "ざわめく心", "sub": "躁动的心"},
-	{"file": "BGM13.mio", "title": "迷いの森", "sub": "迷途之森"},
-	{"file": "BGM14.mio", "title": "悲しみの記憶", "sub": "悲伤的记忆"},
-	{"file": "BGM15.mio", "title": "届かぬ想い", "sub": "无法传达的思念"},
-	{"file": "BGM16.mio", "title": "闇の足音", "sub": "黑暗的足音"},
-	{"file": "BGM17.mio", "title": "決意", "sub": "决意"},
-	{"file": "BGM18.mio", "title": "寄り添う心", "sub": "依偎的心"},
-	{"file": "BGM19.mio", "title": "あなたと", "sub": "与你相伴"},
-	{"file": "BGM20.mio", "title": "ぬくもり", "sub": "温暖"},
-	{"file": "BGM21.mio", "title": "繋がる想い", "sub": "牵绊的思念"}
-]
 
 var game_dir: String = ""
 var save_dir_override: String = ""
@@ -191,65 +105,6 @@ var _projected_redraw_host_revision: int = -1
 
 # Temporary nil reference for the independently retired Save/Load overlay.
 var confirm_panel: PanelContainer
-
-# Appreciation / Gallery & Jukebox UI Nodes
-var appreciation_panel: PanelContainer
-var is_appreciation_open: bool = false
-var app_mode: String = "cg" # "cg", "rec", or "bgm"
-var app_cg_category: String = "EA"
-var app_cg_page: int = 1
-var app_full_unlock: bool = true
-var cg_catalog: Dictionary = {}
-var cg_thumbnail_cache = CgThumbnailCache.new()
-var cg_grid: GridContainer
-var cg_page_label: Label
-var cg_category_buttons: Array[Button] = []
-var btn_app_cg: Button
-var btn_app_rec: Button
-var btn_app_bgm: Button
-var btn_unlock_toggle: Button
-var cg_gallery_container: VBoxContainer
-var bgm_jukebox_container: HBoxContainer
-var bgm_track_list_vbox: VBoxContainer
-var bgm_track_buttons: Array[Button] = []
-var bgm_now_playing_label: Label
-var bgm_play_btn: Button
-var bgm_vol_slider: HSlider
-var bgm_vol_label: Label
-var current_bgm_track_index: int = -1
-var previous_bgm_before_app: String = ""
-
-# Scene Recollection Nodes & State
-var is_recollect_mode: bool = false
-var recollect_exit_failed: bool = false
-var recollect_return_tag: int = 0
-var app_rec_heroine_index: int = 0
-var rec_container: VBoxContainer
-var rec_heroine_buttons: Array[Button] = []
-var rec_grid: GridContainer
-var rec_banner_cache: Dictionary = {}
-var app_title_lbl: Label
-var app_close_btn: Button
-
-# Appreciation Skin Textures
-var tex_app_bg: Texture2D
-var tex_app_title: Texture2D
-var tex_rec_card_normal: Texture2D
-var tex_rec_card_focus: Texture2D
-var tex_rec_locked: Texture2D
-var tex_rec_btn_normal: Texture2D
-var tex_rec_btn_focus: Texture2D
-var tex_app_close_normal: Texture2D
-var tex_app_close_focus: Texture2D
-
-# Fullscreen CG Viewer Nodes
-var cg_fullscreen_panel: PanelContainer
-var fullscreen_cg_rect: TextureRect
-var fullscreen_info_label: Label
-var fullscreen_current_variants: Array = []
-var fullscreen_variant_index: int = 0
-var fullscreen_scene_id: String = ""
-var fullscreen_cat_name: String = ""
 
 # Tone Filter Shader
 var tone_material: ShaderMaterial
@@ -587,7 +442,6 @@ func _start_engine() -> void:
 	_apply_appreciation_skin()
 
 	vm = CsxVMReader.new(host)
-	_init_cg_catalog()
 
 	var csx_path := csx_script_path
 	message_label.text = "正在加载脚本: %s ..." % csx_path
@@ -676,13 +530,10 @@ func run_runtime_frame(delta: float, now_usec: int) -> void:
 		message_label.show()
 		message_label.text = "[color=#e06c75]VM 执行中断: %s[/color]" % vm.last_error
 		print("[AdvPlayer] VM halted with error: ", vm.last_error)
-	if slice.runnable and is_recollect_mode and not recollect_exit_failed and (vm.is_halted or not is_running):
-		_end_scene_recollection()
-		return
 	# With the frontend acting as the outer game loop, a normal return from
 	# ScenarioLoop (including confirmed ID_TITLE) must resume the original
 	# Title entry after CSX runs cleanup. Never convert a VM failure into it.
-	if is_running and not is_recollect_mode and vm.is_halted and vm.completed_entry_name == "ScenarioLoop" and vm.last_error.is_empty():
+	if is_running and vm.is_halted and vm.completed_entry_name == "ScenarioLoop" and vm.last_error.is_empty():
 		_show_title_screen()
 		return
 	# Animation and any synchronous CSX mutations are ready to present.
@@ -747,7 +598,6 @@ func _project_ui_owns_input() -> bool:
 	return (
 		is_config_open or is_voice_details_open or is_appreciation_open or is_backlog_open
 		or (confirm_panel != null and confirm_panel.visible)
-		or (cg_fullscreen_panel != null and cg_fullscreen_panel.visible)
 	)
 
 
@@ -834,15 +684,6 @@ func _unhandled_input(event: InputEvent) -> void:
 				return
 			if not is_title_mode:
 				_open_config_modal()
-				get_viewport().set_input_as_handled()
-				return
-		elif (cg_fullscreen_panel != null and cg_fullscreen_panel.visible):
-			if event.keycode == KEY_RIGHT or event.keycode == KEY_SPACE or event.keycode == KEY_ENTER:
-				_next_cg_variant()
-				get_viewport().set_input_as_handled()
-				return
-			elif event.keycode == KEY_LEFT:
-				_prev_cg_variant()
 				get_viewport().set_input_as_handled()
 				return
 		elif event.keycode == KEY_PAGEUP:
@@ -2149,7 +1990,8 @@ func _handle_native_title_return() -> void:
 			_on_title_start_game()
 		3:
 			if not _start_native_appreciation_script():
-				_start_native_title_script()
+				push_warning("[AdvPlayer] 原版 CSX Appreciation() 不可用，鉴赏未打开。")
+				_show_title_screen()
 		_:
 			# A zero result is used by native sub-flows such as cancel/back.
 			# Re-enter Title() to return to its original command loop.
@@ -3839,10 +3681,7 @@ func _on_title_start_game() -> void:
 
 
 func _on_home_button_pressed() -> void:
-	if is_recollect_mode:
-		_show_confirm_dialog("确定要退出场景回想吗？", _end_scene_recollection)
-	else:
-		_show_confirm_dialog("确定要返回标题画面吗？未保存的进度将会丢失。", _show_title_screen)
+	_show_confirm_dialog("确定要返回标题画面吗？未保存的进度将会丢失。", _show_title_screen)
 
 
 # ==============================================================================
