@@ -42,7 +42,7 @@ MemoryQuote detail::quote_for_owned_index(std::size_t source_size, std::size_t s
     const auto rows = (index.height + 15) / 16 + 1;
     const auto subblocks = mei_blocks_per_macroblock(index.chroma, index.video_has_alpha);
     const auto lapped_coefficients = std::uint64_t{columns} * rows * subblocks * 64;
-    const auto overlap_bytes = std::uint64_t{columns + 1} * 6 * 32 * sizeof(std::int16_t);
+    const auto overlap_bytes = std::uint64_t{columns + 1} * (index.video_has_alpha ? 8 : 6) * 32 * sizeof(std::int16_t);
     const auto operations = std::uint64_t{columns} * rows * 2;
     // Include entropy/work arrays, retained initial RGB3 output, three
     // RGBA surfaces for display/reference/filter, and constant buffers.

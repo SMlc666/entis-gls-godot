@@ -40,14 +40,20 @@ MemoryQuote quote_for_owned_index(std::size_t source_size, std::size_t source_ca
 // need separate owner reservations.
 class LotMovie {
 public:
-    static constexpr std::size_t kMaxDimension = 512;
+    static constexpr std::size_t kMaxDimension = 1024;
     // Canvas dimensions bound working memory. The packet reader separately
     // proves that each anchor carries the full lapped coefficient grid.
     static constexpr bool admits_canvas(std::size_t width, std::size_t height) noexcept {
         return width > 0 && height > 0 && width <= kMaxDimension && height <= kMaxDimension;
     }
     static constexpr std::size_t kMaxEncodedBytes = 2U * 1024U * 1024U;
-    static constexpr std::uint64_t kMaxWorkingBytes = 32ULL * 1024ULL * 1024ULL;
+    // Keep parser admission independent of decoded canvas size. The
+    // existing conservative DCT formula costs up to 74 MiB at 1024²
+    // RGBA/4:4:4, including two retained references; source and index
+    // must also fit the operation's 80 MiB ceiling. The shared session
+    // and process budgets still gate actual open/worker admission.
+    static constexpr std::uint64_t kParserAllowanceBytes = 32ULL * 1024ULL * 1024ULL;
+    static constexpr std::uint64_t kMaxWorkingBytes = 80ULL * 1024ULL * 1024ULL;
 
     static Result<LotMovie> open(ByteView input,
         std::uint64_t working_limit = kMaxWorkingBytes) noexcept;

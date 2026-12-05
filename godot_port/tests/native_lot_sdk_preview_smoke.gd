@@ -9,7 +9,8 @@ const FILTERS := [0, 1024, 2048, 3072]
 func _find_case(sha: String) -> Dictionary:
 	for manifest in ["reference_sdk_formats_v1.json", "reference_sdk_lot_geometry_v1.json",
 			"reference_sdk_lot_soundtrack_v1.json", "reference_sdk_lot_expanded_rgb_v1.json",
-			"reference_sdk_lot_expanded_rgba_v1.json", COMPLETE_GRID_WITNESS]:
+			"reference_sdk_lot_expanded_rgba_v1.json", COMPLETE_GRID_WITNESS,
+			"reference_sdk_lot_wide_v1.json"]:
 		var parsed: Variant = JSON.parse_string(FileAccess.get_file_as_string(WITNESSES + manifest))
 		if not parsed is Dictionary:
 			continue
@@ -39,6 +40,13 @@ func _run() -> void:
 			quit(1)
 			return
 		args = PackedStringArray([mounted])
+	var budget_codec: Object = ClassDB.instantiate("YzkCodec") if ClassDB.class_exists("YzkCodec") else null
+	if budget_codec == null or not budget_codec.has_method("get_process_media_budget"):
+		printerr("LOT witness requires the native media budget.")
+		quit(2)
+		return
+	# The harness itself opens no movie with this object.
+	var before: Dictionary = budget_codec.call("get_process_media_budget")
 	for fixture: String in args:
 		var sha := FileAccess.get_sha256(fixture)
 		if _is_stock_short_grid(sha):
@@ -53,6 +61,12 @@ func _run() -> void:
 		for flags: int in FILTERS:
 			await _exercise_lot(fixture, witness, flags)
 		_check(sha == FileAccess.get_sha256(fixture), "LOT source unchanged")
+	var after: Dictionary = budget_codec.call("get_process_media_budget")
+	_check(int(after["reserved_bytes"]) == int(before["reserved_bytes"]),
+		"LOT close returns all native media reservations")
+	_check(int(after["high_water_bytes"]) <= int(after["limit_bytes"]),
+		"LOT reservations stay inside the shared limit")
+	print(JSON.stringify({"lot_media_reservations": after}))
 	if not failed:
 		print("PASS LOT exact original pixels and authored seeks through AdvPlayer, native stream only for audio")
 	quit(int(failed))

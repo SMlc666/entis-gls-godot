@@ -53,8 +53,8 @@ int main() {
         CHECK(lot::LotMovie::admits_canvas(96, 64 + tail));
         CHECK(lot::LotMovie::admits_canvas(48 + tail, 64 + tail));
     }
-    CHECK(lot::LotMovie::admits_canvas(512, 288));
-    CHECK(!lot::LotMovie::admits_canvas(513, 288));
+    CHECK(lot::LotMovie::admits_canvas(1024, 1024));
+    CHECK(!lot::LotMovie::admits_canvas(1025, 288));
 #endif
 
     const auto eri = make_eri();

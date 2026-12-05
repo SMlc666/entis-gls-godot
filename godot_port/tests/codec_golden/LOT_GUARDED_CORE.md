@@ -13,7 +13,7 @@ vendor SDK dependency. The SDK authors and checks the private controls.
   a caller cannot bind stale offsets to another media file. `decode`
   accepts an indexed picture and caller-supplied previous/next RGBA
   views, not caller-supplied offsets, flags or dimensions.
-- RGB/RGBA, 4:1:1/4:4:4, top-down, up to 512 pixels per axis.
+- RGB/RGBA, 4:1:1/4:4:4, top-down, up to 1024 pixels per axis.
   Odd width and height work separately or together in both layouts,
   with and without Alpha, including 4:4:4 on a final 1–8 pixels if the
   actual anchor packet contains its full lapped coefficient grid.
@@ -42,7 +42,7 @@ vendor SDK dependency. The SDK authors and checks the private controls.
   staging RGB and display/reference/filter surfaces, including Alpha. There is no
   signed-plane trace in the runtime-shaped function. DCT uses the
   existing estimator with both predictors. The maximum admitted quote
-  for **one operation** is 32 MiB. A reduced caller limit is checked
+  for **one operation** is 80 MiB (bounded by actual quoted peak). A reduced caller limit is checked
   before the parser and against the completed preflight quote. Other
   caller-held buffers, queued output, parallel calls and audio sink
   lifetimes require owner reservations. These are bounds, not RSS
@@ -87,7 +87,12 @@ all three filters. It also checks four stock outputs that lack the full
 grid. Their exact hashes are pinned, but no PCM, pixels, SDK executable,
 or encoded bytes are checked in. Both types are exercised through the
 default Godot player by passing the privately generated `.mei` fixtures
-to `native_lot_sdk_preview_smoke.gd`.
+to `native_lot_sdk_preview_smoke.gd`. Add `--wide` to check 513×513,
+601×801, 800×600, 960×540, 1024×576 and 1024×1024 with RGB and RGBA in
+both chroma layouts. The 2 MiB encoded cap and parser allowance are
+unchanged. The 80 MiB operation cap covers the larger canvas under the
+existing conservative DCT estimate and stays subject to the existing
+global admission checks. A consumer can still impose a lower limit.
 
 The guarded call uses a smaller-than-quoted memory limit as a refusal
 check on each ordinary SDK positive, then frees its input buffer after

@@ -295,7 +295,7 @@ class YzkCodec final : public RefCounted {
         uint64_t parser_allowance = kIndexAllowance;
 #if defined(YZK_CODEC_LOT_NATIVE_PREVIEW)
         if (input.size() <= codec::lot::LotMovie::kMaxEncodedBytes)
-            parser_allowance = std::max<uint64_t>(parser_allowance, codec::lot::LotMovie::kMaxWorkingBytes);
+            parser_allowance = std::max<uint64_t>(parser_allowance, codec::lot::LotMovie::kParserAllowanceBytes);
 #endif
         auto peak = process_media_budget().acquire(charge(MediaBytes::scratch,
             static_cast<uint64_t>(input.size()) + parser_allowance));

@@ -64,11 +64,15 @@ def main():
                         help="verify portraits with the explicit zero-guard SDK animation wrapper")
     parser.add_argument("--complete-grid-generator", type=lambda p: Path(p).resolve(strict=True),
                         help="also check complete half-block edges and reject stock compact anchors")
+    parser.add_argument("--wide", action="store_true",
+                        help="also verify RGB/RGBA up to 1024 pixels per axis")
     parser.add_argument("--expanded-rgb", action="store_true",
                         help="verify separately authored wide and odd RGB LOT against the pinned zero-guard SDK")
     parser.add_argument("--expanded-rgba", action="store_true",
                         help="verify separately authored Alpha anchors/deltas across all four channels")
     args = parser.parse_args()
+    if args.wide and not args.complete_grid_generator:
+        parser.error("wide validation requires the complete-grid fixture generator")
     if args.complete_grid_generator and (not args.portrait_oracle_player or not args.guarded_core):
         parser.error("complete-grid validation requires guarded core and zero-guard SDK playback")
     if args.portrait_oracle_player and args.diagnostic_portrait:
@@ -101,6 +105,11 @@ def main():
         if len(grids["cases"]) != 20 or len(grids["legacy_short"]) != 4:
             raise ValueError("Expected twenty complete-grid controls and four stock encoder cases")
         controls.extend({**case, "zero_guard": True, "corrected_author": True} for case in grids["cases"])
+    if args.wide:
+        wide = json.loads((HERE / "reference_sdk_lot_wide_v1.json").read_text())["cases"]
+        if len(wide) != 24:
+            raise ValueError("Expected four layouts at each of six larger canvas sizes")
+        controls.extend({**case, "zero_guard": True, "corrected_author": True} for case in wide)
     failed = False
     with tempfile.TemporaryDirectory(dir=args.work_root, prefix="entis-lot-mixed-positive-") as scratch:
         for case in controls:
