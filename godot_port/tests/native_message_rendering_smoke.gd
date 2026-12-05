@@ -31,18 +31,10 @@ func _run() -> void:
 	player.host_window_canvas = Control.new()
 	player.host_window_canvas.name = "TestHostWindowCanvas"
 	root.add_child(player.host_window_canvas)
-	player.message_label = RichTextLabel.new()
-	player.message_label.bbcode_enabled = true
-	root.add_child(player.message_label)
 	player.is_initialized = true
 
 	for source: String in MESSAGE_TEXTS:
 		var sprite := _message_sprite(source)
-		var root_formatted: String = player._format_native_message(sprite)
-		player.message_label.text = root_formatted
-		if not _expect(player.message_label.get_parsed_text() == source, "Root formatter did not preserve literal text %s: %s" % [source, player.message_label.get_parsed_text()]):
-			quit(1)
-			return
 		var nested_label := RichTextLabel.new()
 		nested_label.bbcode_enabled = true
 		var nested_formatted: String = player._format_host_message(sprite, nested_label)
@@ -68,9 +60,6 @@ func _run() -> void:
 		quit(1)
 		return
 	if not _test_fade_uses_host_timeline(player):
-		quit(1)
-		return
-	if not _test_root_outline(player):
 		quit(1)
 		return
 	if not _test_nested_outline_and_reuse(player):
@@ -156,10 +145,12 @@ func _test_fade_uses_host_timeline(player: Node) -> bool:
 	sprite.advance_message(75.0)
 	var replacement_label := RichTextLabel.new()
 	replacement_label.bbcode_enabled = true
-	player.message_label.text = player._format_native_message(sprite)
+	var first_label := RichTextLabel.new()
+	first_label.bbcode_enabled = true
+	first_label.text = player._format_host_message(sprite, first_label)
 	replacement_label.text = player._format_host_message(sprite, replacement_label)
 	var passes := true
-	for label: RichTextLabel in [player.message_label, replacement_label]:
+	for label: RichTextLabel in [first_label, replacement_label]:
 		var x := CharFXTransform.new()
 		x.env = {"interval_ms": 30, "fade_ms": 90}
 		x.relative_index = 1
@@ -182,28 +173,8 @@ func _test_fade_uses_host_timeline(player: Node) -> bool:
 	if not _expect(sprite_ref.get_ref() == null, "Text projection must not own the faded HostSprite"):
 		passes = false
 	replacement_label.free()
-	player._clear_native_message_fade_effect()
+	first_label.free()
 	return passes
-
-
-func _test_root_outline(player: Node) -> bool:
-	var sprite := _message_sprite("outline")
-	player.is_title_mode = false
-	sprite.font_bordering = false
-	player._on_message_output(sprite)
-	if not _expect(player.message_label.get_theme_constant("outline_size") == 0, "Root outline should start disabled"):
-		return false
-	sprite.font_bordering = true
-	player._on_message_output(sprite)
-	if not _expect(player.message_label.get_theme_constant("outline_size") == 2, "Root false-to-true border change was not applied"):
-		return false
-	sprite.font_bordering = false
-	player._on_message_output(sprite)
-	if not _expect(player.message_label.get_theme_constant("outline_size") == 0, "Root true-to-false border change was not applied"):
-		return false
-	sprite.message_style = {"id": MESSAGE_STYLE_ID, "font": {"size": "25"}}
-	player._on_message_output(sprite)
-	return _expect(player.message_label.get_theme_font_size("normal_font_size") == 25, "Root style-only change was not applied")
 
 
 func _test_nested_outline_and_reuse(player: Node) -> bool:

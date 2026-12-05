@@ -146,20 +146,7 @@ var adv_temp_layer: Control
 var adv_temp_canvas: Control
 var adv_temp_controls: Dictionary[int, TextureRect] = {}
 var adv_temp_materials: Dictionary[int, ShaderMaterial] = {}
-var dialogue_box: Control
-var speaker_label: Label
 var message_label: RichTextLabel
-var indicator: Label
-var auto_button: BaseButton
-var skip_button: BaseButton
-var voice_button: BaseButton
-var history_button: BaseButton
-var save_button: BaseButton
-var load_button: BaseButton
-var qsave_button: BaseButton
-var qload_button: BaseButton
-var config_button: BaseButton
-var close_button: BaseButton
 var title_label: Label
 
 # Config / Options Modal UI Nodes
@@ -343,10 +330,6 @@ var audio_right_players: Dictionary = {}
 # Execution state
 var is_initialized := false
 var is_running := false
-var auto_mode := false
-var skip_mode := false
-var auto_timer := 0.0
-var indicator_timer := 0.0
 var steps_per_frame := 3000
 const NATIVE_TITLE_STEPS_PER_FRAME := 600
 # Values from Entis Cotopha stdtype.ch MovieSprite::PlayFlag.
@@ -484,146 +467,17 @@ func _build_ui() -> void:
 		bustup_container.add_child(b_rect)
 		bustup_rects.append(b_rect)
 
-	# 3. Top Header Bar: the original in-game dialogue menu owns these actions.
-
-	# 4. Authentic EntisGLS Dialogue Box & In-Game Quick Menu (750 x 152)
-	dialogue_box = Control.new()
-	dialogue_box.name = "DialogueBox"
-	dialogue_box.anchor_left = 0.5
-	dialogue_box.anchor_right = 0.5
-	dialogue_box.anchor_top = 1.0
-	dialogue_box.anchor_bottom = 1.0
-	dialogue_box.offset_left = -375.0
-	dialogue_box.offset_right = 375.0
-	dialogue_box.offset_top = -162.0
-	dialogue_box.offset_bottom = -10.0
-	dialogue_box.custom_minimum_size = Vector2(750, 152)
-	dialogue_box.size = Vector2(750, 152)
-	dialogue_box.mouse_filter = Control.MOUSE_FILTER_PASS
-	add_child(dialogue_box)
-
-	var dlg_bg := TextureRect.new()
-	dlg_bg.name = "DialogueBackground"
-	dlg_bg.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
-	dlg_bg.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
-	dlg_bg.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
-	dlg_bg.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	dialogue_box.add_child(dlg_bg)
-
-	speaker_label = Label.new()
-	speaker_label.name = "SpeakerLabel"
-	speaker_label.position = Vector2(27, 8)
-	speaker_label.size = Vector2(320, 26)
-	speaker_label.add_theme_font_size_override("font_size", 18)
-	speaker_label.add_theme_color_override("font_color", Color("#e5c07b"))
-	speaker_label.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	dialogue_box.add_child(speaker_label)
-
+	# Diagnostics are platform status only; never paint gameplay text or controls here.
 	message_label = RichTextLabel.new()
-	message_label.name = "MessageLabel"
+	message_label.name = "RuntimeStatus"
 	message_label.text = "正在启动剧情引擎，请稍候..."
 	message_label.bbcode_enabled = true
-	message_label.install_effect(NativeMessageFadeEffect.new())
 	message_label.scroll_active = false
 	message_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-	message_label.visible_characters_behavior = TextServer.VC_CHARS_AFTER_SHAPING
-	message_label.position = Vector2(39, 38)
-	message_label.size = Vector2(684, 82)
-	message_label.add_theme_font_size_override("normal_font_size", 18)
-	message_label.add_theme_color_override("default_color", Color("#eeeeee"))
+	message_label.set_anchors_and_offsets_preset(Control.PRESET_TOP_WIDE)
+	message_label.offset_bottom = 64.0
 	message_label.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	dialogue_box.add_child(message_label)
-
-	indicator = Label.new()
-	indicator.name = "Indicator"
-	indicator.text = "▼"
-	indicator.position = Vector2(700, 96)
-	indicator.size = Vector2(24, 24)
-	indicator.add_theme_font_size_override("font_size", 16)
-	indicator.add_theme_color_override("font_color", Color("#98c379"))
-	indicator.visible = false
-	indicator.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	dialogue_box.add_child(indicator)
-
-	# Voice Replay Button (ID_PAGE_ADV_VOICE at 689, 6)
-	voice_button = TextureButton.new()
-	voice_button.name = "VoiceReplayBtn"
-	voice_button.position = Vector2(689, 6)
-	voice_button.size = Vector2(28, 21)
-	voice_button.visible = false
-	voice_button.pressed.connect(_replay_voice)
-	dialogue_box.add_child(voice_button)
-
-	# Close/Hide Dialogue Frame Button (ID_PAGE_ADV_CLOSE at 727, 7)
-	close_button = TextureButton.new()
-	close_button.name = "CloseDialogueBtn"
-	close_button.position = Vector2(727, 7)
-	close_button.size = Vector2(16, 17)
-	close_button.pressed.connect(_hide_dialogue_box)
-	dialogue_box.add_child(close_button)
-
-	# In-game ADV Quick Menu (ID_PAGE_ADV_MENU at 9, 124)
-	var menu_box := Control.new()
-	menu_box.name = "AdvMenuBox"
-	menu_box.position = Vector2(9, 124)
-	menu_box.size = Vector2(732, 25)
-	dialogue_box.add_child(menu_box)
-
-	qsave_button = TextureButton.new()
-	qsave_button.name = "ID_QSAVE"
-	qsave_button.position = Vector2(0, 0)
-	qsave_button.size = Vector2(84, 25)
-	qsave_button.pressed.connect(_on_quick_save)
-	menu_box.add_child(qsave_button)
-
-	qload_button = TextureButton.new()
-	qload_button.name = "ID_QLOAD"
-	qload_button.position = Vector2(85, 0)
-	qload_button.size = Vector2(84, 25)
-	qload_button.pressed.connect(_on_quick_load)
-	menu_box.add_child(qload_button)
-
-	save_button = TextureButton.new()
-	save_button.name = "ID_SAVE"
-	save_button.position = Vector2(170, 0)
-	save_button.size = Vector2(84, 25)
-	save_button.pressed.connect(func(): _open_save_load_modal("save"))
-	menu_box.add_child(save_button)
-
-	load_button = TextureButton.new()
-	load_button.name = "ID_LOAD"
-	load_button.position = Vector2(255, 0)
-	load_button.size = Vector2(84, 25)
-	load_button.pressed.connect(func(): _open_save_load_modal("load"))
-	menu_box.add_child(load_button)
-
-	config_button = TextureButton.new()
-	config_button.name = "ID_CONFIG"
-	config_button.position = Vector2(366, 0)
-	config_button.size = Vector2(84, 25)
-	config_button.pressed.connect(_open_config_modal)
-	menu_box.add_child(config_button)
-
-	auto_button = TextureButton.new()
-	auto_button.name = "ID_AUTO"
-	auto_button.position = Vector2(478, 0)
-	auto_button.size = Vector2(84, 25)
-	auto_button.pressed.connect(_toggle_auto)
-	menu_box.add_child(auto_button)
-
-	skip_button = TextureButton.new()
-	skip_button.name = "ID_SKIP"
-	skip_button.position = Vector2(563, 0)
-	skip_button.size = Vector2(84, 25)
-	skip_button.pressed.connect(_toggle_skip)
-	menu_box.add_child(skip_button)
-
-	history_button = TextureButton.new()
-	history_button.name = "ID_HISTORY"
-	history_button.position = Vector2(648, 0)
-	history_button.size = Vector2(84, 25)
-	history_button.pressed.connect(_toggle_backlog)
-	menu_box.add_child(history_button)
+	add_child(message_label)
 
 	# 5. Video Player Layer
 	_build_video_player()
@@ -809,9 +663,6 @@ func _start_engine() -> void:
 	_restore_player_settings()
 	_apply_config_state(false)
 
-	host.dialogue_updated.connect(_on_dialogue_updated)
-	host.message_output.connect(_on_message_output)
-	host.message_progress.connect(_on_message_progress)
 	host.bg_updated.connect(_on_bg_updated)
 	host.movie_requested.connect(_on_movie_requested)
 	host.movie_loop_portion_requested.connect(_on_movie_loop_portion_requested)
@@ -821,7 +672,6 @@ func _start_engine() -> void:
 	host.movie_seek_requested.connect(_on_movie_seek_requested)
 	host.tone_filter_updated.connect(_on_tone_filter_updated)
 	host.confirmation_requested.connect(_on_host_confirmation_requested)
-	_apply_dialogue_skin()
 	# A fallback opened before the deferred Host startup needs its skin
 	# after resources are available. Normal native startup has none.
 	if config_panel != null:
@@ -840,22 +690,26 @@ func _start_engine() -> void:
 	message_label.text = "正在加载脚本: %s ..." % csx_path
 	var load_res := vm.load_csx(csx_path)
 	if not load_res.get("ok", false):
+		message_label.show()
 		message_label.text = "[color=#e06c75]加载脚本失败: %s[/color]" % load_res.get("error", "")
 		return
 
 	message_label.text = "正在执行脚本初始化..."
 	var pro_res := vm.execute_prologues()
 	if not pro_res.get("ok", false):
+		message_label.show()
 		message_label.text = "[color=#e06c75]Prologue 执行失败: %s[/color]" % pro_res.get("error", "")
 		return
 
 	var init_res := vm.call_function_sync("Initialize", [], 500_000)
 	if not init_res.get("ok", false):
+		message_label.show()
 		message_label.text = "[color=#e06c75]Initialize() 失败: %s[/color]" % init_res.get("error", "")
 		return
 
 	var setup_res := vm.call_function_sync("SetupAdvScreen", [], 100_000)
 	if not setup_res.get("ok", false):
+		message_label.show()
 		message_label.text = "[color=#e06c75]SetupAdvScreen() 失败: %s[/color]" % setup_res.get("error", "")
 		return
 
@@ -863,12 +717,14 @@ func _start_engine() -> void:
 	_sync_fallback_audio_from_native()
 	_apply_config_state()
 	is_initialized = true
+	message_label.hide()
 
 	if start_in_title:
 		_show_title_screen()
 		return
 
 	if not _activate_runtime_entry("ScenarioLoop", [start_scenario], "runtime-start"):
+		message_label.show()
 		message_label.text = "[color=#e06c75]无法启动主剧情循环: %s[/color]" % vm.last_error
 		return
 
@@ -909,34 +765,12 @@ func run_runtime_frame(delta: float, now_usec: int) -> void:
 
 	host.advance_sprite_animations(delta)
 	runtime_kernel.settle_completed_reveal(vm, host)
-	_update_native_dialogue_transform()
 	_update_bustups(false)
 
-	# Handle blinking advance indicator
-	indicator_timer += delta * 4.0
-	if host.is_waiting_input:
-		indicator.visible = int(indicator_timer) % 2 == 0
-	else:
-		indicator.visible = false
-
-	# Auto advance handling
-	var story_owns_input := _native_modal_name().is_empty()
-	if story_owns_input and auto_mode and host.is_waiting_input:
-		auto_timer += delta
-		if voice_player != null and voice_player.playing:
-			auto_timer = 0.0
-		elif auto_timer >= settings_state.auto_delay_seconds():
-			auto_timer = 0.0
-			_advance_line()
-
-	# Skip mode handling
-	if story_owns_input and skip_mode and host != null and host.is_waiting_input:
-		_advance_line()
-
-	var limit := steps_per_frame if not skip_mode else steps_per_frame * 3
-	var slice := runtime_kernel.run_slice(vm, host, now_usec, limit, true)
+	var slice := runtime_kernel.run_slice(vm, host, now_usec, steps_per_frame, true)
 	if slice.reason == NativeRuntimeKernel.Stop.ERROR:
 		is_running = false
+		message_label.show()
 		message_label.text = "[color=#e06c75]VM 执行中断: %s[/color]" % vm.last_error
 		print("[AdvPlayer] VM halted with error: ", vm.last_error)
 	if slice.runnable and is_recollect_mode and not recollect_exit_failed and (vm.is_halted or not is_running):
@@ -1063,15 +897,7 @@ func _gui_input(event: InputEvent) -> void:
 				_toggle_backlog()
 				accept_event()
 				return
-			elif dialogue_box != null and not story_window_compositor_active:
-				dialogue_box.visible = not dialogue_box.visible
-				accept_event()
-				return
 		elif event.button_index == MOUSE_BUTTON_LEFT:
-			if dialogue_box != null and not dialogue_box.visible and not story_window_compositor_active:
-				dialogue_box.visible = true
-				accept_event()
-				return
 			if not is_backlog_open and host != null and host.is_waiting_input:
 				if story_window_compositor_active and _native_stack_contains("AdvScreen::hitret"):
 					host.story_advance_owns_left_press = true
@@ -1136,10 +962,6 @@ func _unhandled_input(event: InputEvent) -> void:
 	if is_title_mode or (confirm_panel != null and confirm_panel.visible) or is_appreciation_open or (cg_fullscreen_panel != null and cg_fullscreen_panel.visible) or is_config_open or is_voice_details_open:
 		return
 	if event.is_action_pressed("ui_accept") or (event is InputEventKey and event.pressed and (event.keycode == KEY_SPACE or event.keycode == KEY_ENTER)):
-		if dialogue_box != null and not dialogue_box.visible and not story_window_compositor_active:
-			dialogue_box.visible = true
-			get_viewport().set_input_as_handled()
-			return
 		if not is_backlog_open and host != null and host.is_waiting_input:
 			_advance_line()
 
@@ -1147,22 +969,6 @@ func _unhandled_input(event: InputEvent) -> void:
 func _advance_line() -> void:
 	if host != null:
 		runtime_kernel.advance(host)
-		auto_timer = 0.0
-
-
-func _update_native_dialogue_transform() -> void:
-	if vm == null or vm.data_vars.size() <= 4 or dialogue_box == null:
-		return
-	var window = vm.data_vars[4].get("value", null)
-	if not window is CsxHostClass.HostWindow:
-		return
-	for sprite in window.root_sprites:
-		for child in sprite.children:
-			if child.message_style.get("id") == "ID_FONT_MESSAGE":
-				dialogue_box.pivot_offset = Vector2(sprite.rev_center)
-				dialogue_box.scale = sprite.magnification
-				dialogue_box.modulate.a = 1.0 - float(sprite.transparency) / 256.0
-				return
 
 
 func _update_bustups(project_sprite_views: bool = true) -> void:
@@ -2059,63 +1865,6 @@ func _on_movie_close_requested() -> void:
 	_close_native_mei_movie()
 
 
-func _on_dialogue_updated(entry: Dictionary) -> void:
-	var voc: String = entry.get("voice", "")
-	voice_button.visible = not voc.is_empty()
-	auto_timer = 0.0
-
-	# Check background texture
-	if host != null and host.current_bg_texture != null and bg_rect.texture != host.current_bg_texture:
-		bg_rect.texture = host.current_bg_texture
-
-
-func _fallback_dialogue_owns(sprite: CsxHostClass.HostSprite) -> bool:
-	if vm == null:
-		return true
-	var adv: Variant = vm.globals_by_name.get("adv", null)
-	var frame: Variant = adv.get_field("msgFrame") if adv is CsxVMReader.CsxInstance else null
-	if not frame is CsxVMReader.CsxInstance:
-		return true
-	return sprite == frame.get_field("msprName") or sprite == frame.get_field("msprMess")
-
-
-func _on_message_output(sprite: CsxHostClass.HostSprite) -> void:
-	if not is_initialized or is_title_mode or not _fallback_dialogue_owns(sprite):
-		return
-	if sprite.message_style.get("id") == "ID_FONT_NAME":
-		speaker_label.position = Vector2(sprite.position - sprite.rev_center + sprite.message_origin)
-		var speaker_style_state := {"style": sprite.message_style, "border": sprite.font_bordering}
-		if speaker_label.get_meta("message_style_state", {}) != speaker_style_state:
-			NativeTextStyle.apply(speaker_label, sprite.message_style, sprite.font_bordering)
-			speaker_label.set_meta("message_style_state", speaker_style_state)
-		speaker_label.text = sprite.display_text()
-		return
-	if sprite.message_style.get("id") != "ID_FONT_MESSAGE":
-		return
-	message_label.position = Vector2(sprite.position - sprite.rev_center + sprite.message_origin)
-	if sprite.size.x > 0 and sprite.size.y > 0:
-		message_label.size = Vector2(sprite.size - sprite.message_origin).max(Vector2.ONE)
-	var message_style_state := {"style": sprite.message_style, "border": sprite.font_bordering}
-	if message_label.get_meta("message_style_state", {}) != message_style_state:
-		NativeTextStyle.apply(message_label, sprite.message_style, sprite.font_bordering)
-		message_label.set_meta("message_style_state", message_style_state)
-	message_label.text = _format_native_message(sprite)
-	message_label.visible_characters = sprite.message_visible_count
-	if not sprite.message_pending:
-		_clear_native_message_fade_effect()
-
-
-func _on_message_progress(sprite: CsxHostClass.HostSprite) -> void:
-	if not _fallback_dialogue_owns(sprite):
-		return
-	if sprite.message_style.get("id") == "ID_FONT_MESSAGE":
-		if not sprite.message_pending:
-			message_label.text = _format_native_message(sprite)
-		message_label.visible_characters = sprite.message_visible_count
-		if not sprite.message_pending:
-			_clear_native_message_fade_effect()
-
-
 func _escape_native_message_brackets(text: String) -> String:
 	var parts := PackedStringArray()
 	for character in text:
@@ -2128,52 +1877,10 @@ func _escape_native_message_brackets(text: String) -> String:
 	return "".join(parts)
 
 
-func _format_native_message(sprite: CsxHostClass.HostSprite) -> String:
-	return _format_host_message(sprite, message_label)
-
-
-func _clear_native_message_fade_effect() -> void:
-	if not message_label.custom_effects.is_empty():
-		message_label.custom_effects = []
-		message_label.reload_effects()
-
-
 func _on_bg_updated(bg_name: String, texture: Texture2D) -> void:
 	if texture != null:
 		bg_rect.texture = texture
 		print("[AdvPlayer] Background updated to: ", bg_name)
-
-
-func _toggle_auto() -> void:
-	auto_mode = not auto_mode
-	if auto_button is Button:
-		(auto_button as Button).text = "自动: 开" if auto_mode else "自动: 关"
-	elif auto_button is TextureButton:
-		(auto_button as TextureButton).modulate = Color(1.3, 1.3, 1.3, 1.0) if auto_mode else Color(1.0, 1.0, 1.0, 1.0)
-	auto_timer = 0.0
-
-
-func _toggle_skip() -> void:
-	skip_mode = not skip_mode
-	if skip_button is Button:
-		(skip_button as Button).text = "快进: 开" if skip_mode else "快进: 关"
-	elif skip_button is TextureButton:
-		(skip_button as TextureButton).modulate = Color(1.3, 1.3, 1.3, 1.0) if skip_mode else Color(1.0, 1.0, 1.0, 1.0)
-
-
-func _hide_dialogue_box() -> void:
-	if dialogue_box != null:
-		dialogue_box.visible = false
-
-
-func _show_dialogue_box() -> void:
-	if dialogue_box != null:
-		dialogue_box.visible = true
-
-
-func _replay_voice() -> void:
-	if host != null and not host.current_voice.is_empty():
-		host.play_voice(host.current_voice)
 
 
 func _toggle_backlog() -> void:
@@ -2257,18 +1964,6 @@ func _populate_backlog() -> void:
 
 		backlog_vbox.add_child(item_panel)
 
-
-func _on_quick_save() -> void:
-	save_to_slot(0)
-
-
-func _on_quick_load() -> void:
-	load_from_slot(0)
-
-
-# ==============================================================================
-# Tone Filter Shader Setup
-# ==============================================================================
 
 const TONE_SHADER_CODE = """
 shader_type canvas_item;
@@ -2582,23 +2277,11 @@ func _activate_runtime_entry(function_name: String, args: Array, context_id: Str
 	if abandoning_confirmation and confirm_panel != null:
 		confirm_panel.visible = false
 		confirm_callback = Callable()
-	_reset_story_controls()
 	return true
 
 
 func _reset_story_interaction_state(context_id: String = "story-transition") -> void:
-	_reset_story_controls()
 	runtime_kernel.reset_interaction(host, context_id)
-
-
-func _reset_story_controls() -> void:
-	auto_mode = false
-	skip_mode = false
-	auto_timer = 0.0
-	if auto_button is TextureButton:
-		auto_button.modulate = Color.WHITE
-	if skip_button is TextureButton:
-		skip_button.modulate = Color.WHITE
 
 
 func _show_title_screen() -> void:
@@ -2617,6 +2300,7 @@ func _show_title_screen() -> void:
 		host_sprite_controls.clear()
 		var error_text := "Entis 兼容性错误：无法启动原版 Title()。"
 		if message_label != null:
+			message_label.show()
 			message_label.text = error_text
 		push_error("[AdvPlayer] " + error_text)
 		return
@@ -2678,6 +2362,7 @@ func _process_native_title(now_usec: int = -1) -> void:
 		return
 	if slice.reason == NativeRuntimeKernel.Stop.ERROR:
 		is_running = false
+		message_label.show()
 		message_label.text = "[color=#e06c75]标题脚本执行中断: %s[/color]" % vm.last_error
 		var frames: Array[String] = []
 		for frame: Variant in vm.call_stack:
@@ -3046,24 +2731,7 @@ func _sync_current_adv_surfaces(projected_sprites: Dictionary) -> void:
 
 
 func _set_story_window_compositor_active(active: bool) -> void:
-	var was_active := story_window_compositor_active
 	story_window_compositor_active = active
-	if active:
-		# Original CSX Story surfaces are rendered by the same HostWindow tree
-		# used for Title, Config, Save/Load and appreciation windows.
-		if dialogue_box != null:
-			dialogue_box.hide()
-		if indicator != null:
-			indicator.hide()
-		return
-	if not was_active or is_title_mode:
-		return
-	if host_window_layer != null:
-		host_window_layer.hide()
-	if dialogue_box != null:
-		dialogue_box.show()
-	if indicator != null:
-		indicator.hide()
 
 
 func _sync_story_background_visibility() -> void:
@@ -3933,67 +3601,6 @@ func _host_sprite_logical_center(sprite: CsxHostClass.HostSprite) -> Vector2i:
 	return Vector2i(roundi(logical_center.x), roundi(logical_center.y))
 
 
-func _apply_dialogue_skin() -> void:
-	if host == null or dialogue_box == null:
-		return
-	var res_mgr := CsxHostClass.HostResourceManager.new(host)
-	if res_mgr.load_resource("frame.noa") != 1:
-		return
-
-	# 1. Dialogue box background (FRM_0101.eri: 750x152)
-	var dlg_bg: TextureRect = dialogue_box.find_child("DialogueBackground", true, false)
-	var frame_res := host.load_image("FRM_0101.eri", res_mgr.loaded_archive_name)
-	if frame_res.get("ok", false) and frame_res.get("texture") != null:
-		if dlg_bg != null:
-			dlg_bg.texture = frame_res["texture"]
-		else:
-			var style_tex := StyleBoxTexture.new()
-			style_tex.texture = frame_res["texture"]
-			dialogue_box.add_theme_stylebox_override("panel", style_tex)
-
-	# 2. Voice button skin (ID_PAGE_ADV_VOICE -> ID_BTN_ADV_VOICE -> FRM_0105.eri)
-	var v_page := CsxHostClass.HostSprite.new(0, host)
-	if res_mgr.create_form_page(v_page, "ID_PAGE_ADV_VOICE") == 1 and not v_page.children.is_empty():
-		var child = v_page.children[0]
-		if voice_button is TextureButton:
-			var tb := voice_button as TextureButton
-			tb.texture_normal = child.btn_normal_tex
-			tb.texture_hover = child.btn_focus_tex
-			tb.texture_pressed = child.btn_pushed_tex if child.btn_pushed_tex else child.btn_focus_tex
-
-	# 3. Close dialogue frame button (ID_PAGE_ADV_CLOSE -> ID_BTN_ADV_CLOSE -> FRM_0119.eri)
-	var c_page := CsxHostClass.HostSprite.new(0, host)
-	if res_mgr.create_form_page(c_page, "ID_PAGE_ADV_CLOSE") == 1 and not c_page.children.is_empty():
-		var child = c_page.children[0]
-		if close_button is TextureButton:
-			var tb := close_button as TextureButton
-			tb.texture_normal = child.btn_normal_tex
-			tb.texture_hover = child.btn_focus_tex
-			tb.texture_pressed = child.btn_pushed_tex if child.btn_pushed_tex else child.btn_focus_tex
-
-	# 4. In-game menu buttons (ID_PAGE_ADV_MENU -> 8 buttons)
-	var m_page := CsxHostClass.HostSprite.new(0, host)
-	if res_mgr.create_form_page(m_page, "ID_PAGE_ADV_MENU") == 1:
-		var btn_map := {
-			"ID_QSAVE": qsave_button,
-			"ID_QLOAD": qload_button,
-			"ID_SAVE": save_button,
-			"ID_LOAD": load_button,
-			"ID_CONFIG": config_button,
-			"ID_AUTO": auto_button,
-			"ID_SKIP": skip_button,
-			"ID_HISTORY": history_button,
-		}
-		for child in m_page.children:
-			var btn: BaseButton = btn_map.get(child.btn_id, null)
-			if btn is TextureButton:
-				var tb := btn as TextureButton
-				tb.texture_normal = child.btn_normal_tex
-				tb.texture_hover = child.btn_focus_tex
-				tb.texture_pressed = child.btn_pushed_tex if child.btn_pushed_tex else child.btn_focus_tex
-				tb.texture_disabled = child.btn_disabled_tex
-
-
 func _apply_backlog_skin() -> void:
 	if host == null or backlog_panel == null:
 		return
@@ -4284,7 +3891,6 @@ func _on_cfg_message_speed_changed(val: float) -> void:
 
 func _on_cfg_auto_delay_changed(val: float) -> void:
 	settings_state.set_auto_delay_seconds(val)
-	auto_timer = 0.0
 
 
 func _native_audio_config(channel: String) -> CsxVMReader.CsxInstance:
@@ -4481,9 +4087,6 @@ func _shutdown_runtime_session() -> void:
 		video_player.stream = null
 	if host != null:
 		host.cursor_position_provider = Callable()
-		_disconnect_host_callback("dialogue_updated", "_on_dialogue_updated")
-		_disconnect_host_callback("message_output", "_on_message_output")
-		_disconnect_host_callback("message_progress", "_on_message_progress")
 		_disconnect_host_callback("bg_updated", "_on_bg_updated")
 		_disconnect_host_callback("movie_requested", "_on_movie_requested")
 		_disconnect_host_callback("movie_loop_portion_requested", "_on_movie_loop_portion_requested")
@@ -4578,6 +4181,7 @@ func _resume_loaded_scenario_from_current_state(context_id: String) -> bool:
 		var error_text := "读档后未找到 ScenarioLoop，无法恢复剧情。"
 		push_error("[AdvPlayer] " + error_text)
 		if message_label != null:
+			message_label.show()
 			message_label.text = "[color=#e06c75]%s[/color]" % error_text
 		is_running = false
 		return false
@@ -4588,6 +4192,7 @@ func _resume_loaded_scenario_from_current_state(context_id: String) -> bool:
 		var error_text := "读档未恢复有效的 scObj.scenarioCall，无法继续原存档剧情。"
 		push_error("[AdvPlayer] " + error_text)
 		if message_label != null:
+			message_label.show()
 			message_label.text = "[color=#e06c75]%s[/color]" % error_text
 		is_running = false
 		return false
@@ -4596,6 +4201,7 @@ func _resume_loaded_scenario_from_current_state(context_id: String) -> bool:
 		var error_text := "读档后无法启动 ScenarioLoop: %s" % vm.last_error
 		push_error("[AdvPlayer] " + error_text)
 		if message_label != null:
+			message_label.show()
 			message_label.text = "[color=#e06c75]%s[/color]" % error_text
 		is_running = false
 		return false
@@ -4604,10 +4210,6 @@ func _resume_loaded_scenario_from_current_state(context_id: String) -> bool:
 	is_running = true
 	if host.current_bg_texture != null and bg_rect != null:
 		bg_rect.texture = host.current_bg_texture
-	if speaker_label != null:
-		speaker_label.text = host.current_speaker
-	if message_label != null:
-		message_label.text = host.current_dialogue
 	print("[AdvPlayer] Resumed loaded scenario '%s' via ScenarioLoop (%s)." % [current_sc, context_id])
 	return true
 
@@ -4894,13 +4496,13 @@ func save_to_slot(slot: int) -> bool:
 
 	if _is_csx_operation_success(res) and _is_valid_save_document(save_path):
 		print("[AdvPlayer] Successfully saved to Slot %02d" % slot)
-		message_label.text = "[color=#98c379]★ 存档成功 (Slot %02d)[/color]\n" % slot + host.current_dialogue
 		return true
 	else:
 		var error_text := _csx_operation_error(res)
 		if not _is_valid_save_document(save_path):
 			error_text = "目标存档不存在或内容无效" if error_text.is_empty() else error_text + "；目标存档不存在或内容无效"
 		print("[AdvPlayer] Save to Slot %02d failed: %s" % [slot, error_text])
+		message_label.show()
 		message_label.text = "[color=#e06c75]存档失败: %s[/color]" % error_text
 		return false
 
@@ -4913,6 +4515,7 @@ func load_from_slot(slot: int) -> bool:
 	if _readable_slot_path(slot).is_empty():
 		var error_text := "存档不存在或内容无效: %s" % save_path
 		print("[AdvPlayer] Load from Slot %02d failed: %s" % [slot, error_text])
+		message_label.show()
 		message_label.text = "[color=#e06c75]读档失败: %s[/color]" % error_text
 		return false
 
@@ -4925,14 +4528,13 @@ func load_from_slot(slot: int) -> bool:
 	if not _is_csx_operation_success(res):
 		var error_text := _csx_operation_error(res)
 		print("[AdvPlayer] Load from Slot %02d failed: %s" % [slot, error_text])
+		message_label.show()
 		message_label.text = "[color=#e06c75]读档失败: %s[/color]" % error_text
 		return false
 
 	print("[AdvPlayer] Successfully loaded from Slot %02d" % slot)
 	if not _resume_loaded_scenario_from_current_state("load-slot:%d" % slot):
 		return false
-	if message_label != null:
-		message_label.text = "[color=#98c379]★ 已读取存档 (Slot %02d)[/color]\n" % slot + host.current_dialogue
 	return true
 
 
@@ -5638,6 +5240,7 @@ func _start_scene_recollection(scenario_name: String, heroine_idx: int) -> void:
 			var enter_error := _csx_operation_error(enter_result)
 			push_error("[AdvPlayer] EnterRecollectMode failed: %s" % enter_error)
 			if message_label != null:
+				message_label.show()
 				message_label.text = "[color=#e06c75]无法进入场景回想: %s[/color]" % enter_error
 			return
 
@@ -5659,10 +5262,6 @@ func _start_scene_recollection(scenario_name: String, heroine_idx: int) -> void:
 		b.texture = null
 
 	message_label.text = ""
-	if speaker_label != null:
-		speaker_label.text = ""
-	if dialogue_box != null:
-		dialogue_box.visible = true
 
 	is_running = true
 	print("[AdvPlayer] Started Scene Recollection: %s (Heroine tag %d)." % [scenario_name, heroine_idx])
@@ -5679,6 +5278,7 @@ func _end_scene_recollection() -> void:
 			var leave_error := _csx_operation_error(leave_result)
 			push_error("[AdvPlayer] LeaveRecollectMode failed: %s" % leave_error)
 			if message_label != null:
+				message_label.show()
 				message_label.text = "[color=#e06c75]退出场景回想失败: %s[/color]" % leave_error
 			return
 	is_recollect_mode = false

@@ -78,7 +78,7 @@ func _run() -> void:
 		await _cleanup(player, save_dir)
 		quit(1)
 		return
-	if player.dialogue_box.visible or player.bg_rect.visible:
+	if player.find_child("DialogueBox", true, false) != null or player.bg_rect.visible:
 		printerr("FAIL The legacy dialogue or background surface is still drawn under the original tree")
 		await _cleanup(player, save_dir)
 		quit(1)
