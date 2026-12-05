@@ -6,6 +6,7 @@ import json
 from pathlib import Path
 import struct
 import tempfile
+from types import SimpleNamespace
 
 from compare import WIBO_BIN, check_pin
 from inventory import Span, sections, unique_table
@@ -55,17 +56,23 @@ def main():
     for key in ("wibo", "generator", "oracle-player", "candidate", "work-root"):
         parser.add_argument(f"--{key}", type=lambda p: Path(p).resolve(strict=True), required=True)
     parser.add_argument("--diagnostic-portrait", action="store_true",
-                        help="also verify known non-parity of valid 48×80 LOT and pure-DCT SDK controls")
+                        help="verify historical non-parity on an unfixed port, not the current candidate")
     parser.add_argument("--guarded-core", action="store_true",
                         help="validate the explicit guarded core route, including portrait scope refusal")
+    parser.add_argument("--portrait-oracle-player", type=lambda p: Path(p).resolve(strict=True),
+                        help="verify portraits with the explicit zero-guard SDK animation wrapper")
     args = parser.parse_args()
+    if args.portrait_oracle_player and (args.diagnostic_portrait or args.guarded_core):
+        parser.error("portrait qualification uses the research decode path and a separate padded oracle")
+    portrait = (SimpleNamespace(wibo=args.wibo, oracle_player=args.portrait_oracle_player)
+                if args.portrait_oracle_player else None)
     check_pin(args.wibo, WIBO_BIN)
     golden = json.loads((HERE / "reference_sdk_formats_v1.json").read_text())
     controls = [case for case in golden["cases"] if case["name"] in ("lot-rgb-411", "lot-rgb-444")]
     geometry = json.loads((HERE / "reference_sdk_lot_geometry_v1.json").read_text())["cases"]
     controls.extend(case for case in geometry
-                    if not case.get("known_inexact_pictures") or args.diagnostic_portrait)
-    if len(controls) != (12 if args.diagnostic_portrait else 8):
+                    if not case.get("known_inexact_pictures") or args.diagnostic_portrait or portrait)
+    if len(controls) != (12 if args.diagnostic_portrait or portrait else 8):
         raise ValueError("Expected eight parity controls, plus four optional diagnostics")
     failed = False
     with tempfile.TemporaryDirectory(dir=args.work_root, prefix="entis-lot-mixed-positive-") as scratch:
@@ -86,12 +93,13 @@ def main():
                 print(f"{case['name']}: guarded core cleanly excluded valid, unqualified portrait media")
                 continue
             for flags in FILTERS:
-                official = playback(case, flags, media, args, work)
-                if official != case["profiles"][str(flags)]:
+                with_zero_guard = portrait and case.get("known_inexact_pictures")
+                official = playback(case, flags, media, portrait if with_zero_guard else args, work)
+                if not with_zero_guard and official != case["profiles"][str(flags)]:
                     raise ValueError("Original sequential SDK reference changed")
                 failures = compare_port(args.candidate, media, flags, case["info"], official, work,
                                         guard=args.guarded_core)
-                known = [(i, surface) for i in case.get("known_inexact_pictures", [])
+                known = [(i, surface) for i in ([] if with_zero_guard else case.get("known_inexact_pictures", []))
                          for surface in ("display", "reference")]
                 if [(i, surface) for i, surface, _ in failures] != known:
                     print(f"{case['name']} flags={flags}: UNEXPECTED comparison {failures}")
@@ -102,7 +110,7 @@ def main():
                 else:
                     width, height = case["info"][4], abs(case["info"][5])
                     print(f"{case['name']} {width}×{height} flags={flags}: "
-                          "7/7 stored display + reference RGB exact")
+                          "7/7 stored display + reference RGB exact" + (" (zero-guard SDK)" if with_zero_guard else ""))
     if failed:
         raise SystemExit(1)
 

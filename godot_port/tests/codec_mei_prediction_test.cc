@@ -10,19 +10,19 @@
 using yzk::mei_prediction::Reference;
 
 static uint8_t scalar_ref(Reference ref, size_t width, size_t height, size_t x, size_t y, size_t channel) {
-    const auto sample = [&](size_t sx, size_t sy) {
-        sx = std::min(ref.x + sx, width - 1);
-        sy = std::min(ref.y + sy, height - 1);
-        return static_cast<unsigned>(ref.rgba[(sy * width + sx) * 4 + channel]);
+    const size_t origin = std::min(ref.y + y, height - 1) * width + ref.x;
+    const auto sample = [&](size_t sx, bool lower) {
+        const size_t index = origin + sx + (lower ? width : 0);
+        return index < width * height ? static_cast<unsigned>(ref.rgba[index * 4 + channel]) : 0U;
     };
-    const unsigned top_left = sample(x, y);
-    const unsigned top = ref.half_x ? (top_left + sample(x + 1, y) + 1) >> 1 : top_left;
+    const unsigned top_left = sample(x, false);
+    const unsigned top = ref.half_x ? (top_left + sample(x + 1, false) + 1) >> 1 : top_left;
     if (!ref.half_y)
         return static_cast<uint8_t>(top);
-    const unsigned bottom_left = sample(x, y + 1);
+    const unsigned bottom_left = sample(x, true);
     const size_t bottom_neighbor = x % 8 >= 6 ? x - 1 : x + 1;
     const unsigned bottom = ref.half_x ?
-        (bottom_left + sample(bottom_neighbor, y + 1) + 1) >> 1 : bottom_left;
+        (bottom_left + sample(bottom_neighbor, true) + 1) >> 1 : bottom_left;
     return static_cast<uint8_t>((top + bottom + 1) >> 1);
 }
 
@@ -125,8 +125,21 @@ static int verify_prediction_rows() {
     return 0;
 }
 
+static bool verify_edge_taps() {
+    const std::array<uint8_t, 16> rgba{10, 10, 10, 10, 30, 30, 30, 30,
+        90, 90, 90, 90, 110, 110, 110, 110};
+    std::array<uint8_t, 4> out{};
+    const Reference right{rgba.data(), 1, 0, true, false};
+    yzk::mei_prediction::predict_row<true>(out.data(), 1, 2, 2, 0, &right, nullptr);
+    if (out != std::array<uint8_t, 4>{60, 60, 60, 60})
+        return false;
+    const Reference bottom{rgba.data(), 0, 1, false, true};
+    yzk::mei_prediction::predict_row<true>(out.data(), 1, 2, 2, 0, &bottom, nullptr);
+    return out == std::array<uint8_t, 4>{45, 45, 45, 45};
+}
+
 int main() {
-    if (!verify_legacy_video_math())
+    if (!verify_edge_taps() || !verify_legacy_video_math())
         return 4;
     return mei_highway_test::each_target([] { return verify_prediction_rows() == 0; }) ? 0 : 1;
 }

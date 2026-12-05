@@ -407,6 +407,9 @@ bool reconstruct_mei_frame_pixels(size_t width, size_t height, MeiChromaSampling
         }
     }
 
+    // Win32 SDK SetupMovingVector bounds both axes by the picture width.
+    // Keep the real height bound as well: reference surfaces own only visible rows.
+    const int motion_height_limit = static_cast<int>(std::min(width, height));
     struct LumaRange {
         int minimum = 255;
         int maximum = 0;
@@ -429,7 +432,7 @@ bool reconstruct_mei_frame_pixels(size_t width, size_t height, MeiChromaSampling
                         int sx = static_cast<int>(dst_x) + static_cast<int>(yzk::floor_shift(cumulative_vectors[vector_index + component], 1));
                         int sy = static_cast<int>(dst_y) + static_cast<int>(yzk::floor_shift(cumulative_vectors[vector_index + component + 1], 1));
                         if (sx < 0 || sy < 0 || sx + 16 > static_cast<int>(width)
-                            || sy + 16 > static_cast<int>(height)) {
+                            || sy + 16 > motion_height_limit) {
                             sx = static_cast<int>(dst_x);
                             sy = static_cast<int>(dst_y);
                         }

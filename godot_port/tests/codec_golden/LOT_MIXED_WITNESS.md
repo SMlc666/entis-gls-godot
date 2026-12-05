@@ -60,46 +60,34 @@ These witnesses do not establish which CPU profile a game selects.
   arbitrary unknown files, or the game's native executable. The direct/public
   ERI path is unchanged.
 
-## Valid portrait compatibility gap
+## Portrait DCT predictor: SDK origin and bounded edge samples
 
-An official 48×80 authoring operation produced ordinary LOT RGB movies
-of both chroma layouts. Both LOT I anchors (positions 0 and 4) match in
-all three modes. The five DCT deltas do not match in any filter mode.
-Two separately authored 48×80 **pure DCT** movies independently confirm
-a shared differential path discrepancy: all ordinary DCT I frames
-match, while B indices 1/3/5 diverge in both layouts and P index 6 also
-diverges in 4:4:4. This isolates the failure to DCT delta behavior with
-this portrait fixture, not LOT inverse lapping or a filter. It does
-not by itself establish the underlying native motion rule. Both DCT
-96×64 controls with the same authoring settings are fully exact in
-all modes. The first divergent portrait B pixel in no-loop mode
-is (16,32), macroblock (1,2), for LOT 4:1:1 and both pure DCT controls;
-LOT 4:4:4 begins at (0,48), macroblock (0,3). Coordinates and strengths
-are properties of these fixed witness files. Do not silently alter the
-production DCT path or claim portrait qualification. Re-run this
-diagnostic with `--diagnostic-portrait`; it remains separate from the
-eight-case passing corpus and from any production enable decision.
+The 48×80 LOT and matched pure-DCT RGB clips in both layouts isolate
+the difference to the DCT P/B predictor, not inverse lapping or filtering.
+The Win32 ERISA-Library 1.07e source and the linked `SetupMovingVector`
+object use the picture width to qualify both motion axes. Bounds that
+reject a source move reset the **integer** origin to the destination
+macroblock but retain the half-pixel flags. The port preserves this rule
+and also bounds origins by actual reference height.
 
-## Normal soundtrack witness
+At the right edge the original half-sample code addresses the next
+pixel in contiguous raster order, not the last pixel of that scanline.
+Past the visible allocation, stock SDK captures depend on neighboring
+allocator bytes; the port substitutes zero and never reads such bytes.
+For an independent comparison the Win32 fixture-only wrapper may allocate
+and zero prefix/suffix guard storage while leaving the SDK decoder, visible
+pitch, dimensions and PCM unchanged. The guard is never a runtime
+dependency. A match with this oracle does not mean every out-of-raster
+byte of an unguarded vendor process is reproducible. SIMD handles in-bounds
+vector groups; the same bounded scalar edge path handles the last taps.
 
-A further independent SDK-authored 96×64 RGB 4:1:1 movie includes a
-lossless 32 kHz mono PCM16 soundtrack. The original SDK writer
-interleaves four sound chunks (1,600 + 3,200 + 3,200 + 3,200 samples;
-lead flags 1/0/1/0). The project core and the separate SDK MIO decoder
-both match **all 11,200 authored samples**, and all seven pictures
-match display/prediction in all three filter modes. The original source,
-full PCM and surface hashes are in
-`reference_sdk_lot_soundtrack_v1.json`. This is codec evidence, not
-proof of native audio playback, seek or device A/V synchronization.
-The opt-in witness reuses the existing PCM decoder, not a second codec.
-
-Run the soundtrack witness with the usual four SDK movie options and
-also give it the pinned portable MIO oracle and its JSON metadata
-(built by `build_mio_oracle.py`):
-
-```sh
-python3 -B witness_sdk_lot_soundtrack.py --work-root "$WORK_ROOT"   --wibo "$WIBO" --generator "$WORK_ROOT/format_feasibility_win.exe"   --oracle-player "$WORK_ROOT/animation_stream_win.exe"   --oracle-pcm "$MIO_ORACLE" --oracle-pcm-metadata "$MIO_ORACLE_METADATA"   --candidate "$LOT_BUILD/codec_lot_playback_witness"
-```
+Set `ENTIS_ORACLE_ZERO_MOTION_GUARD=1` when running
+`erisa_video/build_windows_witness.sh` into a separate output directory.
+Pass that output's `animation_stream_win.exe` as
+`--portrait-oracle-player` alongside the normal `--oracle-player` when
+running the command below. It compares all four portrait cases against
+the zero-guard oracle and keeps the eight normal controls tied to the
+existing stock-SDK hashes. It does not expand production LOT admission.
 
 ## Production integration remaining
 

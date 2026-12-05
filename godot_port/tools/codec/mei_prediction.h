@@ -27,36 +27,37 @@ struct Row {
     size_t x;
     bool half_x;
     bool half_y;
+    const uint8_t *end;
 };
 
 inline Row reference_row(Reference ref, size_t image_width, size_t image_height, size_t local_y) {
     const size_t top_y = std::min(ref.y + local_y, image_height - 1);
-    const size_t bottom_y = ref.half_y ? std::min(top_y + 1, image_height - 1) : top_y;
+    const size_t bottom_y = ref.half_y ? top_y + 1 : top_y;
     return {ref.rgba + top_y * image_width * 4,
-        ref.rgba + bottom_y * image_width * 4, ref.x, ref.half_x, ref.half_y};
+        ref.rgba + bottom_y * image_width * 4, ref.x, ref.half_x, ref.half_y, ref.rgba + image_width * image_height * 4};
 }
 
-inline uint8_t sample(Row row, size_t width, size_t column, size_t channel) {
-    const auto offset = [&](size_t local_x) {
-        return std::min(row.x + local_x, width - 1) * 4 + channel;
+inline uint8_t sample(Row row, size_t column, size_t channel) {
+    const auto read = [&](const uint8_t *base, size_t local_x) -> uint8_t {
+        const size_t at = (row.x + local_x) * 4 + channel;
+        return at < static_cast<size_t>(row.end - base) ? base[at] : 0;
     };
-    const size_t origin = offset(column);
-    uint8_t top = row.top[origin];
+    uint8_t top = read(row.top, column);
     if (row.half_x)
-        top = mei_legacy::average_pixels(top, row.top[offset(column + 1)]);
+        top = mei_legacy::average_pixels(top, read(row.top, column + 1));
     if (!row.half_y)
         return top;
-    uint8_t bottom = row.bottom[origin];
-    if (row.half_x) {
-        const size_t neighbor = mei_legacy::diagonal_lower_neighbor_x(column);
-        bottom = mei_legacy::average_pixels(bottom, row.bottom[offset(neighbor)]);
-    }
+    uint8_t bottom = read(row.bottom, column);
+    if (row.half_x)
+        bottom = mei_legacy::average_pixels(bottom, read(row.bottom, mei_legacy::diagonal_lower_neighbor_x(column)));
     return mei_legacy::average_pixels(top, bottom);
 }
 
 // Emitting one visible RGBA row shares coordinates, status and scalar tails
-// across the two engines. Source origins and positive frame dimensions were
-// validated by the caller. No interpolation load can cross a row end.
+// across the two engines. In the original, the horizontal tap at a row end
+// is the following contiguous pixel. Past the visible allocation, use zero
+// rather than depending on bytes from the original allocator. SIMD reads
+// interior pixels only; scalar tails implement the bounded edge behavior.
 template <bool Vectorize>
 inline void predict_row(uint8_t *destination, size_t count, size_t width, size_t height,
     size_t local_y, const Reference *previous, const Reference *next) {
@@ -79,14 +80,16 @@ inline void predict_row(uint8_t *destination, size_t count, size_t width, size_t
     }
     size_t column = 0;
 #if defined(YZK_CODEC_USE_HIGHWAY) && !defined(YZK_CODEC_PORTABLE_MATH_TEST)
-    if constexpr (Vectorize)
-        column = mei_byte_simd::predict_prefix(destination, count, width, p, n, next != nullptr);
+    if constexpr (Vectorize) {
+        if (p.bottom != p.end && n.bottom != n.end)
+            column = mei_byte_simd::predict_prefix(destination, count, width, p, n, next != nullptr);
+    }
 #endif
     for (; column < count; ++column) {
         for (size_t channel = 0; channel < 4; ++channel) {
-            const uint8_t a = sample(p, width, column, channel);
+            const uint8_t a = sample(p, column, channel);
             destination[column * 4 + channel] = next
-                ? mei_legacy::average_pixels(a, sample(n, width, column, channel)) : a;
+                ? mei_legacy::average_pixels(a, sample(n, column, channel)) : a;
         }
     }
 }
