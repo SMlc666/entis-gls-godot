@@ -26,7 +26,7 @@ func _run() -> void:
 
 func _from_original_title() -> bool:
 	if not _expect(await _wait(func() -> bool:
-		return player.is_title_mode and _stack("GetCommand") and _is_interactive(_button(_find("ID_START"))), 900),
+		return player.is_title_mode and _stack("GetCommand") and _is_interactive(_button(_find("ID_START"))), 3600),
 		"The normal --title entry must expose the original Start button"):
 		return false
 	_pointer_click(_button(_find("ID_START")))

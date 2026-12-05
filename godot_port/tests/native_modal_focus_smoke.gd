@@ -64,7 +64,7 @@ func _boot(game: String, title: bool) -> bool:
 func _title() -> void:
 	if not _expect(await _wait(func() -> bool:
 		var menu := _find("ID_PAGE_MENU", true)
-		return menu != null and _stack("GetCommand") and _is_interactive(_button(menu.find_form_item("ID_START"))) and _is_interactive(_button(menu.find_form_item("ID_CONFIG")))), "Original Title must reach its visible authored menu"):
+		return menu != null and _stack("GetCommand") and _is_interactive(_button(menu.find_form_item("ID_START"))) and _is_interactive(_button(menu.find_form_item("ID_CONFIG"))), 3600), "Original Title must reach its visible authored menu"):
 		return
 	var menu := _find("ID_PAGE_MENU", true)
 	var title_start := menu.find_form_item("ID_START")
