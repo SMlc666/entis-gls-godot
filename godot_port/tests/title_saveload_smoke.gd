@@ -381,22 +381,19 @@ func _run() -> void:
 		printerr("FAIL Rejecting native CSX confirmation must return to the live LoadSaveWindow")
 		await _finish(1)
 		return
-	var close_load_event := InputEventKey.new()
-	close_load_event.keycode = KEY_Q
-	close_load_event.unicode = KEY_Q
-	close_load_event.pressed = true
-	Input.parse_input_event(close_load_event)
-	for frame in range(180):
+	await create_timer(0.45).timeout
+	for pressed in [true, false]:
+		var esc := InputEventKey.new()
+		esc.keycode = KEY_ESCAPE
+		esc.pressed = pressed
+		root.push_input(esc)
+	var close_load_deadline := Time.get_ticks_msec() + 6000
+	while Time.get_ticks_msec() < close_load_deadline:
 		await process_frame
 		if not _native_stack_has(player.vm.call_stack, "LoadSaveWindow::run"):
 			break
-	var release_load_event := InputEventKey.new()
-	release_load_event.keycode = KEY_Q
-	release_load_event.unicode = KEY_Q
-	release_load_event.pressed = false
-	Input.parse_input_event(release_load_event)
 	if _native_stack_has(player.vm.call_stack, "LoadSaveWindow::run") or not player.is_title_mode:
-		printerr("FAIL Original LoadSaveWindow must return to the Title() loop on Q")
+		printerr("FAIL Original LoadSaveWindow must return to the Title() loop on its authored Esc")
 		await _finish(1)
 		return
 	if DirAccess.rename_absolute(absolute_slot, absolute_slot + ".bak") != OK:
