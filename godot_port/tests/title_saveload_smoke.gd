@@ -449,7 +449,7 @@ func _run() -> void:
 		await _finish(1)
 		return
 	_click(reload_continue_button)
-		var accepted_slot_button: TextureButton
+	var accepted_slot_button: TextureButton
 	var accepted_card_deadline := Time.get_ticks_msec() + 6000
 	while Time.get_ticks_msec() < accepted_card_deadline:
 		await process_frame
