@@ -91,7 +91,7 @@ inline Bytes movie_frame(std::uint8_t flags, const Bytes &tail) {
 inline Bytes make_mei(std::uint32_t chunk_count = 2) {
     auto headers = section("FileHdr", words({0x00020100, 0, 0, 3, 120}));
     append(headers, section("ImageInf", words({
-        0x00020200, 1, 0xfffffffc, 1, 16, 16, 24, 0, 0x00040101, 0, 0, 0, 0, 3, 0, 0, 0,
+        0x00020200, 1, 0xffffffff, 1, 16, 0xfffffff0, 32, 0, 0x00040101, 0, 0, 0, 0, 3, 0, 0, 0,
     })));
     append(headers, sound_info(chunk_count));
     auto stream = section("ImageFrm", movie_frame(0, {0x40, 0x0e, 0xaa, 0xa0}));

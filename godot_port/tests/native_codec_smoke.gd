@@ -1,8 +1,20 @@
 extends SceneTree
 
+const CsxHostClassForTest = preload("res://scripts/csx_host.gd")
 const AUDIO_RATE := 8000
 const MOVIE_WIDTH := 16
 const MOVIE_HEIGHT := 16
+
+class PackedMovieHarness extends "res://scripts/adv_player.gd":
+	func _ready() -> void:
+		_build_mei_player()
+		set_process(false)
+		host = CsxHostClass.new(game_dir)
+		host.movie_background_open_provider = _begin_background_movie_open
+		host.movie_open_requested.connect(_on_movie_open_requested)
+		host.movie_close_requested.connect(_on_movie_close_requested)
+		host.movie_stop_requested.connect(_on_movie_stop_requested)
+
 
 func _initialize() -> void:
 	_run.call_deferred()
@@ -90,6 +102,25 @@ func _exercise_valid_media(codec: Object) -> bool:
 	if not frame_b.get("ok", false) or frame_b["rgba"] != _rgba(MOVIE_WIDTH, MOVIE_HEIGHT, 44):
 		printerr("FAIL generated MEI B-frame: ", frame_b.get("error", "rounded blend mismatch"))
 		return false
+	# Exercise a nonflat predictor with valid zero-residual MEI. The legacy
+	# 4:2:1 filter rounds upward, unlike the game's separate shading effect.
+	var impulse := _rgba(MOVIE_WIDTH, MOVIE_HEIGHT, 0)
+	impulse.encode_u32((7 * MOVIE_WIDTH + 7) * 4, 0xffffffff)
+	var filtered: Dictionary = codec.call("decode_mei_p_frame", movie, 2, impulse, 0x0800)
+	var expected := _rgba(MOVIE_WIDTH, MOVIE_HEIGHT, 0)
+	var spread := [16, 32, 16, 32, 64, 32, 16, 32, 16]
+	for y in range(3):
+		for x in range(3):
+			expected.encode_u32(((y + 6) * MOVIE_WIDTH + x + 6) * 4,
+				0xff000000 | spread[y * 3 + x] * 0x00010101)
+	if not filtered.get("ok", false) or filtered["rgba"] != expected or filtered["reference_rgba"] != impulse:
+		printerr("FAIL generated MEI filter: ", filtered.get("error", "rounded display or reference mismatch"))
+		return false
+	for flags: int in [0x0400, 0x0c00]:
+		var unfiltered: Dictionary = codec.call("decode_mei_p_frame", movie, 2, impulse, flags)
+		if not unfiltered.get("ok", false) or unfiltered["rgba"] != impulse or unfiltered["reference_rgba"] != impulse:
+			printerr("FAIL generated MEI filter precedence: ", unfiltered.get("error", "display or reference mismatch"))
+			return false
 	return await _exercise_background_movie(movie, black, silence)
 
 
@@ -107,8 +138,12 @@ func _exercise_background_movie(movie: PackedByteArray, black: PackedByteArray, 
 	var codec: Object = ClassDB.instantiate("YzkCodec")
 	var generation: int = codec.call("queue_mei_open", path)
 	var opened := await _await_worker(codec, "poll_mei_open", generation)
+	var packed_route := _exercise_packed_movie(path)
 	if DirAccess.remove_absolute(path) != OK:
 		printerr("FAIL cannot remove isolated media worker fixture")
+		return false
+	if not packed_route:
+		printerr("FAIL packaged MEI did not retain the engine FileAccess fallback")
 		return false
 	if opened.get("status", -1) != 1:
 		printerr("FAIL async open: ", opened.get("error", "invalid result"))
@@ -124,6 +159,29 @@ func _exercise_background_movie(movie: PackedByteArray, black: PackedByteArray, 
 		printerr("FAIL generated I/B/P asynchronous presentation order or pixels")
 		return false
 	return bool(codec.call("mei_background_idle"))
+
+
+func _exercise_packed_movie(loose_movie_path: String) -> bool:
+	var pack := ProjectSettings.globalize_path("user://codec-mei-pack-%d.pck" % OS.get_process_id())
+	var directory := "res://__codec_media_pck_probe_%d" % OS.get_process_id()
+	var virtual_path := directory.path_join("portable_mei.mei")
+	if FileAccess.file_exists(pack) or FileAccess.file_exists(virtual_path):
+		return false
+	var writer := PCKPacker.new()
+	if writer.pck_start(pack) != OK:
+		return false
+	var added := writer.add_file(virtual_path, loose_movie_path) == OK
+	var stored := writer.flush() == OK
+	var passed := false
+	if added and stored and ProjectSettings.load_resource_pack(pack, false):
+		var player := PackedMovieHarness.new()
+		player.game_dir = directory
+		root.add_child(player)
+		var owner := CsxHostClassForTest.HostSprite.new(3, player.host)
+		passed = FileAccess.file_exists(virtual_path) and not player._native_mei_can_open_path(virtual_path) and owner.begin_background_movie_open("portable_mei.mei", 0) == null and owner.open_movie("portable_mei.mei") == 1 and owner.get_total_frame() == 3
+		owner.close_movie()
+		player.free()
+	return (DirAccess.remove_absolute(pack) == OK) and passed
 
 
 func _await_worker(codec: Object, poll_method: String, generation: int) -> Dictionary:
@@ -163,7 +221,7 @@ func _words(words: Array[int]) -> PackedByteArray:
 func _image_info(width: int, height: int, movie: bool) -> PackedByteArray:
 	# ERI: lossless RunLengthGamma, Gray8, 2x2 block. MEI: 4:1:1 DCT.
 	if movie:
-		return _words([0x00020200, 1, 0xfffffffc, 1, width, height, 24, 0, 0x00040101,
+		return _words([0x00020200, 1, 0xffffffff, 1, width, -height, 32, 0, 0x00040101,
 			0, 0, 0, 0, 3, 0, 0, 0])
 	return _words([0x00020100, 0x03020000, 0xffffffff, 2, width, height, 8, 0, 0,
 		0, 0, 0, 0, 1, 0, 0, 0])

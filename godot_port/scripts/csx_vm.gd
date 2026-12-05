@@ -294,6 +294,8 @@ class PendingModalCommand extends RefCounted:
 var _pending_modal_command: PendingModalCommand
 var _pending_movie_open: CsxHostClass.MovieOpenTicket
 var _pending_movie_owner: CsxHostClass.HostSprite
+var _pending_movie_seek: CsxHostClass.MovieSeekTicket
+var _pending_seek_owner: CsxHostClass.HostSprite
 var _pending_window_detach: DeferredWindowDetach
 var awaiting_host_confirmation: bool = false
 var host_confirmation_resolved: bool = false
@@ -314,6 +316,7 @@ func _init(p_host: CsxHostClass = null) -> void:
 ## dropping VM roots so RefCounted cycles among those values can be released.
 func shutdown_runtime() -> void:
 	_cancel_pending_movie_open()
+	_cancel_pending_movie_seek()
 	_finish_deferred_window_detach()
 	if host != null and host.has_method("resolve_confirmation"):
 		host.call("resolve_confirmation", 0)
@@ -813,6 +816,7 @@ func start_entry(func_name: String, args: Array = []) -> bool:
 	_finish_deferred_window_detach()
 	_pending_modal_command = null
 	_cancel_pending_movie_open()
+	_cancel_pending_movie_seek()
 	if awaiting_host_confirmation and not host_confirmation_resolved:
 		host.resolve_confirmation(0)
 	awaiting_host_confirmation = false
@@ -841,8 +845,8 @@ func call_function_sync(func_name: String, args: Array, max_steps: int = 1_000_0
 
 func call_address_sync(address: int, args: Array, max_steps: int = 1_000_000) -> Dictionary:
 	last_error = ""
-	if _pending_movie_open != null:
-		last_error = "等待影片打开期间不能执行同步 CSX 调用。"
+	if _pending_movie_open != null or _pending_movie_seek != null:
+		last_error = "等待影片操作期间不能执行同步 CSX 调用。"
 		return {"ok": false, "error": last_error, "steps": 0, "side_effects_may_have_occurred": false}
 	if awaiting_host_confirmation:
 		last_error = "等待宿主确认期间不能执行同步 CSX 调用。"
@@ -964,8 +968,46 @@ func _defer_authored_movie_open(spr: CsxHostClass.HostSprite, args: Array) -> bo
 	return true
 
 
+func _cancel_pending_movie_seek() -> void:
+	if _pending_movie_seek != null and not _pending_movie_seek.consumed:
+		_pending_movie_seek.cancelled = true
+	_pending_movie_seek = null
+	_pending_seek_owner = null
+
+
+func _defer_authored_movie_seek(spr: CsxHostClass.HostSprite, args: Array) -> bool:
+	if is_synchronous_call or args.size() != 1 or _pending_movie_seek != null:
+		return false
+	var target := _to_int(args[0])
+	var ticket := spr.begin_background_movie_seek(target, ip)
+	if ticket == null:
+		return false
+	_pending_seek_owner = spr # Preserve the original receiver until result delivery.
+	_pending_movie_seek = ticket
+	cooperative_yield_requested = true
+	return true
+
+
+func resume_completed_movie_seek() -> bool:
+	if _pending_movie_seek == null or not _pending_movie_seek.resolved:
+		return true
+	if _pending_movie_seek.resume_ip != ip:
+		_cancel_pending_movie_seek()
+		last_error = "影片定位完成时脚本续点已经变化。"
+		return false
+	if _pending_movie_seek.consumed:
+		_cancel_pending_movie_seek()
+		last_error = "影片定位结果已被脚本消费。"
+		return false
+	_pending_movie_seek.consumed = true
+	eval_stack.append(_pending_movie_seek.status)
+	_pending_movie_seek = null
+	_pending_seek_owner = null
+	return true
+
+
 func refresh_cooperative_sleep() -> bool:
-	if _pending_movie_open != null and not _pending_movie_open.resolved:
+	if (_pending_movie_open != null and not _pending_movie_open.resolved) or (_pending_movie_seek != null and not _pending_movie_seek.resolved):
 		cooperative_yield_requested = true
 		return true
 	if _pending_modal_command != null and not is_synchronous_call and _resume_timed_modal_command():
@@ -1013,6 +1055,8 @@ func step() -> bool:
 		_pending_movie_open = null
 		_pending_movie_owner = null
 		eval_stack.append(_sprite_error_code(open_result, 1))
+	if not resume_completed_movie_seek():
+		return false
 	if awaiting_host_confirmation:
 		if not host_confirmation_resolved:
 			cooperative_yield_requested = true
@@ -1554,6 +1598,8 @@ func step() -> bool:
 				elif receiver is CsxHostClass.HostSprite:
 					var spr := receiver as CsxHostClass.HostSprite
 					if func_name == "OpenMovie" and _defer_authored_movie_open(spr, method_args):
+						return true
+					if func_name == "SeekFrame" and _defer_authored_movie_seek(spr, method_args):
 						return true
 					var sres = _dispatch_sprite_method(spr, func_name, method_args)
 					if not last_error.is_empty(): return false
@@ -2126,6 +2172,11 @@ func _dispatch_sprite_method(spr: CsxHostClass.HostSprite, method: String, args:
 		"PlayMovie":
 			var mode := _to_int(args[0]) if args.size() > 0 else 0
 			return _sprite_error_code(spr.play_movie(mode), 1)
+		"SeekFrame":
+			if args.size() != 1:
+				last_error = "SeekFrame 需要一个帧序号。"
+				return 1
+			return spr.seek_authored_frame(_to_int(args[0]))
 		"GetTotalFrame":
 			return spr.get_total_frame()
 		"GetTotalTime":

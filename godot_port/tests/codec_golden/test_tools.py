@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Asset-free checks for the golden-corpus harness, not codec parity."""
 import copy
+import hashlib
 import io
 import json
 from pathlib import Path
@@ -123,6 +124,45 @@ class CodecGoldenTools(unittest.TestCase):
         self.assertTrue(same_oracle_evidence(gold, candidate))
         movie["chunks"][4]["first_frame"] += 1
         self.assertFalse(same_oracle_evidence(gold, candidate))
+
+
+    def test_legacy_mei_manifest_keeps_playback_and_direct_tail_distinct(self):
+        root = Path(__file__).parent
+        metadata = json.loads((root / "legacy_playback_profiles_v1.json").read_bytes())
+        profiles = metadata["passes"]
+        self.assertEqual(set(profiles), {"default", "no-loop", "forced"})
+        intra = (root / "legacy_intra_rgb_v1.jsonl").read_bytes()
+        rows = [json.loads(line) for line in intra.splitlines()]
+        self.assertEqual(len(rows), 582)
+        self.assertEqual(len({row["index"] for row in rows}), 582)
+        self.assertEqual(rows[-1]["index"], 2519)
+        self.assertNotEqual(rows[-1]["qualified_by"], rows[0]["qualified_by"])
+        for profile in profiles.values():
+            self.assertEqual({kind: profile["counts"][kind] for kind in ("I", "P", "B")},
+                             {"I": 581, "P": 259, "B": 1679})
+            self.assertEqual(profile["cpu_features"], 26)
+            self.assertEqual(profile["terminal_cursor"], {
+                "step": 2519, "current_index": 2520, "declared_frame_count": 2521,
+            })
+            if profile["filter"] == "off":
+                self.assertEqual(profile["intra_sha_jsonl_sha256"], hashlib.sha256(intra).hexdigest())
+        self.assertEqual(profiles["default"]["playback_sha_jsonl_sha256"],
+                         profiles["no-loop"]["playback_sha_jsonl_sha256"])
+        self.assertEqual(profiles["forced"]["counts"]["I_distinct_display"], 568)
+        self.assertEqual(profiles["forced"]["counts"]["P_distinct_display"], 250)
+        self.assertNotEqual(profiles["forced"]["sequential_display_root_sha256"],
+                            profiles["forced"]["sequential_reference_root_sha256"])
+
+    def test_legacy_eri_complete_witness_includes_packed_members_and_alpha(self):
+        root = Path(__file__).parent
+        report = json.loads((root / "legacy_complete_eri_v1.json").read_bytes())
+        census = json.loads((root / "active_census_v1.json").read_bytes())
+        raw, packed = report["raw"], report["packed"]
+        self.assertEqual(raw["counts"]["exact"] + packed["unpacked_exact"], census["media"]["eri"])
+        self.assertEqual(packed["unpacked_exact"], packed["asset_pixels_exact"])
+        self.assertEqual(raw["frames"]["exact_frames"] + packed["frames"], report["total_frames"])
+        self.assertEqual(raw["frames"]["rgba_matching"] + packed["rgba_frames"], report["total_rgba_frames"])
+        self.assertEqual(report["total_rgb_frames"] + report["total_rgba_frames"], report["total_frames"])
 
 
 if __name__ == "__main__":
