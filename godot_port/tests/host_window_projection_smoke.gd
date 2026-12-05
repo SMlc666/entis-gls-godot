@@ -194,40 +194,24 @@ func _run() -> void:
 
 	player.is_title_mode = true
 	player._sync_host_window_canvas()
-	_expect(not wrapper.visible, "Ordinary low-depth Title root must remain filtered")
-	child.fields["form_page_id"] = "ID_PAGE_CONFIRM"
-	vm.call_stack.append(VM.StackFrame.new("Confirm"))
+	_expect(wrapper.visible, "An authored visible root is not hidden by a title depth threshold")
+	sprite.is_visible = false
 	player._sync_host_window_canvas()
-	_expect(wrapper.visible, "Low-depth Title confirmation keeps its unmarked root through the nested authored form")
-	vm.call_stack.clear()
-	child.fields["form_page_id"] = "ID_PAGE_LOAD"
-	vm.call_stack.append(VM.StackFrame.new("LoadSaveWindow::run"))
-	player._sync_host_window_canvas()
-	_expect(wrapper.visible, "Native Title save/load root remains visible in the active CSX stack")
-	vm.call_stack.clear()
-	child.fields.erase("form_page_id")
-	player._sync_host_window_canvas()
-	_expect(not wrapper.visible, "Save/load exception expires as soon as the script leaves its active stack")
-	sprite.fields["form_page_id"] = "ID_PAGE_TEST"
-	player._sync_host_window_canvas()
-	_expect(wrapper.visible, "Explicit form root is retained despite low depth")
-	sprite.fields.erase("form_page_id")
+	_expect(not wrapper.visible, "An authored hidden root remains hidden regardless of name and depth")
+	sprite.is_visible = true
 	sprite.z_order = 52000
-	player._sync_host_window_canvas()
-	_expect(wrapper.visible, "High-depth Title root remains visible")
 	player.native_appreciation_mode = true
 	player._sync_host_window_canvas()
-	_expect(not wrapper.visible, "Native appreciation still hides Title's high-depth root")
-
+	_expect(wrapper.visible, "The renderer must not substitute a gallery-specific visibility rule")
 	player.native_appreciation_mode = false
 	vm.image = _sleeping_title()
 	vm.ip = 0
 	vm.is_halted = false
 	player.canvas_sync_count = 0
-	player._process_native_title()
+	player._process_native_application_menu(Time.get_ticks_usec())
 	_expect(vm.cooperative_yield_requested and vm.executed_instructions == 2 and player.canvas_sync_count == 2, "Title must still project after a VM batch that executed work")
 	player.canvas_sync_count = 0
-	player._process_native_title()
+	player._process_native_application_menu(Time.get_ticks_usec())
 	_expect(vm.cooperative_yield_requested and vm.executed_instructions == 2 and player.canvas_sync_count == 1 and wrapper.visible, "Sleeping Title must project once without a redundant zero-work pass")
 
 	player.is_title_mode = false
@@ -455,7 +439,7 @@ func _exercise_original_modal_focus_stack(player: ProbePlayer, host: Host, windo
 	_expect(story_control.has_focus(), "Establish native Story focus before opening a dialog")
 
 	var config_page := _sprite(host)
-	config_page.fields["form_page_id"] = "ID_PAGE_CONFIG"
+	config_page.fields["form_page_id"] = "TEST_PAGE_WITH_ARBITRARY_NAME"
 	var config := _sprite(host)
 	config.is_button = true
 	config.btn_id = "CONFIG_ACTION"
@@ -464,7 +448,11 @@ func _exercise_original_modal_focus_stack(player: ProbePlayer, host: Host, windo
 	outer_layout.enable(false)
 	outer_layout.add_sprite(50, config_page)
 	window.add_sprite(10, outer_layout)
-	player.vm.call_stack.append(VM.StackFrame.new("ConfigWindow::run"))
+	var base_frame := VM.StackFrame.new("TestApplication")
+	var config_frame := VM.StackFrame.new("TestFirstModal")
+	config_frame.authored_form_ref = weakref(config_page)
+	config_frame.has_native_command_poll = true
+	player.vm.call_stack = [base_frame, config_frame]
 	player._sync_host_window_canvas()
 	var config_control := (player.host_sprite_controls[config.get_instance_id()] as Control).get_node("NativeButton") as TextureButton
 	_expect(story.is_enabled and story_control.disabled and not story_control.has_focus(), "The modal owns projected input without changing Story script Enable")
@@ -478,13 +466,16 @@ func _exercise_original_modal_focus_stack(player: ProbePlayer, host: Host, windo
 	player._sync_host_window_canvas()
 
 	var voice_page := _sprite(host)
-	voice_page.fields["form_page_id"] = "ID_PAGE_VOICE_DETAILS"
+	voice_page.fields["form_page_id"] = "TEST_CHILD_WITH_ARBITRARY_NAME"
 	var voice := _sprite(host)
 	voice.is_button = true
 	voice.btn_id = "VOICE_ACTION"
 	voice_page.add_sprite(3, voice)
 	window.add_sprite(9, voice_page)
-	player.vm.call_stack.append(VM.StackFrame.new("ConfigWindow::voiceDetails"))
+	var voice_frame := VM.StackFrame.new("TestNestedModal")
+	voice_frame.authored_form_ref = weakref(voice_page)
+	voice_frame.has_native_command_poll = true
+	player.vm.call_stack.append(voice_frame)
 	player._sync_host_window_canvas()
 	var voice_control := (player.host_sprite_controls[voice.get_instance_id()] as Control).get_node("NativeButton") as TextureButton
 	window.focus_sprite(voice)
