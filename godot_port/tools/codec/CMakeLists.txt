@@ -12,16 +12,16 @@ option(YZK_BUILD_GDEXTENSION "Build the Godot C++ adapter" ON)
 option(YZK_CODEC_CORE_TESTS "Build standalone codec tests and benchmark" OFF)
 option(YZK_CODEC_LOT_REFERENCE "Build the evidence-only LOT codec witnesses" OFF)
 option(YZK_CODEC_LOT_CORE_API "Build the explicit guarded standalone LOT codec API" OFF)
-option(YZK_CODEC_LOT_NATIVE_PREVIEW "Qualify a limited LOT profile in the native extension" OFF)
+# Include qualified LOT profiles by default in the native extension.
+# The parser admission is format/budget based rather than platform based.
+option(YZK_CODEC_LOT_NATIVE_PREVIEW "Enable qualified LOT profiles in the Godot extension" "${YZK_BUILD_GDEXTENSION}")
 option(YZK_LOT_GODOT_WITNESS "Build a fixture-only Godot LOT test extension (never yzk_codec)" OFF)
 set(YZK_LOT_WORKER_TRANSPORT_DIR "" CACHE PATH "Pinned D transport headers for the test-only LOT worker witness")
 if((YZK_CODEC_LOT_REFERENCE OR YZK_CODEC_LOT_CORE_API) AND YZK_BUILD_GDEXTENSION)
   message(FATAL_ERROR "The gated LOT support builds only for standalone codec consumers.")
 endif()
-if(YZK_CODEC_LOT_NATIVE_PREVIEW AND (NOT YZK_BUILD_GDEXTENSION
-    OR NOT CMAKE_SYSTEM_NAME STREQUAL "Linux" OR CMAKE_CROSSCOMPILING
-    OR NOT CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$"))
-  message(FATAL_ERROR "Native LOT qualification requires the Linux x86-64 Godot extension.")
+if(YZK_CODEC_LOT_NATIVE_PREVIEW AND NOT YZK_BUILD_GDEXTENSION)
+  message(FATAL_ERROR "Use the standalone LOT core API when not building the Godot extension.")
 endif()
 if(YZK_LOT_GODOT_WITNESS AND (YZK_BUILD_GDEXTENSION OR NOT YZK_CODEC_LOT_CORE_API OR
     NOT YZK_LOT_WORKER_TRANSPORT_DIR OR NOT CMAKE_SYSTEM_NAME STREQUAL "Linux" OR

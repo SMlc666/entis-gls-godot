@@ -155,8 +155,7 @@ Result<LotIResult> decode_lot_i(ByteView payload, std::size_t width,
     for (size_t plane = 0; plane < (has_alpha ? 4U : 3U); ++plane)
         vert[plane].resize(out.columns*(full_rate(plane) ? 2 : 1));
     if (keep_signed_planes) out.signed_planes.reserve(samples);
-    auto &pixels = has_alpha ? out.rgba : out.rgb;
-    pixels.resize(width*height*pixel_bytes);
+    std::vector<std::uint8_t> pixels(width * height * pixel_bytes);
     for (std::size_t y=0;y<out.rows;y++) {
         std::array<std::array<Edge,2>,4> horizontal{};
         for (std::size_t x=0;x<out.columns;x++) {
@@ -203,6 +202,10 @@ Result<LotIResult> decode_lot_i(ByteView payload, std::size_t width,
                 }
         }
     }
+    if (has_alpha)
+        out.rgba = std::move(pixels);
+    else
+        out.rgb = std::move(pixels);
     return {std::move(out),{}};
 } catch (const std::bad_alloc &) {
     return {{},{ErrorCode::allocation_failure,"LOT reference cannot allocate working buffers."}};

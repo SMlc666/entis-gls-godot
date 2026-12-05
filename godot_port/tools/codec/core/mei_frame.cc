@@ -13,6 +13,9 @@
 #if defined(YZK_CODEC_LOT_REFERENCE) || defined(YZK_CODEC_LOT_CORE_API)
 #include "research/lot_i_reference.h"
 #include "research/lot_playback.h"
+#if defined(YZK_CODEC_LOT_NATIVE_PREVIEW)
+#include "lot_movie.h"
+#endif
 #endif
 
 #include "dec/entis/common/huffman_tree.h"
@@ -705,9 +708,10 @@ Result<DecodedMeiFrame> decode_mei_frame(ByteView encoded_frame, std::size_t wid
     std::size_t height, const MeiFrameRecord &record, ByteView previous_rgba,
     ByteView next_rgba, std::uint32_t flags, MeiTileExecutor executor) noexcept {
 #if defined(YZK_CODEC_LOT_NATIVE_PREVIEW)
+    if (record.profile == MeiVideoProfile::lapped_intra
+        && !lot::LotMovie::admits_canvas(width, height, record.chroma))
+        return {{}, {ErrorCode::unsupported, "LOT preview requires a guarded canvas."}};
     if (record.profile == MeiVideoProfile::lapped_intra && record.picture_type == 'I') {
-        if (width > 256 || height > width)
-            return {{}, {ErrorCode::unsupported, "LOT preview requires a guarded canvas."}};
         const auto mode = (flags & kMeiPlayNoLoopFilter) ? kMeiPlayNoLoopFilter
             : (flags & kMeiPlayUseLoopFilter) ? kMeiPlayUseLoopFilter : 0;
         auto picture = research::decode_lot_mixed_picture(

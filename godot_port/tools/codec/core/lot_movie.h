@@ -41,6 +41,12 @@ MemoryQuote quote_for_owned_index(std::size_t source_size, std::size_t source_ca
 class LotMovie {
 public:
     static constexpr std::size_t kMaxDimension = 512;
+    // Shared by immutable container preflight and native frame admission.
+    static constexpr bool admits_canvas(std::size_t width, std::size_t height,
+        MeiChromaSampling chroma) noexcept {
+        return width > 0 && height > 0 && width <= kMaxDimension && height <= kMaxDimension
+            && !(chroma == MeiChromaSampling::yuv444 && width % 2 && height % 2);
+    }
     static constexpr std::size_t kMaxEncodedBytes = 2U * 1024U * 1024U;
     static constexpr std::uint64_t kMaxWorkingBytes = 32ULL * 1024ULL * 1024ULL;
 
