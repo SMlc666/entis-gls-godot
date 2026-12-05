@@ -20,10 +20,7 @@ if [[ "$MODE" == route ]]; then
   CHILD_TIMEOUT_MAX=3600
 fi
 CHILD_TIMEOUT_SECONDS="${Y2K_STORY_CHILD_TIMEOUT_SECONDS-$CHILD_TIMEOUT_DEFAULT}"
-if [[ ! "$CHILD_TIMEOUT_SECONDS" =~ ^[1-9][0-9]{0,3}$ ]] || ((CHILD_TIMEOUT_SECONDS > CHILD_TIMEOUT_MAX)); then
-  echo "FAIL Y2K_STORY_CHILD_TIMEOUT_SECONDS must be an integer from 1 through $CHILD_TIMEOUT_MAX in $MODE mode" >&2
-  exit 2
-fi
+
 
 GAME_ARG="$1"
 GAME_INPUT_SYMLINK=""
@@ -241,6 +238,11 @@ if ! printf '%s\n' "$ASSETS_BEFORE" > "$RUN_ROOT/assets-before.sha256"; then
 fi
 if ! printf '%s\n' "$METADATA_BEFORE" > "$RUN_ROOT/asset-metadata-before.tsv"; then
   echo "FAIL Could not write source asset metadata baseline" >&2
+  exit 2
+fi
+
+if [[ ! "$CHILD_TIMEOUT_SECONDS" =~ ^[1-9][0-9]{0,3}$ ]] || ((CHILD_TIMEOUT_SECONDS > CHILD_TIMEOUT_MAX)); then
+  echo "FAIL Y2K_STORY_CHILD_TIMEOUT_SECONDS must be an integer from 1 through $CHILD_TIMEOUT_MAX in $MODE mode" >&2
   exit 2
 fi
 
