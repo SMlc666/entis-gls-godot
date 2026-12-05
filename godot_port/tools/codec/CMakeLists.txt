@@ -16,6 +16,10 @@ endif()
 file(GLOB_RECURSE AU_ENTIS_SOURCES CONFIGURE_DEPENDS "${AU_SOURCE_DIR}/src/dec/entis/*.cc")
 list(FILTER AU_ENTIS_SOURCES EXCLUDE REGEX "/noa_archive_decoder\\.cc$")
 list(FILTER AU_ENTIS_SOURCES EXCLUDE REGEX "/common/erisan_decoder\\.cc$")
+list(FILTER AU_ENTIS_SOURCES EXCLUDE REGEX "/audio/lossy\\.cc$")
+include("${CMAKE_CURRENT_LIST_DIR}/prepare_arc_lossy_audio.cmake")
+yzk_prepare_arc_lossy_audio("${AU_SOURCE_DIR}/src" "${CMAKE_CURRENT_BINARY_DIR}/yzk-au-overlay"
+  YZK_LOSSY_AUDIO_SOURCE)
 include("${CMAKE_CURRENT_LIST_DIR}/prepare_arc_erisan.cmake")
 yzk_prepare_arc_erisan("${AU_SOURCE_DIR}/src" "${CMAKE_CURRENT_BINARY_DIR}/yzk-au-overlay"
   YZK_ERISAN_SOURCE YZK_ERISAN_INCLUDE_DIR)
@@ -34,6 +38,7 @@ add_library(yzk_codec_core_objects OBJECT
   core/vendor/arc_memory.cc
   "${CMAKE_CURRENT_LIST_DIR}/erisan_literal_encoder.cc"
   "${YZK_ERISAN_SOURCE}"
+  "${YZK_LOSSY_AUDIO_SOURCE}"
   "${AU_SOURCE_DIR}/src/types.cc"
   "${AU_SOURCE_DIR}/src/err.cc"
   "${AU_SOURCE_DIR}/src/algo/format.cc"
