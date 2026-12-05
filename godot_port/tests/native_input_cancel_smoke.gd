@@ -2,6 +2,7 @@ extends "res://tests/smoke_test_base.gd"
 
 const Host = preload("res://scripts/csx_host.gd")
 const VM = preload("res://scripts/csx_vm.gd")
+const Kernel = preload("res://scripts/native_runtime_kernel.gd")
 
 func _init() -> void:
 	call_deferred("_run")
@@ -27,25 +28,57 @@ func _run() -> void:
 	var config := VM.StackFrame.new("ConfigWindow::run")
 	vm.call_stack = [config]
 	var owner := foreground.get_instance_id()
-	host.queue_native_modal_cancel(owner, config, 5)
+	host.queue_scoped_input_press(owner, config, 5)
 	expect(vm._dispatch_window_method(background, "GetJoyButtonPushed", [2]) == 0, "A background window must not take the modal cancel")
 	expect(vm._dispatch_input_filter_method(filter, "GetJoyButtonPushed", [4]) == 0, "Wrong original filter index cannot drain cancel")
 	expect(vm._dispatch_input_filter_method(filter, "GetJoyButtonPushed", [5]) == 1, "A quick Esc tap must reach the owning original filter")
 	expect(vm._dispatch_input_filter_method(filter, "GetJoyButtonPushed", [5]) == 0, "Captured cancel must be consumed once")
-	host.queue_native_modal_cancel(owner, config, 5)
+	host.queue_scoped_input_press(owner, config, 5)
 	host.begin_command_scope("new-scene")
 	expect(vm._dispatch_input_filter_method(filter, "GetJoyButtonPushed", [5]) == 0, "Cancel must not cross a command scope")
 
 	var popup := VM.StackFrame.new("ConfigWindow::voiceDetails")
 	vm.call_stack = [config, popup]
-	host.queue_native_modal_cancel(owner, popup, 5)
+	host.queue_scoped_input_press(owner, popup, 5)
 	expect(vm._dispatch_window_method(foreground, "GetJoyButtonPushed", [2]) == 0, "The parent's cancel poll must not consume the popup press")
 	expect(vm._dispatch_input_filter_method(filter, "GetJoyButtonPushed", [5]) == 1, "The owning popup frame receives its press")
 	expect(vm._dispatch_input_filter_method(filter, "GetJoyButtonPushed", [5]) == 0, "A consumed popup press must not repeat")
-	host.queue_native_modal_cancel(owner, popup, 5)
+	host.queue_scoped_input_press(owner, popup, 5)
 	vm.call_stack.pop_back()
 	popup = null
 	expect(vm._dispatch_input_filter_method(filter, "GetJoyButtonPushed", [5]) == 0, "The returned popup cannot cancel its parent")
+
+	var kernel := Kernel.new()
+	var adv := VM.CsxInstance.new("AdvScreen")
+	var box := VM.CsxInstance.new("MessageFrame")
+	adv.set_field("msgFrame", box)
+	var scope := VM.StackFrame.new("AdvScreen::hitret")
+	scope.this_obj = adv
+	scope.set_local("isShow", -1)
+	var reveal := VM.StackFrame.new("TestHitret")
+	var unrelated := VM.StackFrame.new("ScenarioLoop")
+	vm.call_stack = [unrelated, reveal]
+	box.set_field("isShow", 0)
+	expect(not kernel.submit_dialogue_reveal(vm, host), "Unrelated TestHitret cannot capture a pointer press")
+	vm.call_stack = [scope, reveal]
+	box.set_field("isShow", -1)
+	expect(not kernel.submit_dialogue_reveal(vm, host), "Already visible dialogue cannot capture a reveal press")
+	box.set_field("isShow", 0)
+	scope.set_local("isShow", 0)
+	expect(not kernel.submit_dialogue_reveal(vm, host), "An originally hidden frame is not in the close-button path")
+	scope.set_local("isShow", -1)
+	expect(kernel.submit_dialogue_reveal(vm, host), "The authored dialogue hide wait must capture one pointer press")
+	var inner := VM.StackFrame.new("GetCommand")
+	vm.call_stack.append(inner)
+	expect(vm._dispatch_input_filter_method(filter, "GetJoyButtonPushed", [5]) == 0, "A callee cannot consume the owner's reveal press")
+	vm.call_stack.pop_back()
+	expect(vm._dispatch_input_filter_method(filter, "GetJoyButtonPushed", [4]) == 0, "The alternate authored index does not drain the queued pointer press")
+	expect(vm._dispatch_input_filter_method(filter, "GetJoyButtonPushed", [5]) == 1, "Only the authored InputFilter 5 poll consumes the press")
+	expect(vm._dispatch_input_filter_method(filter, "GetJoyButtonPushed", [5]) == 0, "A captured reveal is consumed once")
+	expect(kernel.submit_dialogue_reveal(vm, host), "A fresh press can be queued while the authored wait exists")
+	host.begin_command_scope("story-next-scene")
+	expect(vm._dispatch_input_filter_method(filter, "GetJoyButtonPushed", [5]) == 0, "Reveal must not cross a command scope")
+	vm.call_stack = [config]
 
 	var story_button := Host.HostSprite.new(1, host)
 	var config_button := Host.HostSprite.new(2, host)

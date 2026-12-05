@@ -117,7 +117,7 @@ func _probe_snapshot(window: Host.HostWindow) -> void:
 
 func _verify_dialogue_surface(message: Host.HostSprite) -> void:
 	var parent := message.parent_sprite
-	if not _expect(parent != null and not player.dialogue_box.visible, "Native HostWindow must own the visible dialogue"):
+	if not _expect(parent != null and player.find_child("DialogueBox", true, false) == null, "Native HostWindow must own the visible dialogue"):
 		return
 	var caret := message.get_message_cursor_pos()
 	var found := false

@@ -1,21 +1,7 @@
 extends SceneTree
 
-const AdvPlayerScript = preload("res://scripts/adv_player.gd")
-
-class RecordingHost extends "res://scripts/csx_host.gd":
-	var image_requests: Array[Dictionary] = []
-
-	func load_image(filename: String, archive_hint: String = "") -> Dictionary:
-		var entry: Dictionary = find_vfs_entry(filename, archive_hint)
-		image_requests.append({
-			"name": filename,
-			"archive_hint": archive_hint,
-			"archive": str(entry.get("archive", "")),
-			"entry_index": int(entry.get("index", -1)),
-		})
-		var image := Image.create(8, 8, false, Image.FORMAT_RGBA8)
-		image.fill(Color.WHITE)
-		return {"ok": not entry.is_empty(), "image": image, "texture": ImageTexture.create_from_image(image)}
+# Archive identity must remain stable for the native CSX CG resource path.
+const Host = preload("res://scripts/csx_host.gd")
 
 var fixture_dir := ""
 var failures: Array[String] = []
@@ -42,63 +28,16 @@ func _run() -> void:
 		_fail("Unable to create data2.noa fixture")
 		return
 
-	var host = RecordingHost.new(absolute_dir)
+	var host := Host.new(absolute_dir)
 	var data1 = host.get_or_open_archive("data1.noa")
 	var data2 = host.get_or_open_archive("data2.noa")
 	_check(data1 != null and data1.entries.size() == 1, "data1 fixture should expose one indexed CG entry")
 	_check(data2 != null and data2.entries.size() == 1, "data2 fixture should expose one indexed CG entry")
-	if data1 != null and data1.entries.size() == 1:
-		_check(str(data1.entries[0].get("name", "")) == "EA01.eri", "data1 fixture entry name should match the CG filename pattern")
-	var player = AdvPlayerScript.new()
-	player.host = host
-	player._init_cg_catalog()
-	var scenes: Array = player.cg_catalog.get("EA", [])
-	_check(scenes.size() == 1 and str(scenes[0].get("scene_id", "")) == "EA01", "Same-name CG entries should group as one scene")
-	if scenes.size() != 1:
-		player.free()
-		_finish()
-		return
-
-	var scene: Dictionary = scenes[0]
-	var file_refs: Array = scene.get("file_refs", [])
-	_check(file_refs.size() == 2, "Catalog should preserve both archive sources for the duplicate CG name")
-	_check(scene.get("files", []).size() == 2, "Legacy filename list should preserve both variants")
-	if file_refs.size() == 2:
-		var first_ref: Dictionary = file_refs[0]
-		var second_ref: Dictionary = file_refs[1]
-		_check(str(first_ref.get("name", "")) == "EA01.eri", "First catalog source should retain the internal entry name")
-		_check(str(first_ref.get("archive_hint", "")) == "data1.noa", "First catalog source should retain data1 archive hint")
-		_check(str(second_ref.get("archive_hint", "")) == "data2.noa", "Second catalog source should retain data2 archive hint")
-		_check(int(first_ref.get("entry_index", -1)) == 0 and int(second_ref.get("entry_index", -1)) == 0, "Catalog sources should retain entry indices")
-
-		var first_vfs_entry: Dictionary = host.find_vfs_entry(str(first_ref["name"]), str(first_ref["archive_hint"]))
-		var second_vfs_entry: Dictionary = host.find_vfs_entry(str(second_ref["name"]), str(second_ref["archive_hint"]))
-		_check(str(first_vfs_entry.get("archive", "")) == expected_data1_archive, "data1 hint should resolve to the matching VFS candidate")
-		_check(str(second_vfs_entry.get("archive", "")) == expected_data2_archive, "data2 hint should resolve to the matching VFS candidate")
-		var first_cache_key := player._cg_thumbnail_cache_key(first_ref)
-		var second_cache_key := player._cg_thumbnail_cache_key(second_ref)
-		_check(first_cache_key != second_cache_key, "Thumbnail cache keys must differ for the same internal name from different archives")
-		_check(first_cache_key.contains("data1.noa") and first_cache_key.contains("ea01.eri#0"), "Thumbnail key should include archive and entry identity")
-
-		var card: Control = player._create_cg_card(scene)
-		_check(host.image_requests.size() == 1 and str(host.image_requests[0].get("archive_hint", "")) == "data1.noa", "CG card thumbnail load should pass its source archive hint")
-		_check(str(host.image_requests[0].get("archive", "")) == expected_data1_archive, "CG card thumbnail should resolve from its recorded archive")
-		_check(player.cg_thumbnail_cache.get_texture(first_cache_key) != null, "CG card should cache its thumbnail under the source identity key")
-
-		player.cg_fullscreen_panel = PanelContainer.new()
-		player.fullscreen_cg_rect = TextureRect.new()
-		player.fullscreen_info_label = Label.new()
-		player._open_cg_fullscreen(scene)
-		_check(host.image_requests.size() == 2 and str(host.image_requests[1].get("archive_hint", "")) == "data1.noa", "First fullscreen variant should use its recorded archive")
-		player._next_cg_variant()
-		_check(player.fullscreen_variant_index == 1 and host.image_requests.size() == 3, "Next fullscreen variant should load the second archive source")
-		_check(str(host.image_requests[2].get("archive_hint", "")) == "data2.noa", "Second fullscreen variant should pass data2 archive hint")
-		_check(str(host.image_requests[2].get("archive", "")) == expected_data2_archive, "Second fullscreen variant should resolve from data2")
-		card.free()
-		player.cg_fullscreen_panel.free()
-		player.fullscreen_cg_rect.free()
-		player.fullscreen_info_label.free()
-	player.free()
+	var first := host.find_vfs_entry("EA01.eri", "data1.noa")
+	var second := host.find_vfs_entry("EA01.eri", "data2.noa")
+	_check(str(first.get("archive", "")) == expected_data1_archive, "data1 hint must resolve its own CG")
+	_check(str(second.get("archive", "")) == expected_data2_archive, "data2 hint must resolve its own CG")
+	_check(int(first.get("index", -1)) == 0 and int(second.get("index", -1)) == 0, "Both sources should expose their real archive entry indices")
 
 	_finish()
 
@@ -151,7 +90,7 @@ func _fail(message: String) -> void:
 func _finish() -> void:
 	_remove_fixture_dir()
 	if failures.is_empty():
-		print("PASS CG catalog archive identity and thumbnail cache key smoke test")
+		print("PASS authored CG resource lookup preserves duplicate-name archive identity")
 		quit(0)
 	else:
 		for failure in failures:

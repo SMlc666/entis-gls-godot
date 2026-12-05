@@ -37,7 +37,7 @@ func _run() -> void:
 	var voice_hash_before := FileAccess.get_sha256(voice_path)
 	var sound_hash_before := FileAccess.get_sha256(sound_path)
 
-	print("[1/5] Instantiating AdvPlayer scene with bustups & backlog ...")
+	print("[1/5] Instantiating AdvPlayer scene with bustups ...")
 	var scene_res: Variant = load("res://scenes/adv_player.tscn")
 	if not scene_res is PackedScene:
 		printerr("FAIL Could not load adv_player.tscn")
@@ -110,8 +110,8 @@ func _run() -> void:
 		printerr("FAIL AdvPlayer did not use isolated test saves")
 		await _cleanup_and_exit(1)
 		return
-	if player.get("backlog_panel") != null or player.get("backlog_vbox") != null:
-		printerr("FAIL AdvPlayer backlog UI must be absent until a compatibility request")
+	if player.find_child("BacklogPanel", true, false) != null:
+		printerr("FAIL AdvPlayer must not expose a compatibility History UI")
 		await _cleanup_and_exit(1)
 		return
 	print("  AdvPlayer initialized in %d frames" % wait_frames)
@@ -191,35 +191,13 @@ func _run() -> void:
 		return
 	print("  Bustup is retained and displayed by the original HostWindow/HostSprite path.")
 
-	print("[3/5] Testing Message Backlog Modal UI ...")
-	if not await _require(not player.is_backlog_open, "Backlog should initially be closed"):
-		return
-	if not await _require(player.backlog_panel == null, "Backlog panel should initially be absent"):
-		return
-
-	# Exercise the compatibility backlog specifically, not native History.
+	print("[3/5] Verifying absent History cannot construct a substitute ...")
 	var previous_compositor: bool = player.story_window_compositor_active
 	player.story_window_compositor_active = false
-	player._toggle_backlog()
+	player._request_native_history()
 	player.story_window_compositor_active = previous_compositor
-	await process_frame
-	if not await _require(player.is_backlog_open, "Backlog should be marked open"):
+	if not await _require(player.find_child("BacklogPanel", true, false) == null, "Missing authored History must not create a Godot replacement"):
 		return
-	if not await _require(player.backlog_panel.visible, "Backlog panel should be visible"):
-		return
-	var item_count: int = player.backlog_vbox.get_child_count()
-	print("  Backlog contains %d dialogue entries" % item_count)
-	if not await _require(item_count > 0, "Backlog should display recorded dialogues"):
-		return
-
-	# Close backlog
-	player._toggle_backlog()
-	await process_frame
-	if not await _require(not player.is_backlog_open, "Backlog should be closed after toggle"):
-		return
-	if not await _require(not player.backlog_panel.visible, "Backlog panel should be hidden after toggle"):
-		return
-	print("  Backlog modal toggle and item list verified!")
 
 	print("[4/5] Testing QuickSave, QuickLoad, audio restore and Video Fallback ...")
 	# Use a real archive-backed BGM so the CSX Save path records a non-empty
@@ -397,6 +375,6 @@ func _cleanup_and_exit(exit_code: int) -> void:
 			printerr("FAIL Could not remove isolated Bustup save directory")
 			final_status = 1
 	if final_status == 0 and not _expectation_failed:
-		finish_success("PASS All Bustup, Backlog, Save/Load and Video Integration Smoke Tests!")
+		finish_success("PASS All Bustup, Save/Load and Video Integration Smoke Tests!")
 	else:
 		quit(final_status if final_status != 0 else 1)

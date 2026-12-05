@@ -21,7 +21,7 @@ case "$mode" in
     tests=(
       audio_host_contract
       cg_catalog_source
-      fallback_modal_lazy
+      native_ui_exclusive
       host_command_queue
       host_flush_integration
       host_sprite_release_lifecycle

@@ -62,7 +62,7 @@ func _run() -> void:
 				await process_frame
 				if player.host.is_waiting_input and player._native_stack_contains("AdvScreen::hitret"):
 					break
-	if player.config_panel != null or player.save_load_panel != null or player.backlog_panel != null or player.voice_details_panel != null:
+	if player.find_child("ConfigPanel", true, false) != null or player.find_child("SaveLoadPanel", true, false) != null or player.find_child("BacklogPanel", true, false) != null or player.find_child("VoiceDetailsPanel", true, false) != null:
 		await _finish("Native Story startup eagerly allocated a compatibility panel")
 		return
 	var window_id := window.get_instance_id()
@@ -78,7 +78,7 @@ func _run() -> void:
 	targets[0].enable(false)
 	_request(command)
 	targets[0].enable(true)
-	if player.host.pending_command_count() != 0 or player.is_config_open or player.is_save_load_open:
+	if player.host.pending_command_count() != 0:
 		await _finish("Disabled original %s must not enqueue or open a Godot fallback" % command)
 		return
 	_request(command)
@@ -87,7 +87,7 @@ func _run() -> void:
 	if (queued.get("id") != command or int(queued.get("window_id", -1)) != window_id
 			or int(queued.get("scope_generation", -1)) != command_scope or int(queued.get("source_sprite_id", -1)) != sprite_id
 			or not queued.get("cursor_position") is Vector2i or player.host.pending_command_count() != 1
-			or player.is_config_open or player.is_save_load_open):
+			or player.is_config_open):
 		await _finish("Expected exactly one native window/sprite-owned %s command and no project overlay: %s" % [command, str(queued)])
 		return
 
@@ -104,10 +104,10 @@ func _run() -> void:
 		return
 	player._open_config_modal()
 	player._open_save_load_modal("load")
-	if player.is_config_open or player.config_panel != null or player.is_save_load_open or player.save_load_panel != null:
+	if player.find_child("ConfigPanel", true, false) != null or player.find_child("SaveLoadPanel", true, false) != null:
 		await _finish("Project Config/Save/Load fallback opened over the native %s modal" % command)
 		return
-	if player.is_backlog_open or player.backlog_panel != null:
+	if player.find_child("BacklogPanel", true, false) != null:
 		await _finish("Original Story menus must not stack a Godot backlog")
 		return
 	# Let the native opener finish activation and flush input before tapping.
@@ -166,3 +166,6 @@ func _finish(error: String, command: String = "", page: String = "") -> void:
 		return
 	print("PASS Story alternate %s entry uses one original HostWindow command and shows %s without fallback overlay" % [command, page])
 	quit(0)
+
+func _has_replacement_settings() -> bool:
+	return player.find_child("ConfigModal", true, false) != null or player.find_child("VoiceDetailsPanel", true, false) != null

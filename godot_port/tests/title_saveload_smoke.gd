@@ -148,40 +148,7 @@ func _run() -> void:
 		await _finish(1)
 		return
 
-	print("[3/6] Testing Save/Load Modal & Multi-slot Pagination ...")
-	# Verify the project fallback's pagination and storage helper; original
-	# Story Save/Load windows are verified by the native routing smoke.
-	player.story_window_compositor_active = false
-	player._open_save_load_modal("save")
-	if not player.is_save_load_open or not player.save_load_panel.visible:
-		printerr("FAIL Save modal did not open")
-		await _finish(1)
-		return
-
-	# Test pagination
-	player._select_save_load_page(1) # Page 1: slots 1-10
-	print("  Page 1 active, slot count displayed: %d" % player.save_load_grid.get_child_count())
-	if player.save_load_grid.get_child_count() != 10:
-		printerr("FAIL Expected 10 slots on page 1, got %d" % player.save_load_grid.get_child_count())
-		await _finish(1)
-		return
-
-	player._select_save_load_page(2) # Page 2: slots 11-20
-	print("  Page 2 active, slot count displayed: %d" % player.save_load_grid.get_child_count())
-	if player.save_load_grid.get_child_count() != 10:
-		printerr("FAIL Expected 10 slots on page 2, got %d" % player.save_load_grid.get_child_count())
-		await _finish(1)
-		return
-
-	player._select_save_load_page(0) # Page 0: Quick save
-	print("  Page 0 active, slot count displayed: %d" % player.save_load_grid.get_child_count())
-	if player.save_load_grid.get_child_count() != 1:
-		printerr("FAIL Expected 1 slot on page 0, got %d" % player.save_load_grid.get_child_count())
-		await _finish(1)
-		return
-
-	print("[4/6] Saving to Slot 3 and verifying slot metadata & thumbnail ...")
-	player._select_save_load_page(1)
+	print("[3/6] Saving to Slot 3 without an alternate UI ...")
 	var ok_save = player.save_to_slot(3)
 	if not ok_save:
 		printerr("FAIL save_to_slot(3) failed")
@@ -199,9 +166,7 @@ func _run() -> void:
 		return
 
 	var info3: Dictionary = player.get_slot_info(3)
-	print("  Slot 3 Info: exists=%s, timestamp='%s', comment='%s', has_thumbnail=%s" % [
-		info3["exists"], info3["timestamp"], info3["comment"], info3["thumbnail"] != null
-	])
+	print("  Slot 3 metadata present: %s" % info3["exists"])
 	if not info3["exists"]:
 		printerr("FAIL Slot 3 reported non-existent after save")
 		await _finish(1)
@@ -212,12 +177,6 @@ func _run() -> void:
 		return
 	if info3["thumbnail"] == null:
 		printerr("FAIL Slot 3 thumbnail is null")
-		await _finish(1)
-		return
-
-	player._close_save_load_modal()
-	if player.is_save_load_open or player.save_load_panel.visible:
-		printerr("FAIL Save modal did not close")
 		await _finish(1)
 		return
 
@@ -404,7 +363,7 @@ func _run() -> void:
 		var native_stack_after_click: Array[String] = []
 		for stack_frame: Variant in player.vm.call_stack:
 			native_stack_after_click.append(str(stack_frame.name))
-		printerr("FAIL Selecting native Save003 must show original CSX ID_PAGE_CONFIRM with interactive ID_YES/ID_NO (active_window=%s page=%s yes=%s no=%s title=%s custom_modal=%s stack=%s vm_error='%s' host_error='%s')" % [str(native_confirm_window.get_instance_id()) if native_confirm_window != null else "null", str(native_confirm_page), str(native_confirm_yes_button), str(native_confirm_no_button), str(player.is_title_mode), str(player.confirm_panel.is_visible_in_tree()), str(native_stack_after_click), player.vm.last_error, player.host.last_error])
+		printerr("FAIL Selecting native Save003 must show original CSX ID_PAGE_CONFIRM with interactive ID_YES/ID_NO (active_window=%s page=%s yes=%s no=%s title=%s custom_modal=%s stack=%s vm_error='%s' host_error='%s')" % [str(native_confirm_window.get_instance_id()) if native_confirm_window != null else "null", str(native_confirm_page), str(native_confirm_yes_button), str(native_confirm_no_button), str(player.is_title_mode), str(player.find_child("ConfirmModal", true, false) != null), str(native_stack_after_click), player.vm.last_error, player.host.last_error])
 		await _finish(1)
 		return
 	_click(native_confirm_no_button)
@@ -438,28 +397,10 @@ func _run() -> void:
 		printerr("FAIL Could not re-create interrupted slot commit for backup recovery test")
 		await _finish(1)
 		return
-	player._open_save_load_modal("load")
-	player._select_save_load_page(1)
-	var slot_card: TextureButton
-	for frame in range(120):
-		await process_frame
-		slot_card = player.save_load_grid.get_node_or_null("SlotCard_03")
-		if player.is_save_load_open and slot_card != null and slot_card.is_visible_in_tree():
-			break
-	if not player.is_save_load_open or slot_card == null or not slot_card.is_visible_in_tree():
-		printerr("FAIL Explicit project Save/Load modal must display recoverable slot 3")
+	if not player.load_from_slot(3):
+		printerr("FAIL Direct isolated backup restore must recover Slot 3")
 		await _finish(1)
 		return
-	if not player.save_load_box.get_global_rect().get_center().is_equal_approx(root.get_visible_rect().get_center()):
-		printerr("FAIL Project Save/Load modal panel must be centered")
-		await _finish(1)
-		return
-	_click(slot_card)
-	if not player.confirm_panel.is_visible_in_tree():
-		printerr("FAIL Choosing a saved slot must show the load confirmation")
-		await _finish(1)
-		return
-	_click(player.confirm_panel.find_child("ID_YES", true, false))
 
 	if player.is_title_mode or player.title_panel.visible:
 		printerr("FAIL Loading save did not exit title mode")

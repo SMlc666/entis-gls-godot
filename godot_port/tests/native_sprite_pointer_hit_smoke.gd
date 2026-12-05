@@ -41,9 +41,6 @@ func _new_probe(host: Host) -> Array:
 	viewport.add_child(player)
 	player.host = host
 	player.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	player.confirm_panel = PanelContainer.new()
-	player.confirm_panel.hide()
-	player.add_child(player.confirm_panel)
 	return [viewport, player]
 
 

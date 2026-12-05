@@ -103,10 +103,14 @@ var current_env_se: String = ""
 var auto_advance: bool = false
 var advance_requested: bool = false
 var advance_ticks: int = 0
+# A physical left press claimed by the Story surface as semantic advance.
+# Only its original Hitret edge poll filters this source; modal/choice and
+# authored keyboard mappings continue to use their unmodified input paths.
+var story_advance_owns_left_press := false
 var skip_input_pending: bool = false
-var _native_modal_cancel_owner: int = -1
-var _native_modal_cancel_frame: WeakRef
-var _native_modal_cancel_index := -1
+var _scoped_input_press_owner: int = -1
+var _scoped_input_press_frame: WeakRef
+var _scoped_input_press_index := -1
 var advance_query_count: int = 0
 # -1 is a legacy wait with no known HostWindow owner.
 var _input_wait_window_id: int = -1
@@ -634,9 +638,11 @@ class HostInputFilter extends RefCounted:
 				return Input.is_mouse_button_pressed(int(assignment.get("key", 0)))
 		return false
 
-	func _is_button_pressed(key: int) -> bool:
+	func _is_button_pressed(key: int, omit_left_pointer: bool = false) -> bool:
 		var mappings: Array = input_assignments.get("button:%d" % key, [])
 		for assignment: Dictionary in mappings:
+			if omit_left_pointer and assignment.get("device") == "mouse" and assignment.get("key") == MOUSE_BUTTON_LEFT:
+				continue
 			if _is_assignment_pressed(assignment):
 				return true
 		return false
@@ -684,14 +690,14 @@ class HostInputFilter extends RefCounted:
 			return target_window.get_instance_id()
 		return -1
 
-	func get_joy_button_pushed(key: int, _dev: int = 0, during_activation: bool = false, window_id: int = -1) -> int:
+	func get_joy_button_pushed(key: int, _dev: int = 0, during_activation: bool = false, window_id: int = -1, omit_left_pointer: bool = false) -> int:
 		if host != null:
 			var dispatch_window_id := window_id if window_id != -1 else _native_dispatch_window_id()
 			var host_result := host.poll_advance_button(key, during_activation, dispatch_window_id)
 			if host_result != 0:
-				joy_buttons[key] = _is_button_pressed(key)
+				joy_buttons[key] = _is_button_pressed(key, omit_left_pointer)
 				return host_result
-		var pressed := _is_button_pressed(key)
+		var pressed := _is_button_pressed(key, omit_left_pointer)
 		var was_pressed := bool(joy_buttons.get(key, false))
 		joy_buttons[key] = pressed
 		# Entis exposes a press count here, not a CSX Boolean. Original code
@@ -1035,9 +1041,23 @@ class HostResourceManager extends RefCounted:
 						"buttons": [],
 						"scroll_bars": [],
 						"images": [],
-						"static_texts": []
+						"static_texts": [],
+						"objects": [],
 					}
 					skin_pages[current_page["id"]] = current_page
+				elif nname == "object" and current_page.get("id", "") in ["ID_PAGE_LOAD", "ID_PAGE_SAVE"]:
+					# These two authored forms embed nine copies of one known slot page.
+					# Do not interpret other kinds of object as recursive form references.
+					if attrs.get("style", "") == "ID_PAGE_SAVE_INDEX":
+						if current_page["objects"].size() >= 9:
+							host.last_error = "存读档表单包含过多的存档卡片。"
+							return false
+						current_page["objects"].append({
+							"id": attrs.get("id", ""),
+							"style": attrs["style"],
+							"x": attrs.get("x", ""),
+							"y": attrs.get("y", ""),
+						})
 				elif nname == "button" and not current_page.is_empty():
 					current_page["buttons"].append({
 						"id": attrs.get("id", ""),
@@ -1304,7 +1324,17 @@ class HostResourceManager extends RefCounted:
 				if not column_info.is_empty():
 					bar_sprite.fields["scroll_%s_column" % state_name] = column_info["texture"]
 			bar_sprite.position = Vector2i(bar.get("x", 0), bar.get("y", 0))
-			bar_sprite.size = Vector2i(bar.get("width", 0), bar.get("height", 0))
+			var form_width := int(bar.get("width", 0))
+			var form_height := int(bar.get("height", 0))
+			if bar_sprite.fields["scroll_axis"] == "vert" and form_width > 0 and form_height == 0:
+				# One-dimensional authored bars specify travel along their axis as
+				# width, including vertical bars. Resolve the cross-axis thickness
+				# from the normal skin before Godot lays out the hit and paint rects.
+				form_height = form_width
+				var column := bar_sprite.fields.get("scroll_normal_column") as Texture2D
+				var knob := bar_sprite.fields.get("scroll_normal_bar") as Texture2D
+				form_width = maxi(column.get_width() if column != null else 0, knob.get_width() if knob != null else 0)
+			bar_sprite.size = Vector2i(form_width, form_height)
 			bar_sprite.is_visible = true
 			bar_sprite.form_resources = self
 			parent_sprite.add_sprite(buttons.size() + bar_index, bar_sprite)
@@ -1318,25 +1348,51 @@ class HostResourceManager extends RefCounted:
 			text_sprite.text_content = item["text"]
 			parent_sprite.add_sprite(buttons.size() + 1, text_sprite)
 
-		if page_id in ["ID_PAGE_LOAD", "ID_PAGE_SAVE"] and not _create_save_slot_pages(parent_sprite):
+		if page_id in ["ID_PAGE_LOAD", "ID_PAGE_SAVE"] and not _create_save_slot_pages(parent_sprite, page):
 			return 0
 		parent_sprite.refresh_command_ids()
 
 		return 1
 
-	func _create_save_slot_pages(parent_sprite: HostSprite) -> bool:
-		if not skin_pages.has("ID_PAGE_SAVE_INDEX"):
+	func _create_save_slot_pages(parent_sprite: HostSprite, page: Dictionary) -> bool:
+		const SLOT_STYLE := "ID_PAGE_SAVE_INDEX"
+		var objects: Array = page.get("objects", [])
+		var template: Dictionary = skin_pages.get(SLOT_STYLE, {})
+		var template_size := Vector2i(template.get("width", 0), template.get("height", 0))
+		if objects.size() != 9 or template_size.x <= 0 or template_size.y <= 0:
 			if host != null:
-				host.last_error = "frame.noa 缺少存档卡片模板 ID_PAGE_SAVE_INDEX。"
+				host.last_error = "frame.noa 缺少完整的原版存档卡片定义。"
 			return false
-		for slot_index in range(1, 10):
-			var slot_page := HostSprite.new(0, host)
-			slot_page.fields["form_item_id"] = "ID_SELECT%02d" % slot_index
-			slot_page.position = Vector2i(87 + ((slot_index - 1) % 3) * 224, 31 + int((slot_index - 1) / 3) * 174)
-			slot_page.is_visible = true
-			if create_form_page(slot_page, "ID_PAGE_SAVE_INDEX") != 1:
+		var valid_ids: Array[String] = []
+		for index in range(1, 10):
+			valid_ids.append("ID_SELECT%02d" % index)
+		var seen := {}
+		var positions: Array[Vector2i] = []
+		var page_size := Vector2i(page.get("width", 0), page.get("height", 0))
+		for object: Dictionary in objects:
+			var id := str(object.get("id", ""))
+			var x := str(object.get("x", ""))
+			var y := str(object.get("y", ""))
+			if object.get("style") != SLOT_STYLE or not id in valid_ids or seen.has(id) or not x.is_valid_int() or not y.is_valid_int():
+				if host != null:
+					host.last_error = "frame.noa 的原版存档卡片存在无效引用。"
 				return false
-			parent_sprite.add_sprite(10 + slot_index, slot_page)
+			# Check in int64 before constructing Vector2i to avoid wraparound.
+			if int(x) < 0 or int(y) < 0 or int(x) > page_size.x - template_size.x or int(y) > page_size.y - template_size.y:
+				if host != null:
+					host.last_error = "frame.noa 的原版存档卡片超出表单边界。"
+				return false
+			positions.append(Vector2i(int(x), int(y)))
+			seen[id] = true
+		for index in range(objects.size()):
+			var slot_page := HostSprite.new(0, host)
+			slot_page.fields["form_item_id"] = objects[index]["id"]
+			slot_page.position = positions[index]
+			slot_page.is_visible = true
+			# The known slot template cannot recurse into Save or Load.
+			if create_form_page(slot_page, SLOT_STYLE) != 1:
+				return false
+			parent_sprite.add_sprite(11 + index, slot_page)
 		return true
 
 	func _set_form_texture(sprite: HostSprite, resource_id: String, prepared: Dictionary = {}) -> bool:
@@ -3212,38 +3268,40 @@ class HostFile extends RefCounted:
 		return 0
 
 
-func queue_native_modal_cancel(window_id: int, modal_frame: RefCounted, index: int) -> void:
-	if runtime_shutdown or window_id == -1 or modal_frame == null or index < 0:
+## One native input edge leased to an exact window, CSX frame and filter index.
+## begin_command_scope clears it before a new owner can read it.
+func queue_scoped_input_press(window_id: int, frame: RefCounted, index: int) -> void:
+	if runtime_shutdown or window_id == -1 or frame == null or index < 0:
 		return
-	_native_modal_cancel_owner = window_id
-	_native_modal_cancel_frame = weakref(modal_frame)
-	_native_modal_cancel_index = index
+	_scoped_input_press_owner = window_id
+	_scoped_input_press_frame = weakref(frame)
+	_scoped_input_press_index = index
 	if is_waiting_input and (_input_wait_window_id == -1 or _input_wait_window_id == window_id):
 		is_waiting_input = false
 
 
-func has_pending_native_modal_cancel() -> bool:
-	return _native_modal_cancel_frame != null
+func has_pending_scoped_input_press() -> bool:
+	return _scoped_input_press_frame != null
 
 
-func clear_native_modal_cancel() -> void:
-	_native_modal_cancel_owner = -1
-	_native_modal_cancel_frame = null
-	_native_modal_cancel_index = -1
+func clear_scoped_input_press() -> void:
+	_scoped_input_press_owner = -1
+	_scoped_input_press_frame = null
+	_scoped_input_press_index = -1
 
 
 # Scoped to both the original frame and exact device query. Raw input.xml
 # indexes and regular advance/skip latches are unaffected.
-func consume_native_modal_cancel(window_id: int, modal_frame: RefCounted, index: int) -> bool:
-	if _native_modal_cancel_frame == null:
+func consume_scoped_input_press(window_id: int, frame: RefCounted, index: int) -> bool:
+	if _scoped_input_press_frame == null:
 		return false
-	var expected: Variant = _native_modal_cancel_frame.get_ref()
+	var expected: Variant = _scoped_input_press_frame.get_ref()
 	if expected == null:
-		clear_native_modal_cancel()
+		clear_scoped_input_press()
 		return false
-	if window_id != _native_modal_cancel_owner or expected != modal_frame or index != _native_modal_cancel_index:
+	if window_id != _scoped_input_press_owner or expected != frame or index != _scoped_input_press_index:
 		return false
-	clear_native_modal_cancel()
+	clear_scoped_input_press()
 	return true
 
 
@@ -3383,7 +3441,7 @@ func begin_command_scope(context_id: String) -> int:
 	if runtime_shutdown:
 		return -1
 	var scope := _command_events.begin_scope(context_id)
-	clear_native_modal_cancel()
+	clear_scoped_input_press()
 	native_command_dispatch_windows.clear()
 	clear_command_cursor_override()
 	command_overflow_reported = false
@@ -4590,6 +4648,10 @@ func call_host_function(func_name: String, args: Array, vm: RefCounted) -> Dicti
 				pending_confirmation_active = true
 				pending_confirmation_prompt = str(args[0]) if not args.is_empty() else "确定要继续吗？"
 				return {"handled": true, "deferred": true}
+			# The normal frontend resolves Confirm in the original game's CSX.
+			# A missing external provider is neither consent nor a VM wait.
+			if get_signal_connection_list("confirmation_requested").is_empty():
+				report_unsupported("external Confirm without an authored CSX function or explicit provider")
 			return {"handled": true, "result": 0}
 		"PlayBgm", "RestartBgm", "ScRestartBgm", "ScPlayBgm":
 			if args.size() > 0:

@@ -22,6 +22,7 @@ func _initialize() -> void:
 func _run() -> void:
 	_test_scene_transition("Sleep")
 	_test_scene_transition("Confirm")
+	_test_missing_confirmation_provider()
 	_test_top_level_completion()
 	await _test_terminal_startup()
 	if failures != 0:
@@ -37,12 +38,10 @@ func _test_scene_transition(wait_function: String) -> void:
 	var vm := VM.new(host)
 	player.host = host
 	player.vm = vm
-	player.confirm_panel = PanelContainer.new()
-	player.confirm_panel.visible = false
-	player.add_child(player.confirm_panel)
-	player.confirm_label = Label.new()
-	player.confirm_panel.add_child(player.confirm_label)
-	host.confirmation_requested.connect(player._on_host_confirmation_requested)
+	# An explicit test provider verifies deferred entry cleanup without any
+	# project-drawn confirmation or production signal binding.
+	var offered: Array[String] = []
+	host.confirmation_requested.connect(func(prompt: String) -> void: offered.append(prompt))
 
 	var image := PackedByteArray()
 	_append_integer(image, 600_000)
@@ -66,16 +65,27 @@ func _test_scene_transition(wait_function: String) -> void:
 	if wait_function == "Sleep":
 		_expect(vm.cooperative_sleep_deadline_usec > Time.get_ticks_usec(), "Sleep fixture must leave an unexpired deadline")
 	else:
-		_expect(vm.awaiting_host_confirmation and host.pending_confirmation_active and player.confirm_panel.visible, "Confirm fixture must leave an unanswered prompt")
+		_expect(vm.awaiting_host_confirmation and host.pending_confirmation_active and offered.size() == 1, "An explicit provider must receive an unanswered prompt")
 
 	_expect(player._start_native_title_script(), "Player must be able to replace the previous %s suspension with Title" % wait_function)
 	_expect(vm.cooperative_sleep_deadline_usec == 0 and not vm.cooperative_yield_requested and not vm.awaiting_host_confirmation, "New title must not inherit %s suspension" % wait_function)
-	_expect(not host.pending_confirmation_active and not player.confirm_panel.visible and not host.resolve_confirmation(-1), "Abandoned confirmation must not remain answerable")
+	_expect(not host.pending_confirmation_active and not host.resolve_confirmation(-1), "Abandoned confirmation must not remain answerable")
 	_expect(vm.step() and vm.eval_stack == [73] and vm.step() and vm.is_halted and vm.last_return_value == 73, "Title must advance immediately without a stale return value from %s" % wait_function)
 	_expect(vm.globals_by_name.get("session-marker") == "retained", "Scene transition must preserve session globals")
 	player._shutdown_runtime_session()
-	_expect(not host.confirmation_requested.is_connected(player._on_host_confirmation_requested), "Retired Host must not retain its confirmation listener")
 	player.free()
+
+
+func _test_missing_confirmation_provider() -> void:
+	var host := Host.new("")
+	var vm := VM.new(host)
+	var answer := host.call_host_function("Confirm", ["test only"], vm)
+	_expect(answer.get("handled", false) and answer.get("result", -1) == 0
+		and not answer.get("deferred", false) and not host.pending_confirmation_active
+		and not host.last_error.is_empty(),
+		"An external Confirm without an explicit provider must reject without deferring")
+	vm.shutdown_runtime()
+	host.shutdown_runtime()
 
 
 func _test_top_level_completion() -> void:

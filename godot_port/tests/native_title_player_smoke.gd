@@ -388,7 +388,9 @@ func _run() -> void:
 	if not _require(player.is_title_mode and player.native_appreciation_mode, "Native CSX Appreciation() must start"): return
 	if not _require(native_app_window is CsxHostClass.HostWindow, "Appreciation() must create its native HostWindow"): return
 	if not _require(rec_tab_sprite != null and cg_item_sprite != null, "Native Appreciation() must create original recollection and CG controls"): return
-	if not _require(not player.is_appreciation_open and not player.appreciation_panel.visible, "Native Appreciation() must not show the custom gallery panel"): return
+	if not _require(player.get_node_or_null("AppreciationPanel") == null and player.get_node_or_null("CgFullscreenPanel") == null
+		and not player.has_method("_build_appreciation_ui") and not player.has_method("_build_cg_fullscreen_viewer"),
+		"Native Appreciation() must not allocate or offer a project-built gallery/CG viewer"): return
 	var native_cg_wrapper: Control = player.host_sprite_controls.get(cg_item_sprite.get_instance_id(), null)
 	var native_cg_button: TextureButton = native_cg_wrapper.get_node_or_null("NativeButton") if native_cg_wrapper != null else null
 	if not _require(native_cg_button != null and native_cg_button.texture_normal != null, "Native CG item must render its CSX button texture"): return
