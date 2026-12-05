@@ -135,6 +135,17 @@ void check_eri_and_mio() {
     CHECK(long_image.value.height == 256);
     CHECK(pixels == solid_rgba(65536, 0));
 
+    for (const bool full_chroma : {false, true}) {
+        const auto still = make_dct_still(full_chroma);
+        const auto inspected = inspect_eri(view(still));
+        REQUIRE_OK(inspected.status);
+        CHECK(inspected.value.width == 16 && inspected.value.height == 16);
+        const auto decoded = decode_eri(view(still), {allocate_bytes, &pixels});
+        REQUIRE_OK(decoded.status);
+        CHECK(decoded.value.width == 16 && decoded.value.height == 16);
+        CHECK(pixels == solid_rgba(256, 0));
+    }
+
     for (const auto chunks : {1u, 2u, 7u, 64u}) {
         const auto mio = make_mio(chunks);
         Bytes pcm;

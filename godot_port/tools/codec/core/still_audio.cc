@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "still_audio.h"
+#include "mei_frame.h"
 #include "pcm_output.h"
 #include "vendor/arc_memory.h"
 
@@ -10,6 +11,7 @@
 #include "res/audio.h"
 #include "res/image.h"
 
+#include <cstring>
 #include <new>
 
 namespace yzk::codec {
@@ -17,15 +19,35 @@ namespace yzk::codec {
 Result<EriDecodeShape> decode_eri(ByteView input, AllocateOutput output) noexcept try {
     if (!output.call)
         return {{}, {ErrorCode::invalid_input, "ERI output destination is missing."}};
-    const auto preflight = inspect_eri(input);
+    const auto preflight = detail::inspect_eri_read_plan(input);
     if (!preflight) return {{}, preflight.status};
+    const auto &plan = preflight.value;
+    if (plan.dct_frame_size != 0) {
+        // The plan is tied to this immutable input. A still is an independent
+        // intra image; it does not acquire a movie source or playback state.
+        MeiFrameRecord frame;
+        frame.payload_size = plan.dct_frame_size;
+        frame.chroma = plan.chroma;
+        const auto decoded = decode_mei_first_frame(
+            {input.data + plan.dct_frame_offset, plan.dct_frame_size},
+            plan.shape.width, plan.shape.height, frame);
+        if (!decoded) return {{}, decoded.status};
+        const auto bytes = plan.shape.width * plan.shape.height * 4;
+        if (decoded.value.rgba.size() != bytes)
+            return {{}, {ErrorCode::internal_error, "Decoded ERI DCT raster size differs from its preflight."}};
+        auto *destination = output.call(output.state, bytes);
+        if (!destination)
+            return {{}, {ErrorCode::sink_rejected, "Cannot access codec output."}};
+        std::memcpy(destination, decoded.value.rgba.data(), bytes);
+        return {plan.shape, {}};
+    }
     au::io::File file("input.eri", vendor::copy_input(input));
     au::dec::entis::EriImageDecoder decoder;
     au::Logger logger;
     logger.mute();
     const au::res::Image image = decoder.decode(logger, file);
     const EriDecodeShape shape{image.width(), image.height()};
-    if (shape.width != preflight.value.width || shape.height != preflight.value.height)
+    if (shape.width != plan.shape.width || shape.height != plan.shape.height)
         return {{}, {ErrorCode::invalid_input, "Decoded ERI dimensions are outside the supported bounds."}};
     auto *destination = output.call(output.state, shape.width * shape.height * 4);
     if (!destination)

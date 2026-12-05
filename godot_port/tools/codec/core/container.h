@@ -86,4 +86,18 @@ Result<EriDecodeShape> inspect_eri(ByteView input) noexcept;
 Result<MioDecodeEstimate> inspect_mio(ByteView input) noexcept;
 Result<MeiIndexMetadata> inspect_mei(ByteView input) noexcept;
 
+namespace detail {
+
+struct EriReadPlan {
+    EriDecodeShape shape;
+    // Nonzero size selects the qualified, independent DCT still payload.
+    std::size_t dct_frame_offset = 0;
+    std::size_t dct_frame_size = 0;
+    MeiChromaSampling chroma = MeiChromaSampling::yuv411;
+};
+
+Result<EriReadPlan> inspect_eri_read_plan(ByteView input) noexcept;
+
+} // namespace detail
+
 } // namespace yzk::codec
