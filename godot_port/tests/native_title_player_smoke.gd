@@ -484,7 +484,11 @@ func _run() -> void:
 	var native_close_wrapper: Control = player.host_sprite_controls.get(native_close_sprite.get_instance_id(), null)
 	var native_close_button: TextureButton = native_close_wrapper.get_node_or_null("NativeButton") if native_close_wrapper != null else null
 	if not _require(native_close_button != null, "Native Appreciation close command must be interactive"): return
-	_click(native_close_button)
+	for pressed in [true, false]:
+		var gallery_cancel := InputEventKey.new()
+		gallery_cancel.keycode = KEY_ESCAPE
+		gallery_cancel.pressed = pressed
+		root.push_input(gallery_cancel)
 	var close_deadline := Time.get_ticks_msec() + 6000
 	while player.native_appreciation_mode and Time.get_ticks_msec() < close_deadline:
 		await process_frame
