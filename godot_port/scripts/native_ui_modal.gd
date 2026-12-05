@@ -34,4 +34,3 @@ static func subtree_has_surface(surface: Variant, sprite: Variant) -> bool:
 			return true
 		surface = surface.parent_sprite
 	return false
-
