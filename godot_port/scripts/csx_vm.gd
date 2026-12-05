@@ -166,7 +166,8 @@ class StackFrame extends RefCounted:
 	var locals: Dictionary = {}
 	var local_order: Array[String] = []
 	var this_obj: Variant = null
-	var catch_target: int = -1
+	var exception_handlers: Array[Dictionary] = []
+	var pending_catch: Dictionary = {}
 	var block_depth: int = 0
 	var block_locals: Array[int] = []
 	var last_new_var_name: String = ""
@@ -1215,8 +1216,14 @@ func step() -> bool:
 				if not _is_valid_instruction_target(catch_addr):
 					last_error = "异常处理目标不是有效指令边界：0x%X" % catch_addr
 					return false
-				if not call_stack.is_empty():
-					call_stack.back().catch_target = catch_addr
+				if call_stack.is_empty() or call_stack.back().block_depth >= MAX_VM_BLOCK_DEPTH:
+					last_error = "CSX 异常作用域无效或超过上限。"
+					return false
+				var frame := call_stack.back() as StackFrame
+				frame.block_locals.append(frame.local_order.size())
+				frame.block_depth += 1
+				frame.exception_handlers.append({"target": catch_addr, "depth": frame.block_depth,
+					"locals": frame.local_order.size(), "stack": eval_stack.size()})
 			else:
 				var formal_args: Array[Dictionary] = []
 				for _a in range(count):
@@ -1228,6 +1235,17 @@ func step() -> bool:
 					formal_args.append({"type": ty, "class": cls, "name": aname})
 					if not last_error.is_empty():
 						return false
+				var owner := call_stack.back() as StackFrame if not call_stack.is_empty() else null
+				if func_name == "@CATCH" and owner != null and not owner.pending_catch.is_empty():
+					if owner.block_depth >= MAX_VM_BLOCK_DEPTH or owner.local_order.size() + count > MAX_VM_LOCALS or count != 2:
+						last_error = "CSX catch 参数或作用域无效。"
+						return false
+					owner.block_locals.append(owner.local_order.size())
+					owner.block_depth += 1
+					owner.add_local(formal_args[0]["name"], owner.pending_catch["code"])
+					owner.add_local(formal_args[1]["name"], owner.pending_catch["message"])
+					owner.pending_catch.clear()
+					return true
 				var is_inner_block: bool = (pending_return_ip < 0 and not call_stack.is_empty() and func_name.is_empty())
 				if is_inner_block:
 					var cur_frame: StackFrame = call_stack.back()
@@ -1268,6 +1286,8 @@ func step() -> bool:
 			if not call_stack.is_empty():
 				var cur_frame: StackFrame = call_stack.back()
 				if cur_frame.block_depth > 0:
+					if not cur_frame.exception_handlers.is_empty() and cur_frame.exception_handlers.back()["depth"] == cur_frame.block_depth:
+						cur_frame.exception_handlers.pop_back()
 					cur_frame.block_depth -= 1
 					var prev_count: int = cur_frame.block_locals.pop_back() if not cur_frame.block_locals.is_empty() else 0
 					while cur_frame.local_order.size() > prev_count:
@@ -1308,8 +1328,7 @@ func step() -> bool:
 			var mode := _read_u8()
 			var argc := _read_s32()
 			var func_name := _read_string()
-			if mode == 0:
-				_read_u16() # throw marker
+			var exception_code := _read_u16() if mode == 0 else 0
 			if not last_error.is_empty():
 				return false
 			if argc < 0 or argc > MAX_VM_CALL_ARGUMENTS:
@@ -1321,6 +1340,12 @@ func step() -> bool:
 			var args: Array = []
 			for _i in range(argc):
 				args.push_front(eval_stack.pop_back())
+
+			if mode == 0:
+				if func_name != "@CATCH" or argc > 1:
+					last_error = "不支持的 CSX throw 形式: %s (%d)" % [func_name, argc]
+					return false
+				return _throw_script_exception(exception_code, str(resolve_value(args[0])) if argc == 1 else "")
 
 			if mode == 2: # member call: receiver is args[0]
 				if args.is_empty():
@@ -3116,6 +3141,33 @@ func _require_eval_stack(count: int, operation: String) -> bool:
 		last_error = "%s 指令求值栈不足（需要 %d，实际 %d）。" % [operation, count, eval_stack.size()]
 		return false
 	return true
+
+
+## Throw unwinds the VM's own continuations, not the Godot scene. The try
+## record owns its stack and lexical boundaries (including nested tries).
+func _throw_script_exception(code: int, message: String) -> bool:
+	for index in range(call_stack.size() - 1, -1, -1):
+		var owner := call_stack[index] as StackFrame
+		if owner.exception_handlers.is_empty():
+			continue
+		var handler: Dictionary = owner.exception_handlers.back()
+		if eval_stack.size() < int(handler["stack"]):
+			last_error = "CSX throw 损坏了调用方求值栈。"
+			return false
+		owner.exception_handlers.pop_back()
+		call_stack.resize(index + 1)
+		eval_stack.resize(handler["stack"])
+		owner.block_depth = handler["depth"]
+		owner.block_locals.resize(owner.block_depth)
+		while owner.local_order.size() > int(handler["locals"]):
+			owner.locals.erase(owner.local_order.pop_back())
+		owner.pending_catch = {"code": code, "message": message}
+		pending_return_ip = -1
+		pending_call_args.clear()
+		ip = handler["target"]
+		return true
+	last_error = "未捕获的 CSX 异常 %d: %s" % [code, message]
+	return false
 
 
 func _is_valid_instruction_target(target: int) -> bool:

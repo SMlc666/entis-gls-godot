@@ -77,7 +77,7 @@ func _test_history() -> void:
 		return int(bar.fields["scroll_vert_pos"]) == 0 and _current_rows() != previous),
 		"Dragging the authored thumb to the rail end must reach oldest rendered History")
 	# Open through each actual shortcut, as well as the authored form button.
-	for shortcut: String in ["wheel", "page_up"]:
+	for shortcut: String in ["wheel", "authored_h"]:
 		_tap(KEY_ESCAPE)
 		if not _expect(await _wait(_story_ready), "Closing native History must return to Story"):
 			return
@@ -86,7 +86,7 @@ func _test_history() -> void:
 			_motion_at(outside)
 			_button_at(outside, MOUSE_BUTTON_WHEEL_UP, true)
 		else:
-			_tap(KEY_PAGEUP)
+			_tap(KEY_H)
 		if not _expect(await _wait_page(HISTORY, "ID_PAGE_HISTORY") != null,
 			"Story %s must open authored History with no Godot replacement" % shortcut):
 			return
