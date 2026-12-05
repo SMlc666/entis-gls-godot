@@ -5,6 +5,7 @@ const Host = preload("res://scripts/csx_host.gd")
 
 class FixturePlayer extends "res://scripts/adv_player.gd":
 	var displayed: Dictionary = {}
+	var compare_alpha := false
 	var order: Array[int] = []
 
 	func _ready() -> void:
@@ -24,11 +25,11 @@ class FixturePlayer extends "res://scripts/adv_player.gd":
 	func _show_mei_frame(rgba: PackedByteArray, width: int, height: int, frame_index: int) -> void:
 		super._show_mei_frame(rgba, width, height, frame_index)
 		if mei_movie_image != null and mei_movie_displayed_index == frame_index:
-			var rgb := mei_movie_image.duplicate() as Image
-			rgb.convert(Image.FORMAT_RGB8)
+			var pixels := mei_movie_image.duplicate() as Image
+			pixels.convert(Image.FORMAT_RGBA8 if compare_alpha else Image.FORMAT_RGB8)
 			var hash := HashingContext.new()
 			hash.start(HashingContext.HASH_SHA256)
-			hash.update(rgb.get_data())
+			hash.update(pixels.get_data())
 			displayed[frame_index] = hash.finish().hex_encode()
 			if order.is_empty() or order.back() != frame_index:
 				order.append(frame_index)

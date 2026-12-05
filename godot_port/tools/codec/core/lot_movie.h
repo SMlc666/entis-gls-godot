@@ -40,7 +40,7 @@ MemoryQuote quote_for_owned_index(std::size_t source_size, std::size_t source_ca
 // need separate owner reservations.
 class LotMovie {
 public:
-    static constexpr std::size_t kMaxDimension = 256;
+    static constexpr std::size_t kMaxDimension = 512;
     static constexpr std::size_t kMaxEncodedBytes = 2U * 1024U * 1024U;
     static constexpr std::uint64_t kMaxWorkingBytes = 32ULL * 1024ULL * 1024ULL;
 

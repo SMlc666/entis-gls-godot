@@ -24,10 +24,10 @@ const Bytes &prediction(const research::LotMixedPicture &frame) {
     return frame.reference_rgba.empty() ? frame.rgba : frame.reference_rgba;
 }
 
-bool emit_rgb(const Bytes &rgba, std::size_t size) {
+bool emit_pixels(const Bytes &rgba, std::size_t size, bool alpha) {
     if (rgba.size() != size) return false;
     for (std::size_t offset = 0; offset < size; offset += 4)
-        std::cout.write(reinterpret_cast<const char *>(rgba.data() + offset), 3);
+        std::cout.write(reinterpret_cast<const char *>(rgba.data() + offset), alpha ? 4 : 3);
     return static_cast<bool>(std::cout);
 }
 
@@ -152,8 +152,8 @@ int main(int argc, char **argv) {
         return result;
     };
     auto first = decode(0);
-    if (!first || !emit_rgb(first.value.rgba, surface_bytes)
-        || !emit_rgb(prediction(first.value), surface_bytes)) return 1;
+    if (!first || !emit_pixels(first.value.rgba, surface_bytes, movie.video_has_alpha)
+        || !emit_pixels(prediction(first.value), surface_bytes, movie.video_has_alpha)) return 1;
     Bytes previous = first.value.reference_rgba.empty()
         ? std::move(first.value.rgba) : std::move(first.value.reference_rgba);
     first = {};
@@ -166,11 +166,11 @@ int main(int argc, char **argv) {
             const auto between = decode(b, view(previous), view(prediction(next.value)));
             // The sequential SDK exposes the displayed B surface in both
             // slots: a B picture never becomes an anchor.
-            if (!between || !emit_rgb(between.value.rgba, surface_bytes)
-                || !emit_rgb(between.value.rgba, surface_bytes)) return 1;
+            if (!between || !emit_pixels(between.value.rgba, surface_bytes, movie.video_has_alpha)
+                || !emit_pixels(between.value.rgba, surface_bytes, movie.video_has_alpha)) return 1;
         }
-        if (!emit_rgb(next.value.rgba, surface_bytes)
-            || !emit_rgb(prediction(next.value), surface_bytes)) return 1;
+        if (!emit_pixels(next.value.rgba, surface_bytes, movie.video_has_alpha)
+            || !emit_pixels(prediction(next.value), surface_bytes, movie.video_has_alpha)) return 1;
         previous = next.value.reference_rgba.empty()
             ? std::move(next.value.rgba) : std::move(next.value.reference_rgba);
         anchor = i;

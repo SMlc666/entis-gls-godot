@@ -108,14 +108,16 @@ struct Tile { std::size_t plane, x, y; };
 Tile lot_tile(std::size_t block, bool full) {
     if (full || block < 4)
         return {block / 4, block % 2, (block % 4) / 2};
-    return {block-3, 0, 0};
+    if (block < 6) return {block - 3, 0, 0};
+    const size_t a = block - 6;
+    return {3, a % 2, a / 2};
 }
 
 } // namespace
 
 Result<LotIResult> decode_lot_i(ByteView payload, std::size_t width,
-    std::size_t height, MeiChromaSampling chroma, bool keep_signed_planes) noexcept try {
-    const auto blocks = mei_blocks_per_macroblock(chroma);
+    std::size_t height, MeiChromaSampling chroma, bool keep_signed_planes, bool has_alpha) noexcept try {
+    const auto blocks = mei_blocks_per_macroblock(chroma, has_alpha);
     if (!payload.data || payload.size < 4 || payload.size > 2U*1024U*1024U
         || (payload.data[1] & 3U) != 0 || width == 0 || width > 1024
         || height == 0 || height > 1024 || blocks == 0)
@@ -129,9 +131,10 @@ Result<LotIResult> decode_lot_i(ByteView payload, std::size_t width,
     const auto samples = out.columns*out.rows*blocks*64;
     // RGB and trace are intentionally owned by the witness. The codec's
     // default path will never allocate these arrays for a user movie.
+    const size_t pixel_bytes = has_alpha ? 4 : 3;
     const auto trace_and_output = samples*(1 + (keep_signed_planes ? sizeof(Sample) : 0))
-        + width*height*3;
-    const auto cache_and_metadata = (out.columns+1)*6*sizeof(Edge)
+        + width*height*pixel_bytes;
+    const auto cache_and_metadata = (out.columns+1)*(has_alpha ? 8 : 6)*sizeof(Edge)
         + out.columns*out.rows*2 + 64U*1024U; // Entropy, fixed work planes, and headers.
     if (payload.size + trace_and_output + cache_and_metadata > 16U*1024U*1024U)
         return {{},{ErrorCode::exhausted,"LOT reference fixture exceeds its working-set budget."}};
@@ -146,27 +149,31 @@ Result<LotIResult> decode_lot_i(ByteView payload, std::size_t width,
         || coefficients.size()!=samples)
         return {{},{ErrorCode::invalid_input,"LOT reference coefficient decode failed."}};
 
-    std::array<std::vector<Edge>,3> vert;
-    for (std::size_t plane=0;plane<3;plane++)
-        vert[plane].resize(out.columns*(full || plane==0 ? 2 : 1));
+    const auto full_rate = [full](size_t plane) { return full || plane == 0 || plane == 3; };
+    const auto unsigned_intra = [](size_t plane) { return plane == 0 || plane == 3; };
+    std::array<std::vector<Edge>,4> vert;
+    for (size_t plane = 0; plane < (has_alpha ? 4U : 3U); ++plane)
+        vert[plane].resize(out.columns*(full_rate(plane) ? 2 : 1));
     if (keep_signed_planes) out.signed_planes.reserve(samples);
-    out.rgb.resize(width*height*3);
+    auto &pixels = has_alpha ? out.rgba : out.rgb;
+    pixels.resize(width*height*pixel_bytes);
     for (std::size_t y=0;y<out.rows;y++) {
-        std::array<std::array<Edge,2>,3> horizontal{};
+        std::array<std::array<Edge,2>,4> horizontal{};
         for (std::size_t x=0;x<out.columns;x++) {
-            std::array<std::array<std::int8_t,64>,12> raster{};
+            std::array<std::array<std::int8_t,64>,16> raster{};
             const auto index=y*out.columns+x;
             for (std::size_t b=0;b<blocks;b++) {
                 const Tile tile=lot_tile(b,full);
                 auto &width_state=horizontal[tile.plane][tile.y];
-                auto &height_state=vert[tile.plane][x*(full || tile.plane==0 ? 2 : 1)+tile.x];
+                auto &height_state=vert[tile.plane][x*(full_rate(tile.plane) ? 2 : 1)+tile.x];
                 Plane spectrum{};
-                const auto q=tile.plane==0 ? 0U : 1U;
+                const auto q=unsigned_intra(tile.plane) ? 0U : 1U;
                 for (std::size_t k=0;k<64;k++) {
                     const auto coefficient=coefficients[(index*64+k)*blocks+b];
                     const auto quantizer=quantization[q*64+k];
                     const auto operation=operations[index*2+q];
-                    spectrum[kLotZigZag[k]] = full
+                    // Only the original six-tile RGB layout uses the fast quantizer.
+                    spectrum[kLotZigZag[k]] = blocks != 6
                         ? yzk::mei_legacy::dequantize_general(coefficient,quantizer,operation)
                         : yzk::mei_legacy::dequantize(coefficient,quantizer,operation);
                 }
@@ -176,7 +183,7 @@ Result<LotIResult> decode_lot_i(ByteView payload, std::size_t width,
                 if (keep_signed_planes)
                     out.signed_planes.insert(out.signed_planes.end(),spectrum.begin(),spectrum.end());
                 for (std::size_t k=0;k<64;k++)
-                    raster[b][k] = tile.plane==0 ? yzk::wrap_s8(mei_clamp_byte(spectrum[k]))
+                    raster[b][k] = unsigned_intra(tile.plane) ? yzk::wrap_s8(mei_clamp_byte(spectrum[k]))
                         : static_cast<std::int8_t>(std::clamp<int>(spectrum[k],-128,127));
             }
             if (x==0 || y==0) continue;
@@ -187,10 +194,12 @@ Result<LotIResult> decode_lot_i(ByteView payload, std::size_t width,
                     const int u=full ? raster[4+block][pos] : yzk::mei_legacy::upsample_chroma(raster[4],i,j);
                     const int v=full ? raster[8+block][pos] : yzk::mei_legacy::upsample_chroma(raster[5],i,j);
                     const auto rgb=yzk::mei_legacy::convert_rgb(luma,u,v);
-                    const auto dest=(((y-1)*16+j)*width+(x-1)*16+i)*3;
-                    out.rgb[dest]=mei_clamp_byte(rgb.red);
-                    out.rgb[dest+1]=mei_clamp_byte(rgb.green);
-                    out.rgb[dest+2]=mei_clamp_byte(rgb.blue);
+                    const auto dest=(((y-1)*16+j)*width+(x-1)*16+i)*pixel_bytes;
+                    pixels[dest]=mei_clamp_byte(rgb.red);
+                    pixels[dest+1]=mei_clamp_byte(rgb.green);
+                    pixels[dest+2]=mei_clamp_byte(rgb.blue);
+                    if (has_alpha)
+                        pixels[dest+3]=static_cast<std::uint8_t>(raster[(full ? 12 : 6)+block][pos]);
                 }
         }
     }

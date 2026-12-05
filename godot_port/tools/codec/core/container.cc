@@ -515,8 +515,8 @@ bool validate_mei_size(
     if (lot_research) {
         transformation = kLotEri;
         video_profile = MeiVideoProfile::lapped_intra;
-        if (format != kRgbImage || bits_per_pixel != 32) {
-            error = "LOT research qualifies RGB32.";
+        if ((format != kRgbImage && format != kRgbaImage) || bits_per_pixel != 32) {
+            error = "LOT research requires RGB32 or RGBA32.";
             return false;
         }
         if (sound_info) {
@@ -554,9 +554,8 @@ bool validate_mei_size(
         return false;
     }
 #if defined(YZK_CODEC_LOT_REFERENCE) || defined(YZK_CODEC_LOT_CORE_API)
-    if (lot_research && (width_signed <= 0 || height_signed >= 0 || width > 1024 || height > 1024
-        || (width % 16) != 0 || (height % 16) != 0)) {
-        error = "LOT research requires a bounded, top-down, macroblock-aligned canvas.";
+    if (lot_research && (width_signed <= 0 || height_signed >= 0 || width > 1024 || height > 1024)) {
+        error = "LOT research requires a bounded, top-down canvas.";
         return false;
     }
 #endif
@@ -567,9 +566,10 @@ bool validate_mei_size(
 #endif
         ;
     if (guarded_lot
-        && (height > width || width > lot::LotMovie::kMaxDimension
+        && (std::max(width, height) > lot::LotMovie::kMaxDimension
+            || (chroma == MeiChromaSampling::yuv444 && width % 2 && height % 2)
             || (sound_info && read_u32_le(data + sound_info->offset + 16) != 32000))) {
-        error = "Guarded LOT requires aligned landscape/square, at most 256×256, and optional mono 32 kHz PCM16.";
+        error = "Guarded LOT requires a qualified RGB/RGBA canvas up to 512×512 and optional mono 32 kHz PCM16.";
         return false;
     }
 #endif

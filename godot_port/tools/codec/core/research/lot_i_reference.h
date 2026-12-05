@@ -16,12 +16,14 @@ namespace yzk::codec::research {
 struct LotIResult {
     std::vector<std::int16_t> signed_planes;
     std::vector<std::uint8_t> rgb;
+    // Filled instead of rgb for authored Alpha. RGB remains straight.
+    std::vector<std::uint8_t> rgba;
     std::size_t columns = 0;
     std::size_t rows = 0;
     std::size_t subblocks = 0;
 };
 
 Result<LotIResult> decode_lot_i(ByteView payload, std::size_t width,
-    std::size_t height, MeiChromaSampling chroma, bool keep_signed_planes = true) noexcept;
+    std::size_t height, MeiChromaSampling chroma, bool keep_signed_planes = true, bool has_alpha = false) noexcept;
 
 } // namespace yzk::codec::research

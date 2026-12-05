@@ -36,11 +36,12 @@ def compare_port(candidate, media, flags, info, official, cwd, guard=False):
     route = ("--pure-dct",) if info[1] == 1 else ("--guarded-core",) if guard else ()
     command = (candidate, media, str(flags)) + route
     result = run(command, cwd, capture_output=True, check=True)
-    frame_bytes = info[4] * abs(info[5]) * 3
+    components = 4 if info[3] & 0x04000000 else 3
+    frame_bytes = info[4] * abs(info[5]) * components
     frames = official["frames"]
     view = memoryview(result.stdout)
     if len(view) != len(frames) * frame_bytes * 2:
-        raise ValueError("Candidate emitted the wrong number of RGB surfaces")
+        raise ValueError("Candidate emitted the wrong number of RGB/RGBA surfaces")
     fail = []
     for i, picture in enumerate(frames):
         for j, plane in enumerate(("display", "reference")):
@@ -58,12 +59,18 @@ def main():
     parser.add_argument("--diagnostic-portrait", action="store_true",
                         help="verify historical non-parity on an unfixed port, not the current candidate")
     parser.add_argument("--guarded-core", action="store_true",
-                        help="validate the explicit guarded core route, including portrait scope refusal")
+                        help="validate the explicit guarded core route")
     parser.add_argument("--portrait-oracle-player", type=lambda p: Path(p).resolve(strict=True),
                         help="verify portraits with the explicit zero-guard SDK animation wrapper")
+    parser.add_argument("--expanded-rgb", action="store_true",
+                        help="verify separately authored wide and odd RGB LOT against the pinned zero-guard SDK")
+    parser.add_argument("--expanded-rgba", action="store_true",
+                        help="verify separately authored Alpha anchors/deltas across all four channels")
     args = parser.parse_args()
-    if args.portrait_oracle_player and (args.diagnostic_portrait or args.guarded_core):
-        parser.error("portrait qualification uses the research decode path and a separate padded oracle")
+    if args.portrait_oracle_player and args.diagnostic_portrait:
+        parser.error("the historic diagnostic and fixed portrait comparison are exclusive")
+    if (args.expanded_rgb or args.expanded_rgba) and not args.portrait_oracle_player:
+        parser.error("expanded LOT validation needs the zero-guard SDK oracle")
     portrait = (SimpleNamespace(wibo=args.wibo, oracle_player=args.portrait_oracle_player)
                 if args.portrait_oracle_player else None)
     check_pin(args.wibo, WIBO_BIN)
@@ -74,6 +81,16 @@ def main():
                     if not case.get("known_inexact_pictures") or args.diagnostic_portrait or portrait)
     if len(controls) != (12 if args.diagnostic_portrait or portrait else 8):
         raise ValueError("Expected eight parity controls, plus four optional diagnostics")
+    if args.expanded_rgb:
+        expanded = json.loads((HERE / "reference_sdk_lot_expanded_rgb_v1.json").read_text())["cases"]
+        if len(expanded) != 10:
+            raise ValueError("Expected ten separately authored RGB LOT cases")
+        controls.extend({**case, "zero_guard": True} for case in expanded)
+    if args.expanded_rgba:
+        expanded = json.loads((HERE / "reference_sdk_lot_expanded_rgba_v1.json").read_text())["cases"]
+        if len(expanded) != 4:
+            raise ValueError("Expected four separately authored RGBA LOT cases")
+        controls.extend({**case, "zero_guard": True} for case in expanded)
     failed = False
     with tempfile.TemporaryDirectory(dir=args.work_root, prefix="entis-lot-mixed-positive-") as scratch:
         for case in controls:
@@ -86,17 +103,13 @@ def main():
             media = work / "sdk-generated-media"
             check_pin(media, case["sha256"])
             verify_packets(media, case)
-            if args.guarded_core and case["info"][1] == 5 and case.get("known_inexact_pictures"):
-                rejected = run((args.candidate, media, "0", "--guarded-core"), work, capture_output=True)
-                if rejected.returncode != 1 or rejected.stdout or b"landscape/square" not in rejected.stderr:
-                    raise ValueError("Guarded LOT did not refuse the legitimate unqualified portrait")
-                print(f"{case['name']}: guarded core cleanly excluded valid, unqualified portrait media")
-                continue
             for flags in FILTERS:
-                with_zero_guard = portrait and case.get("known_inexact_pictures")
+                with_zero_guard = portrait and (case.get("known_inexact_pictures") or case.get("zero_guard"))
                 official = playback(case, flags, media, portrait if with_zero_guard else args, work)
-                if not with_zero_guard and official != case["profiles"][str(flags)]:
+                if (not with_zero_guard or case.get("zero_guard")) and official != case["profiles"][str(flags)]:
                     raise ValueError("Original sequential SDK reference changed")
+                if case["info"][3] & 0x04000000 and official["alpha_levels"] < 2:
+                    raise ValueError("Original Alpha samples were unexpectedly uniform")
                 failures = compare_port(args.candidate, media, flags, case["info"], official, work,
                                         guard=args.guarded_core)
                 known = [(i, surface) for i in ([] if with_zero_guard else case.get("known_inexact_pictures", []))
@@ -109,8 +122,9 @@ def main():
                           f"(only DCT delta indices {case['known_inexact_pictures']} are inexact)")
                 else:
                     width, height = case["info"][4], abs(case["info"][5])
+                    fmt = "RGBA" if case["info"][3] & 0x04000000 else "RGB"
                     print(f"{case['name']} {width}×{height} flags={flags}: "
-                          "7/7 stored display + reference RGB exact" + (" (zero-guard SDK)" if with_zero_guard else ""))
+                          f"7/7 stored display + reference {fmt} exact" + (" (zero-guard SDK)" if with_zero_guard else ""))
     if failed:
         raise SystemExit(1)
 

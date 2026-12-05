@@ -13,9 +13,12 @@ compare the private positive controls.
   a caller cannot bind stale offsets to another media file. `decode`
   accepts an indexed picture and caller-supplied previous/next RGBA
   views, not caller-supplied offsets, flags or dimensions.
-- RGB only, 4:1:1/4:4:4, top-down, width/height multiples of 16,
-  landscape or square, max 256×256 (not a list of fixture dimensions).
-  Lapped I anchor packets and ordinary DCT P/B delta packets are the
+- RGB/RGBA, 4:1:1/4:4:4, top-down, up to 512 pixels per axis.
+  Odd width and height work separately in both layouts; 4:1:1 also
+  has independently authored fixtures with both axes odd, including
+  portrait, with and without alpha. Both-odd 4:4:4 remains gated: the
+  SDK writer rejected the attempted positive specimens. Lapped I
+  anchor packets and ordinary DCT P/B delta packets are the
   qualified combination. The typed packet transform, picture order and
   lengths come from the validated snapshot. The input starts with I
   and cannot end on a B without its future reference.
@@ -26,9 +29,9 @@ compare the private positive controls.
   SDK control; no A/V timing or other soundtrack claims.
 - `MemoryQuote` gives source/index/visible surface sizes and separate
   conservative parse, lapped I, DCT delta, and PCM live-set bounds.
-  It accounts for one extra lapped macroblock on both dimensions, owned
+  It accounts for one extra lapped macroblock on each rounded-up axis, owned
   coefficients and operations, overlap state, constant decode scratch,
-  staging RGB and display/reference/filter surfaces. There is no
+  staging RGB and display/reference/filter surfaces, including Alpha. There is no
   signed-plane trace in the runtime-shaped function. DCT uses the
   existing estimator with both predictors. The maximum admitted quote
   for **one operation** is 32 MiB. A reduced caller limit is checked
@@ -36,19 +39,22 @@ compare the private positive controls.
   caller-held buffers, queued output, parallel calls and audio sink
   lifetimes require owner reservations. These are bounds, not RSS
   readings or a whole-player admission policy.
-- The valid SDK portrait diagnostics remain excluded from this option.
-  Ordinary DCT behavior for all shapes is unchanged. This does not
-  claim LOT-coded deltas, odd edges, alpha, other entropy or local
-  filter modes, interlacing, arbitrary released movie formats, or the
-  original game program.
+- Shared DCT motion now follows the SDK's portrait origin choice.
+  A bounded zero guard defines interpolation beyond the visible raster
+  where a stock SDK process would depend on allocator bytes. The
+  adjusted SDK witness isolates that policy from the transform.
+  The format gate does not qualify LOT-coded deltas, untested
+  entropy or local filters, interlacing, arbitrary released formats,
+  or every resolution/platform combination.
 
 ## Reproduce
 
 Use the pins in [VIDEO_WITNESS.md](VIDEO_WITNESS.md). Build the test-only
 witness and the guarded API together. Run the commands in
 [LOT_MIXED_WITNESS.md](LOT_MIXED_WITNESS.md), with the additional
-`--guarded-core` flag on both Python comparisons
-(and `--diagnostic-portrait` on the visual comparison):
+`--guarded-core` flag. Build the separate zero-guard SDK oracle and
+pass `--portrait-oracle-player` with `--expanded-rgb --expanded-rgba`
+to also cover the widened RGB and Alpha matrices:
 
 ```sh
 cmake -S ../../tools/codec -B "$LOT_BUILD" \

@@ -741,8 +741,8 @@ Result<LotMixedPicture> decode_lot_mixed_picture(ByteView payload,
     ByteView previous, ByteView next, std::uint32_t flags) noexcept try {
     if (!payload.data || payload.size < 4 || payload.size != record.payload_size
         || payload.size > 2U * 1024U * 1024U || width == 0 || height == 0
-        || width > 1024 || height > 1024 || (width % 16) != 0 || (height % 16) != 0
-        || record.video_has_alpha || mei_blocks_per_macroblock(record.chroma) == 0
+        || width > 1024 || height > 1024
+        || mei_blocks_per_macroblock(record.chroma, record.video_has_alpha) == 0
         || payload.data[0] != 0x28 || payload.data[3] != 8
         || payload.data[1] != record.operation_flags || payload.data[2] != record.encode_type
         || (flags != 0 && flags != kMeiPlayNoLoopFilter && flags != kMeiPlayUseLoopFilter))
@@ -760,12 +760,16 @@ Result<LotMixedPicture> decode_lot_mixed_picture(ByteView payload,
     if (record.encode_type != 0 || record.record_type != "ImageFrm" || record.operation_flags != 4)
         return {{}, {ErrorCode::unsupported, "LOT research admits only LOT anchors."}};
 
-    auto image = decode_lot_i(payload, width, height, record.chroma, false);
+    auto image = decode_lot_i(payload, width, height, record.chroma, false, record.video_has_alpha);
     if (!image) return {{}, image.status};
     LotMixedPicture output;
-    output.rgba.resize(width * height * 4, 255);
-    for (std::size_t pixel = 0; pixel < width * height; ++pixel)
-        std::copy_n(image.value.rgb.data() + 3 * pixel, 3, output.rgba.data() + 4 * pixel);
+    if (record.video_has_alpha) {
+        output.rgba = std::move(image.value.rgba);
+    } else {
+        output.rgba.resize(width * height * 4, 255);
+        for (std::size_t pixel = 0; pixel < width * height; ++pixel)
+            std::copy_n(image.value.rgb.data() + 3 * pixel, 3, output.rgba.data() + 4 * pixel);
+    }
     // Predictions use the raw anchor. Filtering only its displayed copy
     // also matches the ordinary DCT full-picture filter contract.
     mei_finish_filter(output.rgba, width, height, nullptr, record.operation_flags,

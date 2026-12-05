@@ -7,12 +7,14 @@ const FILTERS := [0, 1024, 2048, 3072]
 
 func _find_case(sha: String) -> Dictionary:
 	for manifest in ["reference_sdk_formats_v1.json", "reference_sdk_lot_geometry_v1.json",
-			"reference_sdk_lot_soundtrack_v1.json"]:
+			"reference_sdk_lot_soundtrack_v1.json", "reference_sdk_lot_expanded_rgb_v1.json",
+			"reference_sdk_lot_expanded_rgba_v1.json"]:
 		var parsed: Variant = JSON.parse_string(FileAccess.get_file_as_string(WITNESSES + manifest))
 		if not parsed is Dictionary:
 			continue
 		for row in parsed.get("cases", [parsed]):
-			if int(row.get("id", -1)) in [4, 5, 15, 16, 19, 20, 25] and row.get("sha256") == sha:
+			if row.get("sha256") == sha and Array(row.get("info", [])).size() > 3 \
+					and int(row["info"][1]) == 5:
 				return row
 	return {}
 
@@ -47,12 +49,13 @@ func _run() -> void:
 			await _exercise_lot(fixture, witness, flags)
 		_check(sha == FileAccess.get_sha256(fixture), "LOT source unchanged")
 	if not failed:
-		print("PASS LOT exact original RGB and authored seeks through AdvPlayer, native stream only for audio")
+		print("PASS LOT exact original pixels and authored seeks through AdvPlayer, native stream only for audio")
 	quit(int(failed))
 
 
 func _exercise_lot(fixture: String, witness: Dictionary, flags: int) -> void:
 	var player := FixturePlayer.new()
+	player.compare_alpha = int(witness["info"][3]) == 0x04000001
 	player.game_dir = fixture.get_base_dir()
 	root.add_child(player)
 	var owner := Host.HostSprite.new(9, player.host)
@@ -90,7 +93,7 @@ func _exercise_lot(fixture: String, witness: Dictionary, flags: int) -> void:
 			for i in [3, 0, 1, 5, 4, 2, 6]:
 				_check(await _seek_either(player, owner, i), "LOT seek %d mode %d" % [i, flags])
 				_check(player.displayed.get(i, "") == expected[i]["display"],
-					"LOT original RGB at frame %d mode %d" % [i, flags])
+					"LOT original pixels at frame %d mode %d" % [i, flags])
 				if has_sound:
 					_check(player.mei_movie_audio_clock_frame == i and player._mei_stream_audio != null and player.mei_audio_player.stream == player._mei_stream_audio.sink._stream, "LOT PCM clock and seek commit together")
 	owner.close_movie()
