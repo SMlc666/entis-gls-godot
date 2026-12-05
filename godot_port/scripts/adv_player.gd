@@ -994,6 +994,10 @@ var _native_cancel_visual_frame: WeakRef
 
 
 func _input(event: InputEvent) -> void:
+	# Clear on release and on the start of every new press (before GUI
+	# dispatch), including a press aimed at an authored button or modal.
+	if host != null and event is InputEventMouseButton and event.button_index == MOUSE_BUTTON_LEFT:
+		host.story_advance_owns_left_press = false
 	# Cancel is not keyboard focus navigation and must not choose new art.
 	var wants_cancel: bool = (
 		(event is InputEventKey and event.pressed and not event.echo and event.keycode == KEY_ESCAPE)
@@ -1093,6 +1097,8 @@ func _gui_input(event: InputEvent) -> void:
 				accept_event()
 				return
 			if not is_backlog_open and host != null and host.is_waiting_input:
+				if story_window_compositor_active and _native_stack_contains("AdvScreen::hitret"):
+					host.story_advance_owns_left_press = true
 				_advance_line()
 				accept_event()
 

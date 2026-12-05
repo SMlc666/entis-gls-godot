@@ -47,6 +47,7 @@ func reset_interaction(host: Host, context: String) -> void:
 		return
 	host.advance_requested = false
 	host.advance_ticks = 0
+	host.story_advance_owns_left_press = false
 	host.skip_input_pending = false
 	host.advance_query_count = 0
 	host.is_waiting_input = false

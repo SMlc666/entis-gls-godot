@@ -103,6 +103,10 @@ var current_env_se: String = ""
 var auto_advance: bool = false
 var advance_requested: bool = false
 var advance_ticks: int = 0
+# A physical left press claimed by the Story surface as semantic advance.
+# Only its original Hitret edge poll filters this source; modal/choice and
+# authored keyboard mappings continue to use their unmodified input paths.
+var story_advance_owns_left_press := false
 var skip_input_pending: bool = false
 var _scoped_input_press_owner: int = -1
 var _scoped_input_press_frame: WeakRef
@@ -634,9 +638,11 @@ class HostInputFilter extends RefCounted:
 				return Input.is_mouse_button_pressed(int(assignment.get("key", 0)))
 		return false
 
-	func _is_button_pressed(key: int) -> bool:
+	func _is_button_pressed(key: int, omit_left_pointer: bool = false) -> bool:
 		var mappings: Array = input_assignments.get("button:%d" % key, [])
 		for assignment: Dictionary in mappings:
+			if omit_left_pointer and assignment.get("device") == "mouse" and assignment.get("key") == MOUSE_BUTTON_LEFT:
+				continue
 			if _is_assignment_pressed(assignment):
 				return true
 		return false
@@ -684,14 +690,14 @@ class HostInputFilter extends RefCounted:
 			return target_window.get_instance_id()
 		return -1
 
-	func get_joy_button_pushed(key: int, _dev: int = 0, during_activation: bool = false, window_id: int = -1) -> int:
+	func get_joy_button_pushed(key: int, _dev: int = 0, during_activation: bool = false, window_id: int = -1, omit_left_pointer: bool = false) -> int:
 		if host != null:
 			var dispatch_window_id := window_id if window_id != -1 else _native_dispatch_window_id()
 			var host_result := host.poll_advance_button(key, during_activation, dispatch_window_id)
 			if host_result != 0:
-				joy_buttons[key] = _is_button_pressed(key)
+				joy_buttons[key] = _is_button_pressed(key, omit_left_pointer)
 				return host_result
-		var pressed := _is_button_pressed(key)
+		var pressed := _is_button_pressed(key, omit_left_pointer)
 		var was_pressed := bool(joy_buttons.get(key, false))
 		joy_buttons[key] = pressed
 		# Entis exposes a press count here, not a CSX Boolean. Original code

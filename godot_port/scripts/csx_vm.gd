@@ -2307,7 +2307,11 @@ func _dispatch_input_filter_method(flt: CsxHostClass.HostInputFilter, method: St
 			var window := native_ui_host_window()
 			if flt.host != null and window != null and _consume_scoped_ui_filter_press(window, key):
 				return 1
-			return _settle_story_input_poll(key, flt.get_joy_button_pushed(key, dev, _is_polling_sprite_activation()))
+			# The UI already supplied the semantic advance for this press.
+			# Do not also deliver the physical mouse binding into Hitret
+			# (where the authored command loop can interpret it as History).
+			var owns_left: bool = host != null and host.story_advance_owns_left_press and not call_stack.is_empty() and call_stack.back().name == "AdvScreen::hitret"
+			return _settle_story_input_poll(key, flt.get_joy_button_pushed(key, dev, _is_polling_sprite_activation(), -1, owns_left))
 		"FlushJoyButtonPushed":
 			var dev := int(args[0]) if args.size() > 0 else 0
 			var key := int(args[1]) if args.size() > 1 else -1
