@@ -62,7 +62,7 @@ func _run() -> void:
 				await process_frame
 				if player.host.is_waiting_input and player._native_stack_contains("AdvScreen::hitret"):
 					break
-	if player.config_panel != null or player.find_child("SaveLoadPanel", true, false) != null or player.backlog_panel != null or player.voice_details_panel != null:
+	if player.find_child("ConfigPanel", true, false) != null or player.find_child("SaveLoadPanel", true, false) != null or player.find_child("BacklogPanel", true, false) != null or player.find_child("VoiceDetailsPanel", true, false) != null:
 		await _finish("Native Story startup eagerly allocated a compatibility panel")
 		return
 	var window_id := window.get_instance_id()
@@ -78,7 +78,7 @@ func _run() -> void:
 	targets[0].enable(false)
 	_request(command)
 	targets[0].enable(true)
-	if player.host.pending_command_count() != 0 or player.is_config_open:
+	if player.host.pending_command_count() != 0:
 		await _finish("Disabled original %s must not enqueue or open a Godot fallback" % command)
 		return
 	_request(command)
@@ -104,7 +104,7 @@ func _run() -> void:
 		return
 	player._open_config_modal()
 	player._open_save_load_modal("load")
-	if player.is_config_open or player.config_panel != null or player.find_child("SaveLoadPanel", true, false) != null:
+	if player.find_child("ConfigPanel", true, false) != null or player.find_child("SaveLoadPanel", true, false) != null:
 		await _finish("Project Config/Save/Load fallback opened over the native %s modal" % command)
 		return
 	if player.find_child("BacklogPanel", true, false) != null:
