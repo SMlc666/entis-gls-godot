@@ -111,7 +111,7 @@ int64_t read_s32_le(const uint8_t *data) {
 }
 
 bool validate_eri_shape(const uint8_t *data, size_t size, const char *&error,
-    EriDecodeShape &shape, detail::EriWorkspace &workspace) {
+    ErrorCode &error_code, detail::EriReadPlan &plan) {
     ContainerSections sections;
     size_t scanned_count = 0;
     if (!read_container_sections(data, size, sections)
@@ -152,12 +152,14 @@ bool validate_eri_shape(const uint8_t *data, size_t size, const char *&error,
     }
 
     size_t frame_count = 0;
+    const SectionRange *first_frame = nullptr;
     for (const SectionRange &section : sections.stream) {
         if (section.name != "ImageFrm") continue;
         if (section.size < 5) {
             error = "ERI ImageFrm section is truncated.";
             return false;
         }
+        if (!first_frame) first_frame = &section;
         ++frame_count;
     }
     const uint64_t pixels = width * height;
@@ -171,6 +173,53 @@ bool validate_eri_shape(const uint8_t *data, size_t size, const char *&error,
     const uint32_t format_flags = format >> 24;
     const uint32_t bit_depth = read_u32_le(info + 24);
     const uint32_t degree = read_u32_le(info + 52);
+    constexpr uint32_t kDct = 1;
+    if (read_u32_le(info + 4) == kDct) {
+        static constexpr char kEriSignature[] =
+            "Entis\x1a\x00\x00\x00\x01\x00\x03\x00\x00\x00\x00"
+            "Entis Rasterized Image";
+        const auto chroma = static_cast<MeiChromaSampling>(read_u32_le(info + 32));
+        static constexpr uint8_t kIntraPacket[] = {0x28, 0, 1, 8};
+        const bool independent = (!description || description->size == 0)
+            && sections.stream.size() == 1 && frame_count == 1;
+        // The vendor authors standalone DCT with the Gamma declaration, but
+        // its 0x28 intra payload uses exactly the same ERINA grammar as MEI.
+        // Qualify an opaque, top-down still; no differential/blending,
+        // alpha, filtering, lapped transform, or external image reference.
+        if (std::memcmp(data, kEriSignature, sizeof(kEriSignature) - 1) != 0
+            || read_u32_le(info) != 0x00020300 || read_u32_le(info + 8) != 0xffffffff
+            || format != 1 || bit_depth != 32 || degree != 3
+            || width_signed <= 0 || height_signed >= 0
+            || read_u32_le(info + 28) != 0
+            || read_u64_le(info + 36) != 0 || read_u64_le(info + 44) != 0
+            || read_u32_le(info + 56) != 0
+            || read_u32_le(info + 60) != 0 || read_u32_le(info + 64) != 0
+            || mei_blocks_per_macroblock(chroma) == 0 || !independent
+            || std::memcmp(data + first_frame->offset, kIntraPacket, sizeof(kIntraPacket)) != 0) {
+            error_code = ErrorCode::unsupported;
+            error = "Unsupported ERI DCT still (expected one top-down RGB32 ERINA intra frame, 4:1:1 or 4:4:4).";
+            return false;
+        }
+        // The frame kernel includes its own live estimate. Also charge the
+        // entire original container and the caller's output surface; padding
+        // the rectangle to macroblocks covers coefficients and staging.
+        // Six 4-byte frame stages, four copies of the worst-case three
+        // coefficient bytes, one 4-byte output, and room for small tables.
+        constexpr uint64_t kBytesPerPaddedPixel = 6 * 4 + 4 * 3 + 4 + 8;
+        const uint64_t padded_pixels = ((width + 15) / 16) * ((height + 15) / 16) * 256;
+        const uint64_t dct_working_set_bytes = size + kBytesPerPaddedPixel * padded_pixels;
+        if (dct_working_set_bytes > kMaxMeiWorkingSetBytes) {
+            error_code = ErrorCode::exhausted;
+            error = "ERI DCT still would exceed the native working-set budget.";
+            return false;
+        }
+        plan.shape = {static_cast<size_t>(width), static_cast<size_t>(height)};
+        plan.dct_frame_offset = first_frame->offset;
+        plan.dct_frame_size = first_frame->size;
+        plan.chroma = chroma;
+        plan.dct_working_set_bytes = dct_working_set_bytes;
+        return true;
+    }
     if ((format_type != 1 && format_type != 2) || format_flags > 0x1f || degree == 0 || degree > 14) {
         error = "ERI pixel format or blocking degree is outside supported bounds.";
         return false;
@@ -191,10 +240,10 @@ bool validate_eri_shape(const uint8_t *data, size_t size, const char *&error,
         return false;
     }
 
-    shape.width = static_cast<size_t>(width);
-    shape.height = static_cast<size_t>(height * frame_count);
-    workspace.padded_bytes = padded_width * padded_height * channels;
-    workspace.scratch_bytes = scratch;
+    plan.shape.width = static_cast<size_t>(width);
+    plan.shape.height = static_cast<size_t>(height * frame_count);
+    plan.lossless_padded_bytes = padded_width * padded_height * channels;
+    plan.lossless_scratch_bytes = scratch;
     return true;
 }
 
@@ -443,14 +492,15 @@ bool validate_mei_size(
 
 } // namespace
 
-Result<EriDecodeShape> detail::inspect_eri_working_set(ByteView input, EriWorkspace &workspace) noexcept try {
+Result<detail::EriReadPlan> detail::inspect_eri_read_plan(ByteView input) noexcept try {
     if (!input.data || input.size < 64 || input.size > kMaxCodecInputBytes)
         return {{}, {ErrorCode::invalid_input, "ERI input size is outside the supported bounds."}};
-    EriDecodeShape shape;
+    EriReadPlan plan;
     const char *error = nullptr;
-    if (!validate_eri_shape(input.data, input.size, error, shape, workspace))
-        return {{}, {ErrorCode::invalid_input, error}};
-    return {shape, {}};
+    ErrorCode error_code = ErrorCode::invalid_input;
+    if (!validate_eri_shape(input.data, input.size, error, error_code, plan))
+        return {{}, {error_code, error}};
+    return {plan, {}};
 } catch (const std::bad_alloc &) {
     return {{}, {ErrorCode::allocation_failure, "Cannot allocate the ERI section table."}};
 } catch (...) {
@@ -458,8 +508,8 @@ Result<EriDecodeShape> detail::inspect_eri_working_set(ByteView input, EriWorksp
 }
 
 Result<EriDecodeShape> inspect_eri(ByteView input) noexcept {
-    detail::EriWorkspace ignored;
-    return detail::inspect_eri_working_set(input, ignored);
+    const auto result = detail::inspect_eri_read_plan(input);
+    return {result.value.shape, result.status};
 }
 
 Result<MioDecodeEstimate> inspect_mio(ByteView input) noexcept try {

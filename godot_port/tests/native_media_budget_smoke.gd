@@ -15,7 +15,7 @@ func _check(ok: bool, reason: String) -> bool:
 
 func _run() -> void:
 	var args := OS.get_cmdline_user_args()
-	if not _check(args.size() in [1, 3] and ClassDB.class_exists("YzkCodec"), "pass a valid opening.mei [valid.eri valid.mio]; native extension required"):
+	if not _check(args.size() in [1, 3, 4] and ClassDB.class_exists("YzkCodec"), "pass a valid opening.mei [valid_lossless.eri valid.mio [valid_sdk_dct.eri]]; native extension required"):
 		return
 	var path := args[0]
 	var length := FileAccess.get_size(path)
@@ -28,10 +28,11 @@ func _run() -> void:
 	var baseline: Dictionary = monitor.call("get_process_media_budget")
 	var media_bytes: Array[PackedByteArray] = []
 	var reference: Array[PackedByteArray] = []
-	if args.size() == 3:
-		for i in range(1, 3):
+	var media_methods: Array[String] = ["decode_eri", "decode_mio", "decode_eri"]
+	if args.size() >= 3:
+		for i in range(1, args.size()):
 			var payload := FileAccess.get_file_as_bytes(args[i])
-			var codec_method := "decode_eri" if i == 1 else "decode_mio"
+			var codec_method := media_methods[i - 1]
 			var valid: Dictionary = monitor.call(codec_method, payload)
 			if not _check(valid.get("ok", false), "valid still media reference: %s" % valid.get("error", "")):
 				return
@@ -47,7 +48,7 @@ func _run() -> void:
 	if not _check(full["reserved_bytes"] == full["limit_bytes"] and full["refusals"] > baseline["refusals"], "process limit must be shared"):
 		return
 	for i in media_bytes.size():
-		var codec_method := "decode_eri" if i == 0 else "decode_mio"
+		var codec_method := media_methods[i]
 		var refused: Dictionary = monitor.call(codec_method, media_bytes[i])
 		if not _check(not refused.get("ok", false) and str(refused.get("error", "")).contains("Process media"),
 			"a valid still payload must be gated by concurrent movie admissions"):
@@ -55,7 +56,7 @@ func _run() -> void:
 	second.call("cancel_mei_background", true)
 	second = null
 	for i in media_bytes.size():
-		var codec_method := "decode_eri" if i == 0 else "decode_mio"
+		var codec_method := media_methods[i]
 		var decoded: Dictionary = monitor.call(codec_method, media_bytes[i])
 		if not _check(decoded.get("ok", false) and decoded.get("data") == reference[i],
 			"valid still media resumes byte-identically after worker reap"):

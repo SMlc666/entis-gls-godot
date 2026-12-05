@@ -16,7 +16,7 @@ not the game's original executable.
 | DCT RGBA 4:1:1 | 64×48 and 61×47, seven I/B/P pictures each, three filter modes; up to 256 alpha levels | Display and reconstruction reference RGBA exact |
 | DCT RGBA 4:4:4 | 64×48 and 61×47, seven I/B/P pictures each, three filter modes; up to 256 alpha levels | Display and reconstruction reference RGBA exact |
 | Lossy DCT alternative entropy flags | Win32 writer rejects Huffman and Nemesis architecture values at initialization | No authored media; 0x28 DCT currently needs the qualified Gamma/ERINA hybrid |
-| Standalone lossy ERI | Independent still decode of RGB DCT 4:1:1 and 4:4:4, and LOT 4:1:1 | Original witnesses only; the port's still entry still supports lossless ERI |
+| Standalone lossy ERI | Independent still decode of RGB DCT 4:1:1 and 4:4:4, and LOT 4:1:1 | DCT 4:1:1 and 4:4:4 qualify separately in [SDK_STILL_DCT.md](SDK_STILL_DCT.md); LOT is original-only |
 | Other ERI/MEI layouts | No independently checked sample here, including indexed-palette composition or lossy Gray8 | Not certified |
 
 The RGB 4:4:4 path has 12 blocks per macroblock: four independent 8×8

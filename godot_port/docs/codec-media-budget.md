@@ -65,6 +65,15 @@ ledger, and verifies refusal under contention. It also checks source sharing
 between playback/PCM, successful frame publication, and complete reclaim when
 the final owner retires. The fixtures are read-only and not distributed.
 
+For a qualified standalone DCT still, the loader reuses a single typed ERI
+plan to select both the decode backend and the admission charge. The DCT
+plan charges the original input, padded macroblock working set and packed
+output before decoding; the lossless vendor keeps its separate padded
+workspace estimate. Optionally pass an SDK-authored DCT ERI as the fourth
+argument to the native budget smoke (after the lossless ERI and MIO). It is
+only read, must be refused while two native opens hold the shared peak, and
+must decode byte-identically once one of those workers releases its lease.
+
 ## Sprite Shading owner
 
 The production Sprite Shading projection admits a staged five-level build

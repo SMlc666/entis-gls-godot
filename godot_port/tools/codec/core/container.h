@@ -93,13 +93,20 @@ Result<MioDecodeEstimate> inspect_mio(ByteView input) noexcept;
 Result<MeiIndexMetadata> inspect_mei(ByteView input) noexcept;
 
 namespace detail {
-// Variables needed for internal bridge admission, not part of the public
-// EriDecodeShape/result layout.
-struct EriWorkspace {
-    std::uint64_t padded_bytes = 0;
-    std::uint64_t scratch_bytes = 0;
+struct EriReadPlan {
+    EriDecodeShape shape;
+    // Nonzero size selects the qualified, independent DCT still payload.
+    std::size_t dct_frame_offset = 0;
+    std::size_t dct_frame_size = 0;
+    MeiChromaSampling chroma = MeiChromaSampling::yuv411;
+    // For DCT, the validated container, decoder working buffers and one
+    // caller output. For lossless, the native vendor padded/scratch estimate.
+    std::uint64_t dct_working_set_bytes = 0;
+    std::uint64_t lossless_padded_bytes = 0;
+    std::uint64_t lossless_scratch_bytes = 0;
 };
-Result<EriDecodeShape> inspect_eri_working_set(ByteView input, EriWorkspace &workspace) noexcept;
+
+Result<EriReadPlan> inspect_eri_read_plan(ByteView input) noexcept;
 } // namespace detail
 
 } // namespace yzk::codec
