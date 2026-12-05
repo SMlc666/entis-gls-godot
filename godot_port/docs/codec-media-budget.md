@@ -64,3 +64,42 @@ byte-identical output before and after two native opens fill the reservation
 ledger, and verifies refusal under contention. It also checks source sharing
 between playback/PCM, successful frame publication, and complete reclaim when
 the final owner retires. The fixtures are read-only and not distributed.
+
+## Sprite Shading owner
+
+The production Sprite Shading projection admits a staged five-level build
+**before** obtaining or converting the source Image. The lease covers one
+logical RGBA source, the native working image and row scratch, five packed
+RGBA levels, and a staging image for conversion/upload. The Godot adapter
+drops its packed staging array after creating the textures, then atomically
+shrinks the lease to a five-level logical RGBA quota. The TextureRect's
+explicit Shading cache owns that token and releases it after the shader is
+unbound and the level array is cleared on replacement, deactivation, or
+teardown. For a headless HostSprite that already owns its original decoded
+Image, the projection can stage those pixels without depending on GPU
+texture readback.
+
+An occupied budget does not save an empty completed cache entry and does
+not bypass admission through the legacy utility. An active effect retries on
+normal projection ticks, at most once per 250 ms for an unchanged source.
+The legacy build_shading_levels API still returns an ordered five-level Array
+on success or an empty Array on failure; it admits its native/adapter peak
+but cannot continue accounting arrays detached by the caller after return.
+
+Shading reservations are logical RGBA quotas, not GPU/RSS or physical Image
+allocation measurements. Ordinary decoded images and audio in CsxHost still
+use their existing per-host LRU estimates (256 MiB image, 64 MiB sound,
+192 MiB combined default cache), which are separate from this ledger. LRU
+eviction does not destroy objects retained by sprites or active playback,
+and engine/driver copies, mixer/AudioServer buffers, texture readback internals,
+and upload/driver memory not represented by the staged RGBA estimate are not
+measured. Still ERI/MIO native decoding continues to participate transiently
+without changing those cache ownership contracts.
+
+The focused smoke takes one valid original ERI, one valid loose PCM16 MEI, and
+five independent baseline RGBA SHA-256s in level order. It checks the legacy and
+reserved paths, all five hashes, live contention and recovery, shader binding,
+and explicit owner/array cleanup. It does not claim rendered-pixel verification
+under the dummy renderer:
+
+    godot --headless --path godot_port --script res://tests/native_shading_budget_smoke.gd -- /path/to/source.eri /path/to/opening.mei SHA0 SHA1 SHA2 SHA3 SHA4

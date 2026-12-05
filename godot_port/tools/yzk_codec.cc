@@ -130,6 +130,80 @@ static Ref<YzkMediaReservation> publish_charge(MediaBudget::Lease &peak, MediaCh
     return owner;
 }
 
+namespace {
+
+struct ShadingShape {
+    int64_t width, height;
+    uint64_t rgba_bytes;
+    uint64_t row_bytes;
+};
+
+constexpr uint64_t kShadingLevelCount = 5;
+
+std::optional<ShadingShape> shading_shape(int64_t width, int64_t height) {
+    if (width <= 0 || height <= 0 || width > 8192 || height > 8192 || width * height > 33554432)
+        return std::nullopt;
+    return ShadingShape{width, height, static_cast<uint64_t>(width * height * 4),
+        static_cast<uint64_t>(width * 4 * (height <= 2 ? 1 : 3))};
+}
+
+Array generate_shading_levels(const PackedByteArray &rgba, const ShadingShape &shape) {
+    if (static_cast<uint64_t>(rgba.size()) != shape.rgba_bytes)
+        return {};
+    const media::CodecLaneScope lane;
+    Array staged;
+    const auto sink = [](void *state, const uint8_t *data, size_t size) {
+        static_cast<Array *>(state)->push_back(copy_packed_output(data, size));
+        return true;
+    };
+    const auto result = codec::build_shading_levels(bytes(rgba), shape.width, shape.height, sink, &staged);
+    return result && staged.size() == static_cast<int64_t>(kShadingLevelCount) ? staged : Array{};
+}
+
+} // namespace
+
+// One synchronous build and one handoff. The sprite obtains this token before
+// readback, keeps it through engine upload, and stores it with its five cached
+// textures. The token never owns any Godot array/texture itself.
+class YzkShadingReservation final : public RefCounted {
+    GDCLASS(YzkShadingReservation, RefCounted)
+    MediaBudget::Lease lease_;
+    ShadingShape shape_{};
+    bool attempted_ = false, built_ = false, finished_ = false;
+
+protected:
+    static void _bind_methods() {
+        ClassDB::bind_method(D_METHOD("build_levels", "rgba"), &YzkShadingReservation::build_levels);
+        ClassDB::bind_method(D_METHOD("finish_upload"), &YzkShadingReservation::finish_upload);
+    }
+
+public:
+    void initialize(ShadingShape shape, MediaBudget::Lease lease) {
+        shape_ = shape;
+        lease_ = std::move(lease);
+    }
+
+    Array build_levels(const PackedByteArray &rgba) try {
+        if (!lease_ || attempted_)
+            return {};
+        attempted_ = true;
+        auto levels = generate_shading_levels(rgba, shape_);
+        built_ = levels.size() == static_cast<int64_t>(kShadingLevelCount);
+        return levels;
+    } catch (...) {
+        return {};
+    }
+
+    bool finish_upload() {
+        if (!built_ || finished_)
+            return false;
+        // Keep a logical five-level quota until the explicit owner clears.
+        // This is not a measurement of texture-driver or GPU residency.
+        finished_ = lease_.resize(charge(MediaBytes::frame, kShadingLevelCount * shape_.rgba_bytes));
+        return finished_;
+    }
+};
+
 struct ReservedMeiSource {
     MediaBudget::Lease lease;
     std::shared_ptr<const codec::ImmutableMeiSource> source;
@@ -280,6 +354,7 @@ public:
     void cancel_mei_background(bool wait = false);
     bool mei_background_idle() const;
     Array build_shading_levels(const PackedByteArray &rgba, int64_t width, int64_t height) const;
+    Dictionary begin_shading_levels(int64_t width, int64_t height) const;
 };
 
 Dictionary YzkCodec::get_process_media_budget() const {
@@ -323,6 +398,7 @@ void YzkCodec::_bind_methods() {
     ClassDB::bind_method(D_METHOD("cancel_mei_background", "wait"), &YzkCodec::cancel_mei_background, DEFVAL(false));
     ClassDB::bind_method(D_METHOD("mei_background_idle"), &YzkCodec::mei_background_idle);
     ClassDB::bind_method(D_METHOD("build_shading_levels", "rgba", "width", "height"), &YzkCodec::build_shading_levels);
+    ClassDB::bind_method(D_METHOD("begin_shading_levels", "width", "height"), &YzkCodec::begin_shading_levels);
 }
 
 Dictionary YzkCodec::get_mei_index_stats() const try {
@@ -344,17 +420,46 @@ Dictionary YzkCodec::get_mei_index_stats() const try {
 }
 
 Array YzkCodec::build_shading_levels(const PackedByteArray &rgba, int64_t width, int64_t height) const try {
-    Array staged;
-    const auto sink = [](void *state, const uint8_t *data, size_t size) {
-        static_cast<Array *>(state)->push_back(copy_packed_output(data, size));
-        return true;
-    };
-    const auto status = codec::build_shading_levels(
-        {rgba.ptr(), static_cast<size_t>(rgba.size())}, width, height, sink, &staged);
-    return status ? staged : Array{};
+    const auto shape = shading_shape(width, height);
+    if (!shape || static_cast<uint64_t>(rgba.size()) != shape->rgba_bytes)
+        return {};
+    // Legacy array callers cannot retain a token. This covers the borrowed
+    // RGBA, in-place kernel image, row scratch and five staged outputs only
+    // until return; the engine sprite path always uses the owned API.
+    auto peak = process_media_budget().acquire(charge(MediaBytes::scratch,
+        (kShadingLevelCount + 2) * shape->rgba_bytes + shape->row_bytes));
+    if (!peak)
+        return {};
+    return generate_shading_levels(rgba, *shape);
 } catch (...) {
-    // This utility returns an empty array on failure by contract.
-    return Array{};
+    return {}; // Empty array on failure is the existing public contract.
+}
+
+Dictionary YzkCodec::begin_shading_levels(int64_t width, int64_t height) const try {
+    const auto shape = shading_shape(width, height);
+    if (!shape)
+        return codec_failure("Invalid native Shading dimensions.");
+    // Baseline RGBA, an in-place work image, five packed levels, and one
+    // overlapping CPU staging image for conversion/upload. The project
+    // invokes this before acquiring or converting the source Image.
+    const uint64_t estimate = (kShadingLevelCount + 3) * shape->rgba_bytes + shape->row_bytes;
+    if (estimate > process_media_budget().snapshot().limit)
+        return codec_failure("Native Shading exceeds the process media working-set limit.");
+    auto lease = process_media_budget().acquire(charge(MediaBytes::scratch, estimate));
+    if (!lease) {
+        auto pending = codec_failure(kProcessBudgetError);
+        pending["busy"] = true;
+        return pending;
+    }
+    Ref<YzkShadingReservation> owner;
+    owner.instantiate();
+    owner->initialize(*shape, std::move(*lease));
+    Dictionary result;
+    result["ok"] = true;
+    result["reservation"] = owner;
+    return result;
+} catch (...) {
+    return codec_failure("Could not prepare native Shading.");
 }
 
 Dictionary YzkCodec::encode_native_context(const PackedByteArray &input) const try {
@@ -1151,6 +1256,7 @@ static void yzk_codec_initialize(ModuleInitializationLevel level) {
         GDREGISTER_CLASS(YzkCodec);
         GDREGISTER_CLASS(YzkMeiPcmReader);
         GDREGISTER_CLASS(YzkMediaReservation);
+        GDREGISTER_CLASS(YzkShadingReservation);
     }
 }
 
