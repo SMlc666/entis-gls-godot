@@ -48,6 +48,7 @@ case "$mode" in
       resource_read_limits
       runtime_entry
       native_runtime_kernel
+      modal_surface_group
       save_result_contract
       save_storage_contract
       sprite_activation
