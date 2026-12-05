@@ -77,3 +77,48 @@ PCM and finished queue reservations. For the soundtrack piece verify
 PCM seek clocks and return provenance as well as decoded bytes. This
 candidate has **not** run those paths or physical audio playback and
 must not change the normal engine format admission flag.
+
+## Standalone D worker witness
+
+The optional `YZK_LOT_WORKER_TRANSPORT_DIR` target uses the exact
+`MeiFrameSource`, `MeiWorker`, `DecodeWorker` and `MediaBudget` headers
+from D commit `ed578e1ec9065c2822ef251656f83ab984d6cf72`, checked by SHA-256
+when CMake enables the witness. Nothing from that tree is compiled into
+Godot by this option. OpenSSL is a test-only dependency, for hashes, not
+a codec dependency. The guarded LOT adapter in this witness is for the
+test harness only: it exercises D's native neutral worker transport
+without routing LOT through production Godot open or playback admission.
+
+Rebuild the approved SDK positives in private storage if needed (the SDK
+recipes and hashes linked above apply). The Python verifier only opens
+the seven allowlisted fixture IDs (4, 5, 15, 16, 19, 20, 25) and pins
+their sources before passing any to the codec. It never opens portrait
+media. Reproduce, for example:
+
+```sh
+cmake -S godot_port/tools/codec -B "$LOT_WORKER_BUILD" \
+  -DYZK_BUILD_GDEXTENSION=OFF -DYZK_CODEC_LOT_CORE_API=ON \
+  -DYZK_LOT_WORKER_TRANSPORT_DIR="$PINNED_D/godot_port/tools/codec/media" \
+  -DAU_SOURCE_DIR="$ARC_UNPACKER_CHECKOUT"
+cmake --build "$LOT_WORKER_BUILD" --target codec_lot_worker_witness
+python3 -B godot_port/tests/codec_golden/verify_lot_worker_witness.py \
+  --candidate "$LOT_WORKER_BUILD/codec_lot_worker_witness" \
+  --case "4=$SDK_LOT_411" --case "5=$SDK_LOT_444" \
+  --case "15=$SDK_LOT_411_WIDE" --case "16=$SDK_LOT_444_WIDE" \
+  --case "19=$SDK_LOT_411_SQUARE" --case "20=$SDK_LOT_444_SQUARE" \
+  --case "25=$SDK_LOT_PCM16"
+```
+
+The independent matrix checks initial/grouped presentation, every exact
+seek target and ready tail, the raw reference anchor and both predictors
+actually passed to the B decoder, including either side of the second
+I. Retired generations already hold real decoded pictures when canceled
+or superseded. A finished video result and an active/ready PCM job remain
+charged along with the retained source/index during an over-budget
+request, and no output lease is left when the final owner is destroyed.
+The isolated ledger's working-set quotes are not RSS or whole-engine
+limits. The soundtrack replays an actual worker decode once and checks
+10 sample-index slices of that completed result against independently
+authored PCM, including chunk edges and EOF. It does not claim native
+compressed audio seek/resume, a device clock, a Godot multimedia path,
+or additional release-enabled formats. No test prints raw assets.
