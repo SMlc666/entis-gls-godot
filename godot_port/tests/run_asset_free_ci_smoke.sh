@@ -38,6 +38,7 @@ case "$mode" in
       sprite_effect
       sprite_tree_contract
       thumbnail_bounds
+      test_save_cleanup
       tone_filter_native
       vfs_collision
       vm_cooperative_sleep
