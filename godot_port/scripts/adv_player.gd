@@ -2793,7 +2793,8 @@ func _sync_host_window_canvas() -> bool:
 	var modal_name: String = modal_frames.back().name if not modal_frames.is_empty() else ""
 	var restore_focus := _track_native_modal_focus(window, modal_frames)
 	var native_surface_has_input := not _project_ui_owns_input() and _native_window_ready_for_input(window)
-	_sync_host_sprite_children(window.root_sprites, host_window_canvas, seen, filter_title_depth, native_surface_has_input, modal_name, false, native_surface_has_input)
+	var front_modal: Variant = modal_frames.back() if not modal_frames.is_empty() else null
+	_sync_host_sprite_children(window.root_sprites, host_window_canvas, seen, filter_title_depth, native_surface_has_input, modal_name, false, native_surface_has_input, front_modal)
 	var has_story_tree := not is_title_mode and not window.root_sprites.is_empty()
 	_set_story_window_compositor_active(has_story_tree)
 	if not is_title_mode:
@@ -3264,9 +3265,11 @@ func _get_host_cursor_position() -> Vector2i:
 	return NativeCanvasLayout.logical_cursor(get_viewport_rect().size, get_global_mouse_position())
 
 
-func _sync_host_sprite_children(sprites: Array, parent: Control, seen: Dictionary, filter_title_depth: bool, ancestors_enabled: bool = true, modal_name: String = "", inside_modal: bool = false, native_surface_has_input: bool = true) -> void:
+func _sync_host_sprite_children(sprites: Array, parent: Control, seen: Dictionary, filter_title_depth: bool, ancestors_enabled: bool = true, modal_name: String = "", inside_modal: bool = false, native_surface_has_input: bool = true, front_window_modal: Variant = null) -> void:
 	# Keep painting and mouse hit order consistent with the source depth.
 	var ordered := NativeBitmapCompositor.ordered_for_paint(sprites)
+	if front_window_modal != null:
+		NativeUiModal.put_confirm_veil_behind_dialog(front_window_modal, ordered)
 	var next_index := parent.get_child_count()
 	for child in parent.get_children():
 		if child.has_meta("native_sprite_id"):
