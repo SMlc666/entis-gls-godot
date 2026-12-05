@@ -292,6 +292,8 @@ class PendingModalCommand extends RefCounted:
 	var consume: int
 
 var _pending_modal_command: PendingModalCommand
+var _pending_movie_open: CsxHostClass.MovieOpenTicket
+var _pending_movie_owner: CsxHostClass.HostSprite
 var _pending_window_detach: DeferredWindowDetach
 var awaiting_host_confirmation: bool = false
 var host_confirmation_resolved: bool = false
@@ -311,6 +313,7 @@ func _init(p_host: CsxHostClass = null) -> void:
 ## not be resumed. It severs reachable CSX container/object references before
 ## dropping VM roots so RefCounted cycles among those values can be released.
 func shutdown_runtime() -> void:
+	_cancel_pending_movie_open()
 	_finish_deferred_window_detach()
 	if host != null and host.has_method("resolve_confirmation"):
 		host.call("resolve_confirmation", 0)
@@ -809,6 +812,7 @@ func start_entry(func_name: String, args: Array = []) -> bool:
 		return false
 	_finish_deferred_window_detach()
 	_pending_modal_command = null
+	_cancel_pending_movie_open()
 	if awaiting_host_confirmation and not host_confirmation_resolved:
 		host.resolve_confirmation(0)
 	awaiting_host_confirmation = false
@@ -837,6 +841,9 @@ func call_function_sync(func_name: String, args: Array, max_steps: int = 1_000_0
 
 func call_address_sync(address: int, args: Array, max_steps: int = 1_000_000) -> Dictionary:
 	last_error = ""
+	if _pending_movie_open != null:
+		last_error = "等待影片打开期间不能执行同步 CSX 调用。"
+		return {"ok": false, "error": last_error, "steps": 0, "side_effects_may_have_occurred": false}
 	if awaiting_host_confirmation:
 		last_error = "等待宿主确认期间不能执行同步 CSX 调用。"
 		return {"ok": false, "error": last_error, "steps": 0, "side_effects_may_have_occurred": false}
@@ -938,7 +945,29 @@ func _runtime_monotonic_usec() -> int:
 	return host.runtime_monotonic_usec() if host != null else Time.get_ticks_usec()
 
 
+func _cancel_pending_movie_open() -> void:
+	if _pending_movie_owner != null:
+		_pending_movie_owner.cancel_background_movie_open(_pending_movie_open)
+	_pending_movie_open = null
+	_pending_movie_owner = null
+
+
+func _defer_authored_movie_open(spr: CsxHostClass.HostSprite, args: Array) -> bool:
+	if is_synchronous_call or args.is_empty() or _pending_movie_open != null:
+		return false
+	var ticket := spr.begin_background_movie_open(str(args[0]), ip)
+	if ticket == null:
+		return false
+	_pending_movie_owner = spr
+	_pending_movie_open = ticket
+	cooperative_yield_requested = true
+	return true
+
+
 func refresh_cooperative_sleep() -> bool:
+	if _pending_movie_open != null and not _pending_movie_open.resolved:
+		cooperative_yield_requested = true
+		return true
 	if _pending_modal_command != null and not is_synchronous_call and _resume_timed_modal_command():
 		cooperative_yield_requested = true
 		return true
@@ -975,6 +1004,15 @@ func step() -> bool:
 	# An error belongs to the previous step only; a failed synchronous call
 	# returns its own error and must not poison the next resumed VM instruction.
 	last_error = ""
+	if _pending_movie_open != null:
+		if _pending_movie_open.resume_ip != ip:
+			_cancel_pending_movie_open()
+			last_error = "影片打开完成时脚本续点已经变化。"
+			return false
+		var open_result := _pending_movie_owner.finish_background_movie_open(_pending_movie_open)
+		_pending_movie_open = null
+		_pending_movie_owner = null
+		eval_stack.append(_sprite_error_code(open_result, 1))
 	if awaiting_host_confirmation:
 		if not host_confirmation_resolved:
 			cooperative_yield_requested = true
@@ -1515,6 +1553,8 @@ func step() -> bool:
 					return true
 				elif receiver is CsxHostClass.HostSprite:
 					var spr := receiver as CsxHostClass.HostSprite
+					if func_name == "OpenMovie" and _defer_authored_movie_open(spr, method_args):
+						return true
 					var sres = _dispatch_sprite_method(spr, func_name, method_args)
 					if not last_error.is_empty(): return false
 					eval_stack.append(sres)

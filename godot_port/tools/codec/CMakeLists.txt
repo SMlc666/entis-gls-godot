@@ -80,6 +80,10 @@ if(YZK_CODEC_SANITIZERS)
   target_link_options(yzk_codec_core INTERFACE -fsanitize=address,undefined)
 endif()
 
+if(YZK_CODEC_CORE_TESTS OR YZK_BUILD_GDEXTENSION)
+  find_package(Threads REQUIRED)
+endif()
+
 if(YZK_CODEC_CORE_TESTS)
   enable_testing()
   add_executable(codec_shading_test core/tests/shading_test.cc)
@@ -94,14 +98,25 @@ if(YZK_CODEC_CORE_TESTS)
   add_executable(codec_valid_corpus_test core/tests/valid_corpus_test.cc)
   target_link_libraries(codec_valid_corpus_test PRIVATE yzk_codec_core)
   add_test(NAME codec_valid_corpus_properties COMMAND codec_valid_corpus_test)
+  add_executable(codec_media_worker_test ../../tests/codec_decode_worker_test.cc)
+  add_executable(codec_media_prefetch_test ../../tests/codec_mei_prefetch_test.cc)
+  foreach(test IN ITEMS codec_media_worker_test codec_media_prefetch_test)
+    target_compile_features(${test} PRIVATE cxx_std_17)
+    target_link_libraries(${test} PRIVATE Threads::Threads)
+    add_test(NAME ${test} COMMAND ${test})
+  endforeach()
+  add_custom_target(codec_check_targets DEPENDS
+    codec_shading_test codec_container_test codec_decode_test codec_valid_corpus_test
+    codec_media_worker_test codec_media_prefetch_test)
   add_executable(codec_core_benchmark core/tests/core_benchmark.cc)
   target_link_libraries(codec_core_benchmark PRIVATE yzk_codec_core)
   if(YZK_CODEC_SANITIZERS)
-    foreach(test IN ITEMS codec_shading_test codec_container_test codec_decode_test codec_valid_corpus_test)
+    foreach(test IN ITEMS codec_shading_test codec_container_test codec_decode_test codec_valid_corpus_test
+        codec_media_worker_test codec_media_prefetch_test)
       target_compile_options(${test} PRIVATE
         -g -O1 -fno-omit-frame-pointer -fno-pie
         -fsanitize=address,undefined -fno-sanitize-recover=all)
-      target_link_options(${test} PRIVATE -no-pie)
+      target_link_options(${test} PRIVATE -no-pie -fsanitize=address,undefined)
     endforeach()
   endif()
 endif()
@@ -131,7 +146,7 @@ add_library(yzk_codec SHARED
   "${CMAKE_CURRENT_LIST_DIR}/../yzk_codec.cc"
 
 )
-target_link_libraries(yzk_codec PRIVATE godot-cpp yzk_codec_core_objects)
+target_link_libraries(yzk_codec PRIVATE godot-cpp yzk_codec_core_objects Threads::Threads)
 target_compile_features(yzk_codec PRIVATE cxx_std_17)
 target_compile_options(yzk_codec PRIVATE -include cstdint)
 target_link_options(yzk_codec PRIVATE -Wl,--no-undefined)

@@ -21,6 +21,9 @@
 #include "codec/core/mei_frame.h"
 #include "codec/core/still_audio.h"
 
+#include "codec/media/mei_prefetch.h"
+#include "codec/media/mei_open.h"
+
 #include <godot_cpp/classes/ref_counted.hpp>
 #include <godot_cpp/core/class_db.hpp>
 #include <godot_cpp/core/defs.hpp>
@@ -28,6 +31,8 @@
 #include <godot_cpp/variant/dictionary.hpp>
 #include <godot_cpp/variant/array.hpp>
 #include <godot_cpp/variant/packed_byte_array.hpp>
+
+#include <godot_cpp/variant/typed_array.hpp>
 
 #if defined(_WIN32)
 #define YZK_EXPORT __declspec(dllexport)
@@ -86,11 +91,14 @@ uint8_t *allocate_sink(void *state, size_t size) {
 
 namespace godot {
 
+#include "codec/media/mei_scalar_source.inc"
+
 class YzkCodec final : public RefCounted {
     GDCLASS(YzkCodec, RefCounted)
 
     struct MeiMovieIndex : codec::MeiIndexMetadata {
         PackedByteArray source;
+        std::shared_ptr<const yzk::media::MovieBytes> prepared_source;
         bool attempted = false;
         bool valid = false;
         std::string error;
@@ -102,7 +110,28 @@ class YzkCodec final : public RefCounted {
     mutable std::mutex mei_index_mutex_;
     mutable MeiMovieIndex mei_index_;
 
+    // Main-thread COW guard. The worker's neutral source never calls Godot:
+    // it receives an immutable pointer, and the worker joins before this
+    // snapshot can be released. Rebind only when there are no outstanding jobs.
+    PackedByteArray mei_background_input_;
+    std::shared_ptr<const yzk::media::MovieBytes> mei_background_owned_;
+    std::unique_ptr<yzk::media::MeiOpenWorker> mei_open_worker_;
+    std::shared_ptr<const MeiScalarSource> mei_background_source_;
+    std::unique_ptr<yzk::media::MeiWorker> mei_worker_;
+
+
+
+    codec::ByteView current_mei_input(const PackedByteArray &input) const {
+        if (input.is_empty() && mei_index_.prepared_source)
+            return {mei_index_.prepared_source->data(), mei_index_.prepared_source->size()};
+        return bytes(input);
+    }
+
     bool get_or_build_mei_index(const PackedByteArray &input, std::string &error) const {
+        if (input.is_empty() && mei_index_.prepared_source) {
+            ++mei_index_.reuse_count;
+            return true;
+        }
         // Holding this snapshot keeps the backing allocation alive. Godot's
         // PackedByteArray copy-on-write makes writes detach from the shared
         // storage, so a live snapshot plus size/pointer identity is a stable
@@ -162,6 +191,14 @@ public:
     Dictionary decode_mei_b_frame(const PackedByteArray &input, int64_t frame_index,
         const PackedByteArray &previous_rgba, const PackedByteArray &next_rgba,
         int64_t play_mode_flags = 0) const;
+    int64_t queue_mei_background(const PackedByteArray &input, int64_t index,
+        const PackedByteArray &previous, int64_t flags, bool seek, int64_t queue_bytes,
+        int64_t retained_bytes);
+    Dictionary poll_mei_background(int64_t generation);
+    int64_t queue_mei_open(const String &filename);
+    Dictionary poll_mei_open(int64_t generation);
+    void cancel_mei_background(bool wait = false);
+    bool mei_background_idle() const;
     Array build_shading_levels(const PackedByteArray &rgba, int64_t width, int64_t height) const;
 };
 
@@ -176,6 +213,13 @@ void YzkCodec::_bind_methods() {
     ClassDB::bind_method(D_METHOD("decode_mei_i_frame", "input", "frame_index", "play_mode_flags"), &YzkCodec::decode_mei_i_frame, DEFVAL(0));
     ClassDB::bind_method(D_METHOD("decode_mei_p_frame", "input", "frame_index", "previous_rgba", "play_mode_flags"), &YzkCodec::decode_mei_p_frame, DEFVAL(0));
     ClassDB::bind_method(D_METHOD("decode_mei_b_frame", "input", "frame_index", "previous_rgba", "next_rgba", "play_mode_flags"), &YzkCodec::decode_mei_b_frame, DEFVAL(0));
+    ClassDB::bind_method(D_METHOD("queue_mei_background", "input", "index", "previous", "flags",
+        "seek", "queue_bytes", "retained_bytes"), &YzkCodec::queue_mei_background);
+    ClassDB::bind_method(D_METHOD("poll_mei_background", "generation"), &YzkCodec::poll_mei_background);
+    ClassDB::bind_method(D_METHOD("queue_mei_open", "filename"), &YzkCodec::queue_mei_open);
+    ClassDB::bind_method(D_METHOD("poll_mei_open", "generation"), &YzkCodec::poll_mei_open);
+    ClassDB::bind_method(D_METHOD("cancel_mei_background", "wait"), &YzkCodec::cancel_mei_background, DEFVAL(false));
+    ClassDB::bind_method(D_METHOD("mei_background_idle"), &YzkCodec::mei_background_idle);
     ClassDB::bind_method(D_METHOD("build_shading_levels", "rgba", "width", "height"), &YzkCodec::build_shading_levels);
 }
 
@@ -185,7 +229,8 @@ Dictionary YzkCodec::get_mei_index_stats() const try {
     result["attempted"] = mei_index_.attempted;
     result["valid"] = mei_index_.valid;
     result["frame_count"] = static_cast<int64_t>(mei_index_.frames.size());
-    result["input_size"] = mei_index_.source.size();
+    result["input_size"] = mei_index_.prepared_source
+        ? static_cast<int64_t>(mei_index_.prepared_source->size()) : mei_index_.source.size();
     result["build_count"] = static_cast<int64_t>(mei_index_.build_count);
     result["reuse_count"] = static_cast<int64_t>(mei_index_.reuse_count);
     result["validation_us"] = static_cast<int64_t>(mei_index_.validation_us);
@@ -303,6 +348,78 @@ Dictionary YzkCodec::decode_mio(const PackedByteArray &input) const try {
     return codec_failure("Unknown native MIO decoder error.");
 }
 
+static Dictionary pack_mei_open(const codec::MeiIndexMetadata &index, const PackedByteArray &samples,
+    const codec::Result<codec::DecodedMeiFrame> &decoded_first) {
+    const size_t width = index.width, height = index.height;
+    const std::vector<MeiFrameRecord> &frame_records = index.frames;
+    const uint32_t declared_frames = index.declared_frames;
+    const uint32_t duration_ms = index.duration_ms;
+    const uint32_t declared_samples = index.declared_samples;
+    const uint32_t channels = index.channels;
+    const uint32_t sample_rate = index.sample_rate;
+    const uint32_t bits_per_sample = index.bits_per_sample;
+    if (decoded_first.status.code == codec::ErrorCode::allocation_failure
+        || decoded_first.status.code == codec::ErrorCode::internal_error)
+        return codec_failure(decoded_first.status.message());
+    const auto &first = decoded_first.value;
+    const bool first_frame_entropy_decoded = first.entropy_decoded;
+    const bool first_frame_decoded = static_cast<bool>(decoded_first);
+    Dictionary result;
+    result["ok"] = true;
+    result["width"] = static_cast<int64_t>(width);
+    result["height"] = static_cast<int64_t>(height);
+    result["frame_count"] = static_cast<int64_t>(declared_frames);
+    result["frame_record_count"] = static_cast<int64_t>(frame_records.size());
+    Array frame_info;
+    if (frame_info.resize(static_cast<int64_t>(frame_records.size())) != OK)
+        return codec_failure("Cannot allocate MEI frame metadata.");
+    for (size_t index = 0; index < frame_records.size(); ++index) {
+        const MeiFrameRecord &frame = frame_records[index];
+        Dictionary item;
+        item["index"] = static_cast<int64_t>(index);
+        item["record_type"] = frame.record_type.c_str();
+        item["picture_type"] = String::utf8(&frame.picture_type, 1);
+        item["payload_size"] = static_cast<int64_t>(frame.payload_size);
+        item["eri_version"] = frame.eri_version;
+        item["operation_flags"] = frame.operation_flags;
+        item["encode_type"] = frame.encode_type;
+        item["bit_count"] = frame.bit_count;
+        frame_info[static_cast<int64_t>(index)] = item;
+    }
+    result["video_frame_info"] = frame_info;
+    result["duration_ms"] = static_cast<int64_t>(duration_ms);
+    result["sample_count_per_channel"] = static_cast<int64_t>(declared_samples);
+    result["channels"] = static_cast<int64_t>(channels);
+    result["sample_rate"] = static_cast<int64_t>(sample_rate);
+    result["bits_per_sample"] = static_cast<int64_t>(bits_per_sample);
+    result["audio_data"] = samples;
+    result["first_frame_entropy_decoded"] = first_frame_entropy_decoded;
+    result["first_frame_decoded"] = first_frame_decoded;
+    result["first_frame_coefficient_count"] = static_cast<int64_t>(first.coefficients.size());
+    result["first_frame_min_luma"] = first.minimum_luma;
+    result["first_frame_max_luma"] = first.maximum_luma;
+    if (first_frame_entropy_decoded) {
+        const PackedByteArray coefficient_bytes = copy_packed_output(first.coefficients.data(), first.coefficients.size());
+        result["first_frame_coefficients"] = coefficient_bytes;
+    }
+    if (first_frame_decoded) {
+        const PackedByteArray rgba = copy_packed_output(first.rgba.data(), first.rgba.size());
+        result["first_frame_rgba"] = rgba;
+        PackedByteArray reference_rgba;
+        if (first.reference_rgba.empty()) {
+            reference_rgba = rgba;
+        } else {
+            reference_rgba = copy_packed_output(first.reference_rgba.data(), first.reference_rgba.size());
+        }
+        result["first_frame_reference_rgba"] = reference_rgba;
+    }
+    result["video_frames_decoded"] = false;
+    result["video_error"] = first_frame_decoded
+        ? "First I-frame reconstructed; remaining I/P/B frames are pending."
+        : String::utf8(decoded_first.status.message());
+    return result;
+}
+
 Dictionary YzkCodec::decode_mei(const PackedByteArray &input) const {
     try {
         std::lock_guard<std::mutex> index_lock(mei_index_mutex_);
@@ -312,14 +429,8 @@ Dictionary YzkCodec::decode_mei(const PackedByteArray &input) const {
         if (!get_or_build_mei_index(input, validation_error))
             return codec_failure(validation_error);
         const MeiMovieIndex &index = mei_index_;
+        const auto &frame_records = index.frames;
         const size_t width = index.width, height = index.height;
-        const std::vector<MeiFrameRecord> &frame_records = index.frames;
-        const uint32_t declared_frames = index.declared_frames;
-        const uint32_t duration_ms = index.duration_ms;
-        const uint32_t declared_samples = index.declared_samples;
-        const uint32_t channels = index.channels;
-        const uint32_t sample_rate = index.sample_rate;
-        const uint32_t bits_per_sample = index.bits_per_sample;
         PackedByteArray samples;
         const auto audio_status = codec::detail::decode_mei_audio_preflighted(
             bytes(input), index, {allocate_sink, &samples});
@@ -327,66 +438,7 @@ Dictionary YzkCodec::decode_mei(const PackedByteArray &input) const {
         const MeiFrameRecord &first_frame = frame_records.front();
         const auto decoded_first = codec::decode_mei_first_frame(
             {input.ptr() + first_frame.offset, first_frame.payload_size}, width, height, first_frame);
-        if (decoded_first.status.code == codec::ErrorCode::allocation_failure
-            || decoded_first.status.code == codec::ErrorCode::internal_error)
-            return codec_failure(decoded_first.status.message());
-        const auto &first = decoded_first.value;
-        const bool first_frame_entropy_decoded = first.entropy_decoded;
-        const bool first_frame_decoded = static_cast<bool>(decoded_first);
-        Dictionary result;
-        result["ok"] = true;
-        result["width"] = static_cast<int64_t>(width);
-        result["height"] = static_cast<int64_t>(height);
-        result["frame_count"] = static_cast<int64_t>(declared_frames);
-        result["frame_record_count"] = static_cast<int64_t>(frame_records.size());
-        Array frame_info;
-        if (frame_info.resize(static_cast<int64_t>(frame_records.size())) != OK)
-            return codec_failure("Cannot allocate MEI frame metadata.");
-        for (size_t index = 0; index < frame_records.size(); ++index) {
-            const MeiFrameRecord &frame = frame_records[index];
-            Dictionary item;
-            item["index"] = static_cast<int64_t>(index);
-            item["record_type"] = frame.record_type.c_str();
-            item["picture_type"] = String::utf8(&frame.picture_type, 1);
-            item["payload_size"] = static_cast<int64_t>(frame.payload_size);
-            item["eri_version"] = frame.eri_version;
-            item["operation_flags"] = frame.operation_flags;
-            item["encode_type"] = frame.encode_type;
-            item["bit_count"] = frame.bit_count;
-            frame_info[static_cast<int64_t>(index)] = item;
-        }
-        result["video_frame_info"] = frame_info;
-        result["duration_ms"] = static_cast<int64_t>(duration_ms);
-        result["sample_count_per_channel"] = static_cast<int64_t>(declared_samples);
-        result["channels"] = static_cast<int64_t>(channels);
-        result["sample_rate"] = static_cast<int64_t>(sample_rate);
-        result["bits_per_sample"] = static_cast<int64_t>(bits_per_sample);
-        result["audio_data"] = samples;
-        result["first_frame_entropy_decoded"] = first_frame_entropy_decoded;
-        result["first_frame_decoded"] = first_frame_decoded;
-        result["first_frame_coefficient_count"] = static_cast<int64_t>(first.coefficients.size());
-        result["first_frame_min_luma"] = first.minimum_luma;
-        result["first_frame_max_luma"] = first.maximum_luma;
-        if (first_frame_entropy_decoded) {
-            const PackedByteArray coefficient_bytes = copy_packed_output(first.coefficients.data(), first.coefficients.size());
-            result["first_frame_coefficients"] = coefficient_bytes;
-        }
-        if (first_frame_decoded) {
-            const PackedByteArray rgba = copy_packed_output(first.rgba.data(), first.rgba.size());
-            result["first_frame_rgba"] = rgba;
-            PackedByteArray reference_rgba;
-            if (first.reference_rgba.empty()) {
-                reference_rgba = rgba;
-            } else {
-                reference_rgba = copy_packed_output(first.reference_rgba.data(), first.reference_rgba.size());
-            }
-            result["first_frame_reference_rgba"] = reference_rgba;
-        }
-        result["video_frames_decoded"] = false;
-        result["video_error"] = first_frame_decoded
-            ? "First I-frame reconstructed; remaining I/P/B frames are pending."
-            : String::utf8(decoded_first.status.message());
-        return result;
+        return pack_mei_open(index, samples, decoded_first);
     } catch (const std::exception &error) {
         return codec_failure(error.what());
     } catch (...) {
@@ -417,7 +469,8 @@ static Dictionary pack_mei_frame(const codec::Result<codec::DecodedMeiFrame> &de
 Dictionary YzkCodec::decode_mei_i_frame(const PackedByteArray &input, int64_t frame_index,
     int64_t play_mode_flags) const try {
     std::lock_guard<std::mutex> index_lock(mei_index_mutex_);
-    if (input.size() < 64 || static_cast<size_t>(input.size()) > kMaxCodecInputBytes)
+    const auto view = current_mei_input(input);
+    if (view.size < 64 || view.size > kMaxCodecInputBytes)
         return codec_failure("MEI input size is outside the supported bounds.");
     std::string validation_error;
     if (!get_or_build_mei_index(input, validation_error))
@@ -425,7 +478,7 @@ Dictionary YzkCodec::decode_mei_i_frame(const PackedByteArray &input, int64_t fr
     const MeiMovieIndex &index = mei_index_;
     const size_t width = index.width, height = index.height;
     const std::vector<MeiFrameRecord> &frame_records = index.frames;
-    if (codec::estimate_mei_frame_working_set(static_cast<size_t>(input.size()), index, 0, 0)
+    if (codec::estimate_mei_frame_working_set(view.size, index, 0, 0)
         > kMaxMeiWorkingSetBytes)
         return codec_failure("MEI frame estimated live working set would exceed the 256 MiB session budget.");
     if (frame_index < 0 || static_cast<uint64_t>(frame_index) >= frame_records.size())
@@ -434,7 +487,7 @@ Dictionary YzkCodec::decode_mei_i_frame(const PackedByteArray &input, int64_t fr
     if (frame.picture_type != 'I' || frame.record_type != "ImageFrm")
         return codec_failure("Selected MEI frame is differential and needs reference frames.");
     return pack_mei_frame(codec::decode_mei_frame(
-        {input.ptr() + frame.offset, frame.payload_size}, width, height, frame,
+        {view.data + frame.offset, frame.payload_size}, width, height, frame,
         {}, {}, static_cast<uint32_t>(play_mode_flags)), frame_index, width, height);
 } catch (const std::exception &error) {
     return codec_failure(error.what());
@@ -445,7 +498,8 @@ Dictionary YzkCodec::decode_mei_i_frame(const PackedByteArray &input, int64_t fr
 Dictionary YzkCodec::decode_mei_p_frame(const PackedByteArray &input, int64_t frame_index,
     const PackedByteArray &previous_rgba, int64_t play_mode_flags) const try {
     std::lock_guard<std::mutex> index_lock(mei_index_mutex_);
-    if (input.size() < 64 || static_cast<size_t>(input.size()) > kMaxCodecInputBytes)
+    const auto view = current_mei_input(input);
+    if (view.size < 64 || view.size > kMaxCodecInputBytes)
         return codec_failure("MEI input size is outside the supported bounds.");
     std::string validation_error;
     if (!get_or_build_mei_index(input, validation_error))
@@ -453,7 +507,7 @@ Dictionary YzkCodec::decode_mei_p_frame(const PackedByteArray &input, int64_t fr
     const MeiMovieIndex &index = mei_index_;
     const size_t width = index.width, height = index.height;
     const std::vector<MeiFrameRecord> &frame_records = index.frames;
-    if (codec::estimate_mei_frame_working_set(static_cast<size_t>(input.size()), index,
+    if (codec::estimate_mei_frame_working_set(view.size, index,
         static_cast<uint64_t>(previous_rgba.size()), 0) > kMaxMeiWorkingSetBytes)
         return codec_failure("MEI frame estimated live working set would exceed the 256 MiB session budget.");
     if (frame_index < 0 || static_cast<uint64_t>(frame_index) >= frame_records.size())
@@ -464,7 +518,7 @@ Dictionary YzkCodec::decode_mei_p_frame(const PackedByteArray &input, int64_t fr
     if (width > SIZE_MAX / height / 4 || previous_rgba.size() != static_cast<int64_t>(width * height * 4))
         return codec_failure("Previous MEI reference frame has invalid dimensions.");
     return pack_mei_frame(codec::decode_mei_frame(
-        {input.ptr() + frame.offset, frame.payload_size}, width, height, frame,
+        {view.data + frame.offset, frame.payload_size}, width, height, frame,
         bytes(previous_rgba), {}, static_cast<uint32_t>(play_mode_flags)), frame_index, width, height);
 } catch (const std::exception &error) {
     return codec_failure(error.what());
@@ -476,7 +530,8 @@ Dictionary YzkCodec::decode_mei_b_frame(const PackedByteArray &input, int64_t fr
     const PackedByteArray &previous_rgba, const PackedByteArray &next_rgba,
     int64_t play_mode_flags) const try {
     std::lock_guard<std::mutex> index_lock(mei_index_mutex_);
-    if (input.size() < 64 || static_cast<size_t>(input.size()) > kMaxCodecInputBytes)
+    const auto view = current_mei_input(input);
+    if (view.size < 64 || view.size > kMaxCodecInputBytes)
         return codec_failure("MEI input size is outside the supported bounds.");
     std::string validation_error;
     if (!get_or_build_mei_index(input, validation_error))
@@ -484,7 +539,7 @@ Dictionary YzkCodec::decode_mei_b_frame(const PackedByteArray &input, int64_t fr
     const MeiMovieIndex &index = mei_index_;
     const size_t width = index.width, height = index.height;
     const std::vector<MeiFrameRecord> &frame_records = index.frames;
-    if (codec::estimate_mei_frame_working_set(static_cast<size_t>(input.size()), index,
+    if (codec::estimate_mei_frame_working_set(view.size, index,
         static_cast<uint64_t>(previous_rgba.size()), static_cast<uint64_t>(next_rgba.size()))
         > kMaxMeiWorkingSetBytes)
         return codec_failure("MEI frame estimated live working set would exceed the 256 MiB session budget.");
@@ -498,12 +553,226 @@ Dictionary YzkCodec::decode_mei_b_frame(const PackedByteArray &input, int64_t fr
         || next_rgba.size() != static_cast<int64_t>(width * height * 4))
         return codec_failure("MEI B-frame reference images have invalid dimensions.");
     return pack_mei_frame(codec::decode_mei_frame(
-        {input.ptr() + frame.offset, frame.payload_size}, width, height, frame,
+        {view.data + frame.offset, frame.payload_size}, width, height, frame,
         bytes(previous_rgba), bytes(next_rgba), static_cast<uint32_t>(play_mode_flags)), frame_index, width, height);
 } catch (const std::exception &error) {
     return codec_failure(error.what());
 } catch (...) {
     return codec_failure("Unknown native codec error.");
+}
+
+int64_t YzkCodec::queue_mei_background(const PackedByteArray &input, int64_t index,
+    const PackedByteArray &previous, int64_t flags, bool seek, int64_t queue_bytes,
+    int64_t retained_bytes) try {
+    // 0 means temporarily busy; -1 means this request uses the existing
+    // synchronous path. Neither reports a decode success.
+    const auto view = current_mei_input(input);
+    if (view.size < 64 || view.size > kMaxCodecInputBytes ||
+        index < 0 || queue_bytes <= 0 || queue_bytes > static_cast<int64_t>(kMaxMeiWorkingSetBytes) ||
+        retained_bytes < 0 || retained_bytes > static_cast<int64_t>(kMaxMeiWorkingSetBytes))
+        return -1;
+    std::lock_guard<std::mutex> index_lock(mei_index_mutex_);
+    std::string error;
+    if (!get_or_build_mei_index(input, error) || static_cast<uint64_t>(index) >= mei_index_.frames.size())
+        return -1;
+
+    const auto &frames = mei_index_.frames;
+    const auto rgba_bytes = static_cast<uint64_t>(mei_index_.width) * mei_index_.height * 4;
+    if (!seek && previous.size() != static_cast<int64_t>(rgba_bytes))
+        return -1;
+
+    // Bound the largest group that can be retained by this request. A seek
+    // may decode several GOPs, but releases each preceding display group.
+    auto begin = static_cast<size_t>(index);
+    if (seek)
+        while (begin > 0 && frames[begin].picture_type != 'I')
+            --begin;
+    uint64_t max_group = 1;
+    for (size_t anchor = begin; anchor < frames.size() - 1;) {
+        if (seek && anchor >= static_cast<size_t>(index))
+            break;
+        size_t next = anchor + 1;
+        while (next < frames.size() && frames[next].picture_type == 'B')
+            ++next;
+        max_group = std::max(max_group, static_cast<uint64_t>(next - anchor));
+        anchor = next;
+        if (!seek)
+            break;
+    }
+    if (rgba_bytes == 0 || max_group > static_cast<uint64_t>(queue_bytes) / rgba_bytes)
+        return -1;
+
+    // A's kernel estimate includes source, worker scratch and both
+    // predictors. Add the retained main-thread presentation data supplied by
+    // the caller and reserve both worker output plus packed bridge transfer.
+    const auto peak = codec::estimate_mei_frame_working_set(view.size, mei_index_, rgba_bytes, rgba_bytes)
+        + static_cast<uint64_t>(retained_bytes)
+        + (max_group + 1) * rgba_bytes * 2
+        + static_cast<uint64_t>(frames.size()) * sizeof(MeiFrameRecord);
+    if (peak > kMaxMeiWorkingSetBytes)
+        return -1;
+
+    if (!mei_worker_)
+        mei_worker_ = std::make_unique<yzk::media::MeiWorker>(kMaxMeiWorkingSetBytes);
+    if (!mei_worker_->idle())
+        return 0;
+    if (!mei_background_source_ || mei_background_source_->encoded_data() != view.data
+        || mei_background_source_->encoded_size() != view.size) {
+        mei_background_source_ = std::make_shared<MeiScalarSource>(
+            view.data, view.size, mei_index_.width, mei_index_.height, frames);
+        mei_background_input_ = input;
+        mei_background_owned_ = input.is_empty() ? mei_index_.prepared_source : nullptr;
+    }
+    auto source = mei_background_source_;
+    auto predictor = yzk::media::Bytes{};
+    if (!seek)
+        predictor.assign(previous.ptr(), previous.ptr() + previous.size());
+    auto submitted = mei_worker_->submit(static_cast<size_t>(peak),
+        [source = std::move(source), index = static_cast<size_t>(index), flags = static_cast<uint32_t>(flags),
+         seek, queue_bytes = static_cast<size_t>(queue_bytes), previous = std::move(predictor)]
+        (const yzk::media::MeiCancel &cancel) {
+            if (seek)
+                return yzk::media::decode_mei_seek(*source, index, flags, queue_bytes, cancel);
+            return yzk::media::decode_mei_group(*source, index, previous, flags, queue_bytes, cancel);
+        });
+    return static_cast<int64_t>(submitted);
+} catch (...) {
+    return -1;
+}
+
+Dictionary YzkCodec::poll_mei_background(int64_t generation) try {
+    Dictionary result;
+    result["status"] = 2; // Pending. All Godot publication is on this thread.
+    if (generation <= 0 || !mei_worker_)
+        return result;
+    mei_worker_->consume(static_cast<uint64_t>(generation), [&](const auto &event) {
+        if (event.failure)
+            std::rethrow_exception(event.failure);
+        if (!event.value) {
+            result["status"] = -1;
+            result["error"] = "MEI worker returned no result.";
+            return;
+        }
+        const auto &batch = *event.value;
+        if (batch.status == yzk::media::MeiBatch::Status::End) {
+            result["status"] = 0;
+            return;
+        }
+        if (batch.status != yzk::media::MeiBatch::Status::Ready) {
+            result["status"] = -1;
+            result["error"] = String::utf8(batch.error.c_str());
+            return;
+        }
+        TypedArray<Dictionary> frames;
+        for (const auto &frame : batch.frames) {
+            Dictionary item;
+            item["rgba"] = copy_packed_output(frame.pixels.data(), frame.pixels.size());
+            item["index"] = static_cast<int64_t>(frame.index);
+            item["width"] = static_cast<int64_t>(mei_background_source_->width());
+            item["height"] = static_cast<int64_t>(mei_background_source_->height());
+            frames.push_back(item);
+        }
+        result["frames"] = frames;
+        result["anchor_index"] = static_cast<int64_t>(batch.anchor_index);
+        result["anchor_rgba"] = copy_packed_output(batch.anchor_pixels.data(), batch.anchor_pixels.size());
+        result["status"] = 1;
+    });
+    return result;
+} catch (const std::exception &error) {
+    Dictionary result;
+    result["status"] = -1;
+    result["error"] = String::utf8(error.what());
+    return result;
+} catch (...) {
+    Dictionary result;
+    result["status"] = -1;
+    result["error"] = "Unknown MEI worker error.";
+    return result;
+}
+
+int64_t YzkCodec::queue_mei_open(const String &filename) try {
+    if (filename.is_empty() || mei_index_.attempted || mei_worker_)
+        return -1;
+    if (!mei_open_worker_)
+        mei_open_worker_ = std::make_unique<yzk::media::MeiOpenWorker>(kMaxMeiWorkingSetBytes);
+    if (!mei_open_worker_->idle())
+        return 0;
+    const CharString utf8 = filename.utf8();
+    const auto request = mei_open_worker_->submit(kMaxMeiWorkingSetBytes,
+        [path = std::string(utf8.get_data(), static_cast<std::size_t>(utf8.length()))](const auto &cancel) {
+            return yzk::media::open_movie_file(path, cancel);
+        });
+    return static_cast<int64_t>(request);
+} catch (...) {
+    return -1;
+}
+
+Dictionary YzkCodec::poll_mei_open(int64_t generation) try {
+    Dictionary result;
+    result["status"] = 2;
+    if (generation <= 0 || !mei_open_worker_)
+        return result;
+    const bool consumed = mei_open_worker_->consume(static_cast<uint64_t>(generation), [&](auto &event) {
+        if (event.failure)
+            std::rethrow_exception(event.failure);
+        if (!event.value || !*event.value) {
+            result["status"] = -1;
+            result["error"] = event.value ? String::utf8(event.value->status.message()) :
+                 String("MEI open worker returned no result.");
+            return;
+        }
+        auto &movie = event.value->value;
+        PackedByteArray packed_audio = copy_packed_output(movie.pcm.data(), movie.pcm.size());
+        Dictionary decoded = pack_mei_open(movie.index, packed_audio, movie.first_frame);
+        if (!static_cast<bool>(decoded["ok"])) {
+            result["status"] = -1;
+            result["error"] = decoded["error"];
+            return;
+        }
+        // Move source/index only after audio, picture and script metadata are
+        // fully packed. The bridge never copies the full encoded file.
+        result["decoded"] = decoded;
+        MeiMovieIndex opened;
+        static_cast<codec::MeiIndexMetadata &>(opened) = std::move(movie.index);
+        opened.prepared_source = std::move(movie.source);
+        opened.attempted = true;
+        opened.valid = true;
+        opened.build_count = 1;
+        opened.validation_us = movie.validation_us;
+        mei_index_ = std::move(opened);
+        result["status"] = 1;
+    });
+    // Never leave an open thread alive when the frame worker begins.
+    if (consumed && mei_index_.prepared_source)
+        mei_open_worker_.reset();
+    return result;
+} catch (const std::exception &error) {
+    Dictionary result;
+    result["status"] = -1;
+    result["error"] = String::utf8(error.what());
+    return result;
+} catch (...) {
+    Dictionary result;
+    result["status"] = -1;
+    result["error"] = "Unknown MEI open worker error.";
+    return result;
+}
+
+void YzkCodec::cancel_mei_background(bool wait) {
+    if (mei_open_worker_) {
+        mei_open_worker_->cancel();
+        if (wait)
+            mei_open_worker_->wait_idle();
+    }
+    if (mei_worker_) {
+        mei_worker_->cancel();
+        if (wait)
+            mei_worker_->wait_idle();
+    }
+}
+
+bool YzkCodec::mei_background_idle() const {
+    return (!mei_worker_ || mei_worker_->idle()) && (!mei_open_worker_ || mei_open_worker_->idle());
 }
 
 static void yzk_codec_initialize(ModuleInitializationLevel level) {

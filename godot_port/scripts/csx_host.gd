@@ -133,6 +133,8 @@ var active_movie_instance_id: int = -1
 var movie_owner_instance_id: int = -1
 var movie_owner_ref: WeakRef = null
 var movie_resource_request_instance_id: int = -1
+var movie_open_pending_owner := -1
+var movie_background_open_provider: Callable
 var movie_play_result: bool = false
 var movie_seek_result: bool = false
 var current_tone_filter: String = "NORMAL"
@@ -1552,6 +1554,23 @@ class HostResourceManager extends RefCounted:
 		return null
 
 
+## One non-reentrant OpenMovie result. "Resolved" means the opened media
+## state is installed or failed, not merely that a native job was enqueued.
+class MovieOpenTicket extends RefCounted:
+	var owner_id: int
+	var filename: String
+	var resume_ip: int
+	var resolved := false
+	var succeeded := false
+	var consumed := false
+	var cancelled := false
+
+	func _init(id: int, path: String, ip: int) -> void:
+		owner_id = id
+		filename = path
+		resume_ip = ip
+
+
 class HostSprite extends RefCounted:
 	# Original AdvScreen::copyAdvScreen ORs this flag into its source
 	# SpriteParam after GetParameter, then draws the whole sprAdvBase.
@@ -2892,10 +2911,44 @@ class HostSprite extends RefCounted:
 				position = Vector2i(int(pos_pt.get_field("x")), int(pos_pt.get_field("y")))
 		return 0
 
+	func begin_background_movie_open(p_filename: String, resume_ip: int) -> MovieOpenTicket:
+		if host == null or p_filename.is_empty() or not host.movie_background_open_provider.is_valid() or host.movie_open_pending_owner != -1:
+			return null
+		var id := get_instance_id()
+		# Preserve existing synchronous owner recovery as well as ownership
+		# rejection. Only an uncontested stream opts into this continuation.
+		if host.movie_owner_instance_id != -1 and host.movie_owner_instance_id != id:
+			return null
+		var ticket := MovieOpenTicket.new(id, p_filename, resume_ip)
+		if not bool(host.movie_background_open_provider.call(ticket)):
+			return null
+		filename = p_filename
+		host.movie_open_pending_owner = id
+		host.movie_resource_request_instance_id = id
+		host.movie_opened = false
+		return ticket
+
+	func finish_background_movie_open(ticket: MovieOpenTicket) -> int:
+		if host == null or ticket == null or ticket.owner_id != get_instance_id() or not ticket.resolved or ticket.cancelled or ticket.consumed or host.movie_open_pending_owner != ticket.owner_id:
+			return 0
+		ticket.consumed = true
+		host.movie_open_pending_owner = -1
+		host.movie_opened = ticket.succeeded
+		host.movie_owner_instance_id = ticket.owner_id if ticket.succeeded else -1
+		host.movie_owner_ref = weakref(self) if ticket.succeeded else null
+		return 1 if ticket.succeeded else 0
+
+	func cancel_background_movie_open(ticket: MovieOpenTicket) -> void:
+		if ticket == null or ticket.consumed:
+			return
+		ticket.cancelled = true
+		if host != null and host.movie_open_pending_owner == ticket.owner_id:
+			host.movie_open_pending_owner = -1
+
 	func open_movie(p_filename: String) -> int:
 		filename = p_filename
 		var movie_instance_id := get_instance_id()
-		if host != null and not filename.is_empty():
+		if host != null and not filename.is_empty() and host.movie_open_pending_owner < 0:
 			if host.movie_owner_instance_id != -1 and host.movie_owner_instance_id != movie_instance_id:
 				var prior_owner: Variant = host.movie_owner_ref.get_ref() if host.movie_owner_ref != null else null
 				if prior_owner != null:
@@ -2918,7 +2971,7 @@ class HostSprite extends RefCounted:
 		return 0
 
 	func play_movie(mode: int = 0) -> int:
-		if host == null or filename.is_empty() or host.movie_owner_instance_id != get_instance_id():
+		if host == null or filename.is_empty() or host.movie_open_pending_owner >= 0 or host.movie_owner_instance_id != get_instance_id():
 			return 0
 		host.movie_play_result = false
 		host.emit_signal("movie_requested", filename, mode, movie_rewind_frame, movie_end_frame, movie_repeat, get_instance_id())

@@ -5,6 +5,10 @@ const MOVIE_WIDTH := 16
 const MOVIE_HEIGHT := 16
 
 func _initialize() -> void:
+	_run.call_deferred()
+
+
+func _run() -> void:
 	if not ClassDB.class_exists("YzkCodec"):
 		printerr("FAIL native GDExtension must register YzkCodec")
 		quit(1)
@@ -29,10 +33,10 @@ func _initialize() -> void:
 			printerr("FAIL native %s must reject empty input before decoding" % method_name)
 			quit(1)
 			return
-	if not _exercise_valid_media(codec):
+	if not await _exercise_valid_media(codec):
 		quit(1)
 		return
-	print("PASS GDExtension generated ERI pixels, MIO chunk PCM and MEI I/P/B frames")
+	print("PASS GDExtension generated ERI pixels, MIO chunk PCM, MEI I/P/B and asynchronous open/playback")
 	quit(0)
 
 
@@ -86,7 +90,53 @@ func _exercise_valid_media(codec: Object) -> bool:
 	if not frame_b.get("ok", false) or frame_b["rgba"] != _rgba(MOVIE_WIDTH, MOVIE_HEIGHT, 44):
 		printerr("FAIL generated MEI B-frame: ", frame_b.get("error", "rounded blend mismatch"))
 		return false
-	return true
+	return await _exercise_background_movie(movie, black, silence)
+
+
+func _exercise_background_movie(movie: PackedByteArray, black: PackedByteArray, silence: PackedByteArray) -> bool:
+	var path := ProjectSettings.globalize_path("user://valid-mei-worker-%d.mei" % OS.get_process_id())
+	if FileAccess.file_exists(path):
+		printerr("FAIL generated media worker fixture would overwrite an existing file")
+		return false
+	var writer := FileAccess.open(path, FileAccess.WRITE)
+	if writer == null:
+		printerr("FAIL cannot write isolated media worker fixture")
+		return false
+	writer.store_buffer(movie)
+	writer.close()
+	var codec: Object = ClassDB.instantiate("YzkCodec")
+	var generation: int = codec.call("queue_mei_open", path)
+	var opened := await _await_worker(codec, "poll_mei_open", generation)
+	if DirAccess.remove_absolute(path) != OK:
+		printerr("FAIL cannot remove isolated media worker fixture")
+		return false
+	if opened.get("status", -1) != 1:
+		printerr("FAIL async open: ", opened.get("error", "invalid result"))
+		return false
+	var decoded: Dictionary = opened["decoded"]
+	if decoded.get("audio_data") != silence or decoded.get("first_frame_rgba") != black or decoded.get("frame_record_count") != 3:
+		printerr("FAIL async open produced different generated video or audio")
+		return false
+	var frames_job: int = codec.call("queue_mei_background", PackedByteArray(), 0, black, 0, false, 16384, 16384)
+	var prepared := await _await_worker(codec, "poll_mei_background", frames_job)
+	var frames: Array = prepared.get("frames", [])
+	if prepared.get("status", -1) != 1 or frames.size() != 2 or frames[0]["index"] != 1 or frames[1]["index"] != 2 or frames[0]["rgba"] != black or frames[1]["rgba"] != black:
+		printerr("FAIL generated I/B/P asynchronous presentation order or pixels")
+		return false
+	return bool(codec.call("mei_background_idle"))
+
+
+func _await_worker(codec: Object, poll_method: String, generation: int) -> Dictionary:
+	if generation <= 0:
+		return {"status": -1, "error": "worker rejected known valid fixture"}
+	var deadline := Time.get_ticks_msec() + 5000
+	while Time.get_ticks_msec() < deadline:
+		var result: Dictionary = codec.call(poll_method, generation)
+		if result.get("status", -1) != 2:
+			return result
+		await create_timer(0.001).timeout
+	codec.call("cancel_mei_background", true)
+	return {"status": -1, "error": "decoder worker exceeded fixture deadline"}
 
 
 func _container(title: String, header: PackedByteArray, stream: PackedByteArray) -> PackedByteArray:

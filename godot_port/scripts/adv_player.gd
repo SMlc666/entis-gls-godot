@@ -108,6 +108,37 @@ var _projected_redraw_host_revision: int = -1
 var tone_material: ShaderMaterial
 
 # Video Player
+# Godot's WAV setter takes the audio-driver mutex. A detached, exclusively
+# owned Resource can be prepared by the engine pool without stalling the
+# frame thread; unlike the codec worker this task only calls this one Godot API.
+class DetachedMeiAudio extends RefCounted:
+	var stream: AudioStreamWAV
+	var pcm: PackedByteArray
+	var task := -1
+
+	func _init(target: AudioStreamWAV, samples: PackedByteArray) -> void:
+		stream = target
+		pcm = samples
+
+	func begin() -> bool:
+		task = WorkerThreadPool.add_task(_attach_pcm, false, "Prepare detached MEI audio")
+		return task >= 0
+
+	func _attach_pcm() -> void:
+		stream.data = pcm
+
+	func ready() -> bool:
+		return task >= 0 and WorkerThreadPool.is_task_completed(task)
+
+	func finish() -> bool:
+		if task < 0:
+			return false
+		var status := WorkerThreadPool.wait_for_task_completion(task)
+		task = -1
+		pcm = PackedByteArray()
+		return status == OK
+
+
 var mei_video_backdrop: ColorRect
 var mei_video_rect: TextureRect
 var mei_movie_texture: ImageTexture
@@ -121,6 +152,21 @@ var mei_movie_frames: Array = []
 var mei_movie_queue: Array[Dictionary] = []
 var _mei_group_job: MeiGroupDecoder
 var _mei_loop_seek_job: MeiSeekDecoder
+var _mei_background_generation := 0
+var _mei_background_rewind := -1
+var _mei_retiring_codec: Object
+var _mei_open_ticket: CsxHostClass.MovieOpenTicket
+var _mei_open_codec: Object
+var _mei_open_paths: Array[String] = []
+var _mei_open_generation := 0
+var _mei_open_audio: DetachedMeiAudio
+var _mei_open_audio_decoded: Dictionary = {}
+var _mei_retiring_audio: DetachedMeiAudio
+var _mei_application_suspended := false
+var _mei_audio_paused_by_application := false
+# Older native builds and deterministic tick tests can use the same scalar
+# fallback path. OpenMovie and explicit SeekFrame retain their sync contracts.
+var mei_movie_background_decode_enabled := true
 var mei_movie_anchor_rgba := PackedByteArray()
 var mei_movie_first_rgba := PackedByteArray()
 var mei_movie_first_reference_rgba := PackedByteArray()
@@ -414,6 +460,7 @@ func _start_engine() -> void:
 	host.movie_requested.connect(_on_movie_requested)
 	host.movie_loop_portion_requested.connect(_on_movie_loop_portion_requested)
 	host.movie_open_requested.connect(_on_movie_open_requested)
+	host.movie_background_open_provider = _begin_background_movie_open
 	host.movie_stop_requested.connect(_on_movie_stop_requested)
 	host.movie_close_requested.connect(_on_movie_close_requested)
 	host.movie_seek_requested.connect(_on_movie_seek_requested)
@@ -484,6 +531,10 @@ func run_runtime_frame(delta: float, now_usec: int) -> void:
 
 
 func _run_runtime_frame(delta: float, now_usec: int) -> void:
+	if _mei_retiring_codec != null and _mei_retiring_codec.call("mei_background_idle"):
+		_mei_retiring_codec = null
+	_reap_background_audio()
+	_advance_background_movie_open()
 	_cleanup_abandoned_movie_owner()
 	_process_mei_movie(delta)
 	if not is_initialized:
@@ -638,6 +689,31 @@ func _unhandled_input(event: InputEvent) -> void:
 func _notification(what: int) -> void:
 	if what == NOTIFICATION_WM_WINDOW_FOCUS_OUT and host != null:
 		host.clear_platform_input()
+	if what == NOTIFICATION_APPLICATION_PAUSED:
+		_suspend_mei_application()
+	elif what == NOTIFICATION_APPLICATION_RESUMED:
+		_resume_mei_application()
+
+
+func _suspend_mei_application() -> void:
+	if _mei_application_suspended:
+		return
+	_mei_application_suspended = true
+	var rewind := _mei_background_rewind
+	_cancel_mei_background()
+	_mei_background_rewind = rewind
+	if mei_audio_player != null and mei_audio_player.playing and not mei_audio_player.stream_paused:
+		mei_audio_player.stream_paused = true
+		_mei_audio_paused_by_application = true
+
+
+func _resume_mei_application() -> void:
+	if not _mei_application_suspended:
+		return
+	_mei_application_suspended = false
+	if mei_audio_player != null and _mei_audio_paused_by_application:
+		mei_audio_player.stream_paused = false
+	_mei_audio_paused_by_application = false
 
 
 func _advance_line() -> void:
@@ -928,13 +1004,11 @@ func _on_movie_requested(movie_file: String, play_mode: int = 0, rewind_frame: i
 	if host != null:
 		host.movie_play_result = false
 	print("[AdvPlayer] Movie playback requested: %s" % movie_file)
-	var base_name := movie_file.get_file().get_basename()
-	var mei_candidates: Array[String] = [
-		game_dir.path_join(movie_file),
-		game_dir.path_join(base_name + ".mei"),
-		game_dir.path_join("movie").path_join(base_name + ".mei")
-	]
-	for mei_path: String in mei_candidates:
+	var candidates := _movie_candidate_paths(movie_file)
+	if not mei_movie_open_path.is_empty() and candidates.has(mei_movie_open_path):
+		candidates.erase(mei_movie_open_path)
+		candidates.push_front(mei_movie_open_path)
+	for mei_path: String in candidates:
 		if FileAccess.file_exists(mei_path) and _start_native_mei_movie(mei_path, play_mode, rewind_frame, end_frame, repeat, movie_instance_id):
 			return
 	push_warning("MEI playback could not start: %s" % movie_file)
@@ -949,17 +1023,143 @@ func _on_movie_open_requested(movie_file: String) -> void:
 		host.movie_opened = false
 	if not mei_movie_open_path.is_empty():
 		_close_native_mei_movie()
-	var base_name := movie_file.get_file().get_basename()
-	var candidates: Array[String] = [
-		game_dir.path_join(movie_file),
-		game_dir.path_join(base_name + ".mei"),
-		game_dir.path_join("movie").path_join(base_name + ".mei")
-	]
-	for path: String in candidates:
+	for path: String in _movie_candidate_paths(movie_file):
 		if FileAccess.file_exists(path) and _open_native_mei_movie(path):
 			if host != null:
 				host.movie_opened = true
 			return
+
+
+func _movie_candidate_paths(movie_file: String) -> Array[String]:
+	var base_name := movie_file.get_file().get_basename()
+	return [game_dir.path_join(movie_file), game_dir.path_join(base_name + ".mei"),
+		game_dir.path_join("movie").path_join(base_name + ".mei")]
+
+
+func _begin_background_movie_open(ticket: CsxHostClass.MovieOpenTicket) -> bool:
+	if runtime_shutdown or not mei_movie_background_decode_enabled or not ClassDB.class_exists("YzkCodec"):
+		return false
+	if _mei_open_ticket != null:
+		if _mei_open_ticket.cancelled:
+			_cancel_background_movie_open()
+		elif _mei_open_ticket.consumed:
+			_reset_background_movie_open()
+		else:
+			return false
+	var codec: Object = ClassDB.instantiate("YzkCodec")
+	if codec == null or not codec.has_method("queue_mei_open"):
+		return false
+	if not mei_movie_open_path.is_empty():
+		_close_native_mei_movie()
+	_mei_open_ticket = ticket
+	_mei_open_codec = codec
+	_mei_open_paths.clear()
+	for candidate in _movie_candidate_paths(ticket.filename):
+		if not _mei_open_paths.has(candidate) and FileAccess.file_exists(candidate):
+			_mei_open_paths.append(candidate)
+	return true
+
+
+func _reset_background_movie_open() -> void:
+	_mei_open_ticket = null
+	_mei_open_codec = null
+	_mei_open_paths.clear()
+	_mei_open_generation = 0
+	_mei_open_audio = null
+	_mei_open_audio_decoded = {}
+
+
+func _reap_background_audio(wait: bool = false) -> void:
+	if _mei_retiring_audio != null and (wait or _mei_retiring_audio.ready()):
+		_mei_retiring_audio.finish()
+		_mei_retiring_audio = null
+
+
+func _cancel_background_movie_open() -> void:
+	if _mei_open_ticket == null:
+		return
+	_mei_open_ticket.cancelled = true
+	if _mei_open_audio != null:
+		# The setter can't be interrupted while holding/waiting for the audio
+		# mutex. Retire the detached object, never allow it to publish.
+		_mei_retiring_audio = _mei_open_audio
+	if host != null and host.movie_open_pending_owner == _mei_open_ticket.owner_id:
+		host.movie_open_pending_owner = -1
+	if _mei_open_codec != null and mei_movie_codec == _mei_open_codec:
+		_close_native_mei_movie()
+	elif _mei_open_codec != null:
+		_mei_open_codec.call("cancel_mei_background", false)
+		if not _mei_open_codec.call("mei_background_idle"):
+			_mei_retiring_codec = _mei_open_codec
+	_reset_background_movie_open()
+
+
+func _advance_background_movie_open() -> void:
+	if _mei_open_ticket == null:
+		return
+	if _mei_open_ticket.consumed:
+		_reset_background_movie_open()
+		return
+	if _mei_open_ticket.cancelled or host == null or host.movie_open_pending_owner != _mei_open_ticket.owner_id:
+		_cancel_background_movie_open()
+		return
+	if _mei_open_ticket.resolved or _mei_retiring_codec != null or _mei_retiring_audio != null or _mei_application_suspended:
+		return
+	if _mei_open_paths.is_empty():
+		_mei_open_ticket.resolved = true
+		return
+	var path: String = _mei_open_paths.front()
+	if _mei_open_audio != null:
+		if not _mei_open_audio.ready():
+			return
+		var audio := _mei_open_audio
+		var decoded := _mei_open_audio_decoded
+		_mei_open_audio = null
+		_mei_open_audio_decoded = {}
+		if audio.finish():
+			_commit_background_movie_open(path, decoded, audio.stream)
+		else:
+			_fail_background_movie_open(path, "detached audio preparation failed")
+		return
+	if _mei_open_generation <= 0:
+		_mei_open_generation = int(_mei_open_codec.call("queue_mei_open", ProjectSettings.globalize_path(path)))
+		if _mei_open_generation < 0:
+			_mei_open_paths.pop_front()
+		return
+	var result: Dictionary = _mei_open_codec.call("poll_mei_open", _mei_open_generation)
+	var status := int(result.get("status", MeiGroupDecoder.ERROR))
+	if status == MeiGroupDecoder.PENDING:
+		return
+	_mei_open_generation = 0
+	if status != MeiGroupDecoder.READY:
+		_fail_background_movie_open(path, str(result.get("error", "invalid initial frame")))
+		return
+	var decoded: Dictionary = result["decoded"]
+	var wav := _make_mei_audio_stream(decoded)
+	if wav == null:
+		_commit_background_movie_open(path, decoded)
+		return
+	var pending := DetachedMeiAudio.new(wav, decoded["audio_data"])
+	if not pending.begin():
+		_fail_background_movie_open(path, "cannot schedule detached audio preparation")
+		return
+	_mei_open_audio = pending
+	_mei_open_audio_decoded = decoded
+
+
+func _commit_background_movie_open(path: String, decoded: Dictionary, audio: AudioStreamWAV = null) -> void:
+	if _install_mei_movie(path, _mei_open_codec, PackedByteArray(), decoded, audio):
+		_mei_open_ticket.succeeded = true
+		_mei_open_ticket.resolved = true
+		return
+	_fail_background_movie_open(path, "invalid initial frame")
+
+
+func _fail_background_movie_open(path: String, reason: String) -> void:
+	push_warning("MEI background open failed for %s: %s" % [path, reason])
+	_mei_open_paths.pop_front()
+	if not _mei_open_paths.is_empty():
+		_mei_open_codec = ClassDB.instantiate("YzkCodec")
 
 
 func _open_native_mei_movie(path: String) -> bool:
@@ -967,6 +1167,13 @@ func _open_native_mei_movie(path: String) -> bool:
 		return true
 	if not mei_movie_open_path.is_empty():
 		_close_native_mei_movie()
+	if _mei_retiring_codec != null:
+		# OpenMovie already promises a synchronous result. In an immediate
+		# reopen, serialize with the retiring frame instead of exceeding the
+		# global codec reservation with a second open.
+		_mei_retiring_codec.call("cancel_mei_background", true)
+		_mei_retiring_codec = null
+	_reap_background_audio(true)
 	if not ClassDB.class_exists("YzkCodec"):
 		push_warning("MEI playback requires the native YzkCodec extension")
 		return false
@@ -985,6 +1192,23 @@ func _open_native_mei_movie(path: String) -> bool:
 	if not decoded is Dictionary or not decoded.get("ok", false):
 		push_warning("MEI container decode failed for %s: %s" % [path, decoded.get("error", "invalid result") if decoded is Dictionary else "invalid result"])
 		return false
+	return _install_mei_movie(path, codec, bytes, decoded)
+
+
+func _make_mei_audio_stream(decoded: Dictionary) -> AudioStreamWAV:
+	var bits := int(decoded.get("bits_per_sample", 0))
+	var channels := int(decoded.get("channels", 0))
+	var audio_data: Variant = decoded.get("audio_data", PackedByteArray())
+	if not audio_data is PackedByteArray or audio_data.is_empty() or not bits in [8, 16] or not channels in [1, 2]:
+		return null
+	var audio := AudioStreamWAV.new()
+	audio.format = AudioStreamWAV.FORMAT_8_BITS if bits == 8 else AudioStreamWAV.FORMAT_16_BITS
+	audio.mix_rate = int(decoded.get("sample_rate", 0))
+	audio.stereo = channels == 2
+	return audio
+
+
+func _install_mei_movie(path: String, codec: Object, bytes: PackedByteArray, decoded: Dictionary, prepared_audio: AudioStreamWAV = null) -> bool:
 	if not _has_valid_mei_initial_frame(decoded):
 		push_warning("MEI file has no decoded initial frame: %s" % path)
 		return false
@@ -1015,18 +1239,12 @@ func _open_native_mei_movie(path: String) -> bool:
 	mei_movie_frame_duration = float(duration_ms) / 1000.0 / maxf(1.0, float(frame_count)) if duration_ms > 0 else 1.0 / 30.0
 	mei_movie_frame_duration = clampf(mei_movie_frame_duration, 1.0 / 120.0, 1.0)
 	mei_movie_audio_clock_frame = 0
-	var bits := int(decoded.get("bits_per_sample", 0))
-	var channels := int(decoded.get("channels", 0))
-	var audio_data: Variant = decoded.get("audio_data", PackedByteArray())
 	mei_audio_player.stop()
-	mei_audio_player.stream = null
-	if audio_data is PackedByteArray and not audio_data.is_empty() and bits in [8, 16] and channels in [1, 2]:
-		var audio := AudioStreamWAV.new()
-		audio.format = AudioStreamWAV.FORMAT_8_BITS if bits == 8 else AudioStreamWAV.FORMAT_16_BITS
-		audio.mix_rate = int(decoded.get("sample_rate", 0))
-		audio.stereo = channels == 2
-		audio.data = audio_data
-		mei_audio_player.stream = audio
+	if prepared_audio == null:
+		prepared_audio = _make_mei_audio_stream(decoded)
+		if prepared_audio != null:
+			prepared_audio.data = decoded["audio_data"]
+	mei_audio_player.stream = prepared_audio
 	if host != null:
 		host.movie_total_frames = frame_count
 		host.movie_stored_frame_count = frames.size()
@@ -1104,6 +1322,7 @@ func _start_native_mei_movie(path: String, play_mode: int = 0, rewind_frame: int
 		resume_index = host.movie_current_frame
 	resume_index = clampi(resume_index, 0, maxi(0, mei_movie_frames.size() - 1))
 	mei_movie_active = false
+	_cancel_mei_background()
 	mei_movie_queue.clear()
 	_mei_group_job = null
 	_mei_loop_seek_job = null
@@ -1143,6 +1362,7 @@ func _start_native_mei_movie(path: String, play_mode: int = 0, rewind_frame: int
 	if mei_audio_player != null and mei_audio_player.stream != null:
 		mei_audio_player.play(_mei_frame_position_seconds(resume_index))
 	mei_movie_audio_clock_frame = resume_index
+	_queue_mei_background()
 	if host != null:
 		if movie_instance_id != -1:
 			host.active_movie_instance_id = movie_instance_id
@@ -1219,9 +1439,9 @@ func _has_mei_audio_clock() -> bool:
 
 
 func _process_mei_movie(delta: float) -> void:
-	if not mei_movie_active:
+	if _mei_application_suspended or not mei_movie_active:
 		return
-	if _mei_loop_seek_job != null:
+	if _mei_loop_seek_job != null or _mei_background_rewind >= 0:
 		_advance_mei_rewind(_new_mei_tick_budget())
 		return
 	var due_frames := 0
@@ -1303,6 +1523,7 @@ func _on_movie_seek_requested(frame_index: int) -> bool:
 	var seek := _new_mei_seek(frame_index)
 	if seek == null:
 		return false
+	_cancel_mei_background(true)
 	var status := seek.step(mei_movie_codec, mei_movie_bytes, mei_movie_frames, mei_movie_decode_flags)
 	if status != MEI_GROUP_READY:
 		push_error("MEI seek failed: %s" % seek.error)
@@ -1326,6 +1547,9 @@ func _advance_mei_rewind(budget: MeiGroupDecoder.TickBudget) -> void:
 	if not mei_movie_loop:
 		_finish_mei_movie()
 		return
+	if _mei_background_available() and _mei_loop_seek_job == null:
+		if _advance_background_mei_rewind():
+			return
 	if _mei_loop_seek_job == null or _mei_loop_seek_job.target_index != mei_movie_loop_start_frame:
 		mei_movie_queue.clear()
 		_mei_group_job = null
@@ -1371,11 +1595,119 @@ func _commit_mei_seek(seek: MeiSeekDecoder) -> bool:
 		mei_movie_audio_clock_frame = target_index
 	if host != null:
 		host.movie_seek_result = true
+	if mei_movie_active:
+		_queue_mei_background()
+	return true
+
+
+func _mei_background_available() -> bool:
+	return (
+		mei_movie_background_decode_enabled
+		and not _mei_application_suspended
+		and _mei_retiring_codec == null
+		and mei_movie_codec != null
+		and mei_movie_codec.has_method("queue_mei_background")
+	)
+
+
+func _cancel_mei_background(wait_for_idle: bool = false) -> void:
+	if mei_movie_codec != null and mei_movie_codec.has_method("cancel_mei_background"):
+		mei_movie_codec.call("cancel_mei_background", wait_for_idle)
+	_mei_background_generation = 0
+	_mei_background_rewind = -1
+
+
+func _queue_mei_background(rewind_target: int = -1) -> int:
+	if not _mei_background_available():
+		return -1
+	if _mei_background_generation > 0:
+		return _mei_background_generation
+	var is_seek := rewind_target >= 0
+	var index := rewind_target if is_seek else mei_movie_anchor_index
+	# The native reservation also includes encoded source, predictors,
+	# worker scratch and bridge copy. Add held audio, first pixels,
+	# current Image plus texture and the queued main-thread frames.
+	var rgba_bytes := mei_movie_width * mei_movie_height * 4
+	var pcm: PackedByteArray = mei_movie_decoded.get("audio_data", PackedByteArray())
+	var retained := pcm.size() * 2 + rgba_bytes * (5 + mei_movie_queue.size())
+	_mei_background_generation = int(mei_movie_codec.call(
+		"queue_mei_background", mei_movie_bytes, index,
+		PackedByteArray() if is_seek else mei_movie_anchor_rgba, mei_movie_decode_flags,
+		is_seek, MAX_MEI_GOP_BUFFER_BYTES, retained))
+	return _mei_background_generation
+
+
+func _poll_mei_background() -> Dictionary:
+	var result: Dictionary = mei_movie_codec.call("poll_mei_background", _mei_background_generation)
+	if int(result.get("status", MeiGroupDecoder.ERROR)) != MeiGroupDecoder.PENDING:
+		_mei_background_generation = 0
+	return result
+
+
+func _advance_background_mei_rewind() -> bool:
+	if _mei_background_rewind != mei_movie_loop_start_frame:
+		_cancel_mei_background()
+		mei_movie_queue.clear()
+		_mei_group_job = null
+		mei_movie_elapsed = 0.0
+		if not _mei_seek_owner_matches():
+			_stop_mei_movie()
+			return true
+		if host != null:
+			host.movie_seek_result = false
+		_mei_background_rewind = mei_movie_loop_start_frame
+	var requested := _queue_mei_background(_mei_background_rewind)
+	if requested < 0:
+		_mei_background_rewind = -1
+		return false
+	if mei_audio_player != null and mei_audio_player.playing:
+		mei_audio_player.stop()
+	if requested == 0:
+		return true # Superseded job has not yet left its native frame.
+	var result := _poll_mei_background()
+	var status := int(result.get("status", MeiGroupDecoder.ERROR))
+	if status == MeiGroupDecoder.PENDING:
+		return true
+	if status != MeiGroupDecoder.READY or not _mei_seek_owner_matches():
+		push_error("MEI asynchronous rewind failed: %s" % result.get("error", "invalid completion"))
+		_stop_mei_movie()
+		return true
+	var seek := _new_mei_seek(_mei_background_rewind)
+	_mei_background_rewind = -1
+	var frames: Array[Dictionary] = result["frames"]
+	if seek == null or frames.is_empty() or int(frames.front()["index"]) != seek.target_index:
+		_stop_mei_movie()
+		return true
+	seek.selected = frames.pop_front()
+	seek.queue = frames
+	seek.anchor_index = int(result["anchor_index"])
+	seek.anchor_rgba = result["anchor_rgba"]
+	if not _commit_mei_seek(seek):
+		_stop_mei_movie()
 	return true
 
 
 func _prepare_next_mei_group(budget: MeiGroupDecoder.TickBudget = null) -> int:
 	mei_movie_last_decode_error = ""
+	if budget == null:
+		# Explicit synchronous diagnostic caller. Invalidate any preview to
+		# keep the two paths from publishing the same group.
+		_cancel_mei_background(true)
+	elif mei_movie_active and _mei_group_job == null and _mei_background_available():
+		var request := _queue_mei_background()
+		if request == 0:
+			return MeiGroupDecoder.PENDING
+		if request > 0:
+			var result := _poll_mei_background()
+			var state := int(result.get("status", MeiGroupDecoder.ERROR))
+			if state == MEI_GROUP_READY:
+				mei_movie_queue.append_array(result["frames"])
+				mei_movie_anchor_index = int(result["anchor_index"])
+				mei_movie_anchor_rgba = result["anchor_rgba"]
+				_queue_mei_background()
+			elif state == MEI_GROUP_DECODE_ERROR:
+				mei_movie_last_decode_error = str(result.get("error", "invalid completion"))
+			return state
 	if _mei_group_job == null or _mei_group_job.previous_index != mei_movie_anchor_index:
 		_mei_group_job = MeiGroupDecoder.new(mei_movie_anchor_index, mei_movie_anchor_rgba, MAX_MEI_GOP_BUFFER_BYTES)
 	var status := _mei_group_job.step(mei_movie_codec, mei_movie_bytes, mei_movie_frames, mei_movie_decode_flags, budget)
@@ -1408,6 +1740,8 @@ func _show_mei_frame(rgba: PackedByteArray, width: int, height: int, frame_index
 
 func _stop_mei_movie() -> void:
 	mei_movie_active = false
+	_mei_audio_paused_by_application = false
+	_cancel_mei_background()
 	mei_movie_queue.clear()
 	_mei_group_job = null
 	_mei_loop_seek_job = null
@@ -1415,6 +1749,7 @@ func _stop_mei_movie() -> void:
 	mei_movie_no_skip_frame = false
 	if mei_audio_player != null:
 		mei_audio_player.stop()
+		mei_audio_player.stream_paused = false
 	if mei_video_rect != null:
 		mei_video_rect.visible = false
 	if mei_video_backdrop != null:
@@ -1433,6 +1768,11 @@ func _close_native_mei_movie() -> void:
 		mei_audio_player.stream = null
 	mei_movie_open_path = ""
 	mei_movie_decoded.clear()
+	if mei_movie_codec != null and mei_movie_codec.has_method("mei_background_idle") and not mei_movie_codec.call("mei_background_idle"):
+		# Close clears visible/PCM state immediately. Retain only the canceled
+		# native source until at most its current frame exits; one worker per
+		# player remains the invariant even when another owner opens now.
+		_mei_retiring_codec = mei_movie_codec
 	mei_movie_codec = null
 	mei_movie_image = null
 	mei_movie_texture = null
@@ -1467,6 +1807,7 @@ func _finish_mei_movie() -> void:
 
 
 func _restart_mei_movie() -> void:
+	_cancel_mei_background()
 	mei_movie_queue.clear()
 	_mei_group_job = null
 	_mei_loop_seek_job = null
@@ -2960,10 +3301,17 @@ func _shutdown_runtime_session() -> void:
 		host.yield_for_sprite_activation = false
 		host.advance_requested = false
 		host.skip_input_pending = false
+	if _mei_open_ticket != null:
+		_cancel_background_movie_open()
 	if not mei_movie_open_path.is_empty() or mei_movie_codec != null:
 		_close_native_mei_movie()
+	# Module teardown joins the last canceled decoder. Ordinary CloseMovie
+	# keeps this reference until it can be dropped without blocking a tick.
+	_mei_retiring_codec = null
+	_reap_background_audio(true)
 	if host != null:
 		host.cursor_position_provider = Callable()
+		host.movie_background_open_provider = Callable()
 		_disconnect_host_callback("bg_updated", "_on_bg_updated")
 		_disconnect_host_callback("movie_requested", "_on_movie_requested")
 		_disconnect_host_callback("movie_loop_portion_requested", "_on_movie_loop_portion_requested")

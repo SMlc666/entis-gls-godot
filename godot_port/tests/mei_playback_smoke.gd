@@ -68,6 +68,7 @@ func _run() -> void:
 		_fail("MEI initial-frame gate accepted an RGBA buffer with a mismatched byte length")
 		return
 	player.set("mei_movie_audio_clock_enabled", false) # Manual delta checks below use a deterministic test clock.
+	player.set("mei_movie_background_decode_enabled", false) # Exercise exact synchronous/budget fallback ticks here.
 	player.set("mei_movie_frame_duration", 0.05)
 	player.set("mei_movie_frames", [{}, {}, {}, {}, {}, {}, {}, {}, {}, {}])
 	if int(player.call("_update_mei_audio_clock_frame", 0.16)) != 3 or int(player.call("_update_mei_audio_clock_frame", 0.08)) != 3:
