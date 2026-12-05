@@ -117,7 +117,15 @@ func _drive(player: Node, stop_for_save: bool) -> Dictionary:
 			if seen_story:
 				if stop_for_save or waits - start_waits < 2 or choices < 1 or scenes.size() < 2:
 					return {"error": "Title returned before enough authored route progress"}
-				return {"ok": true}
+				var end_window: Host.HostWindow = _active_window(player)
+				if _stack_contains(player.vm.call_stack, "Title") and end_window != null:
+					# Completing a route can unlock the original full title menu.
+					for menu_id: String in ["ID_PAGE_MENU", "ID_PAGE_MENU_FULL"]:
+						var menu := _find_form_page(end_window.root_sprites, menu_id)
+						var start_button := _native_button(player, menu.find_form_item("ID_START") if menu != null else null)
+						if start_button != null and start_button.is_visible_in_tree() and not start_button.disabled:
+							print("ROUTE_TITLE_ACTIVE form=%s ip=0x%X" % [menu_id, player.vm.ip])
+							return {"ok": true}
 			continue
 		seen_story = true
 		var story: Variant = player.vm.globals_by_name.get("scObj")
