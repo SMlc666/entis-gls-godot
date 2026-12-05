@@ -169,7 +169,7 @@ func tick(allow_refill: bool = true) -> void:
 	if not _packet.is_empty():
 		var raw: PackedByteArray = _packet["pcm"]
 		var first := int(_packet["first_frame"])
-		match sink.submit_s16le(epoch, first, raw):
+		match sink.submit_s16le(epoch, first, raw, Callable(_reader, "pack_pcm16_stereo")):
 			Sink.Submit.ACCEPTED:
 				delivered_pcm_bytes += raw.size()
 				if _on_pcm.is_valid():

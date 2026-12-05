@@ -56,12 +56,48 @@ func _run() -> void:
 	if not await _exercise_valid_media(codec):
 		quit(1)
 		return
+	if not _exercise_pcm16_packet_packing():
+		printerr("FAIL native PCM16 upload packing changed mono/stereo samples")
+		quit(1)
+		return
 	if not await _exercise_detached_pcm8() or not await _exercise_native_pcm8_wav():
 		printerr("FAIL native PCM8 movie must keep the signed PCM8 WAV mapping")
 		quit(1)
 		return
 	print("PASS generated ERI, MIO, MEI frame and filter contracts, async open/playback and packaged fallback")
 	quit(0)
+
+
+func _exercise_pcm16_packet_packing() -> bool:
+	var reader: Object = ClassDB.instantiate("YzkMeiPcmReader")
+	if reader == null or not reader.has_method("pack_pcm16_stereo"):
+		return false
+	# Sweep all signed values in bounded audio packets. The descending
+	# right channel distinguishes packing order as well as byte order.
+	const FRAMES := 2048
+	for channels: int in [1, 2]:
+		var stride := channels * 2
+		var pcm := PackedByteArray()
+		if pcm.resize(FRAMES * stride) != OK:
+			return false
+		for first: int in range(-32768, 32768, FRAMES):
+			for frame: int in range(FRAMES):
+				var value := first + frame
+				pcm.encode_s16(frame * stride, value)
+				if channels == 2:
+					pcm.encode_s16(frame * stride + 2, -1 - value)
+			var packed: PackedVector2Array = reader.call("pack_pcm16_stereo", pcm, channels)
+			if packed.size() != FRAMES:
+				return false
+			for frame: int in range(FRAMES):
+				var value := first + frame
+				var left := float(value) / 32768.0
+				var right := float(-1 - value) / 32768.0 if channels == 2 else left
+				if packed[frame] != Vector2(left, right) or pcm.decode_s16(frame * stride) != value:
+					return false
+				if channels == 2 and pcm.decode_s16(frame * stride + 2) != -1 - value:
+					return false
+	return true
 
 
 func _exercise_detached_pcm8() -> bool:
