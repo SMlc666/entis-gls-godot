@@ -4,6 +4,7 @@ const Group = preload("res://scripts/mei_group_decoder.gd")
 
 var _width: int
 var _height: int
+var _alpha: bool
 
 
 func _initialize() -> void:
@@ -17,6 +18,7 @@ func _initialize() -> void:
 		return
 	_width = expected.width
 	_height = expected.height
+	_alpha = expected.get("alpha", false)
 	var flags := int(args[2])
 	var bytes := FileAccess.get_file_as_bytes(args[0])
 	var codec: Object = ClassDB.instantiate("YzkCodec")
@@ -29,6 +31,7 @@ func _initialize() -> void:
 	if movie.width != _width or movie.height != _height or movie.frame_count != 7 \
 			or movie.video_frame_info.size() != 7 or movie.duration_ms != 350 \
 			or movie.get("has_audio", true) \
+			or movie.get("video_has_alpha", false) != _alpha \
 			or movie.first_frame_coefficient_count != expected.coefficients:
 		printerr("Unexpected SDK DCT profile metadata")
 		quit(1)
@@ -58,19 +61,20 @@ func _initialize() -> void:
 
 
 func _match_frame(expected: Dictionary, rgba: PackedByteArray, reference: PackedByteArray) -> bool:
-	var rgb := _rgb_hash(rgba)
-	var ref := _rgb_hash(reference)
+	var rgb := _pixel_hash(rgba)
+	var ref := _pixel_hash(reference)
 	var equal: bool = rgb == expected.display and ref == expected.reference
 	if not equal:
-		printerr("Unequal RGB frame ", expected.index, ": ", rgb, " / ", ref)
+		printerr("Unequal pixel frame ", expected.index, ": ", rgb, " / ", ref)
 	return equal
 
 
-func _rgb_hash(rgba: PackedByteArray) -> String:
+func _pixel_hash(rgba: PackedByteArray) -> String:
 	if rgba.size() != _width * _height * 4:
 		return ""
 	var image := Image.create_from_data(_width, _height, false, Image.FORMAT_RGBA8, rgba)
-	image.convert(Image.FORMAT_RGB8)
+	if not _alpha:
+		image.convert(Image.FORMAT_RGB8)
 	var context := HashingContext.new()
 	context.start(HashingContext.HASH_SHA256)
 	context.update(image.get_data())

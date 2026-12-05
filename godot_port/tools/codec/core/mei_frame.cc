@@ -264,7 +264,7 @@ void mei_apply_local_loop_filter_421(std::vector<uint8_t> &rgba,
     }
 }
 
-bool reconstruct_mei_frame_pixels(size_t width, size_t height, MeiChromaSampling chroma,
+bool reconstruct_mei_frame_pixels(size_t width, size_t height, MeiChromaSampling chroma, bool alpha,
     const std::vector<int8_t> &coefficients,
     const std::array<uint8_t, 128> &quantization,
     const std::vector<int8_t> &operations, std::vector<uint8_t> &rgba,
@@ -279,8 +279,9 @@ bool reconstruct_mei_frame_pixels(size_t width, size_t height, MeiChromaSampling
     std::vector<uint8_t> *reference_rgba = nullptr) {
     const size_t block_width = (width + 15) / 16;
     const size_t block_height = (height + 15) / 16;
-    const size_t blocks_per_macroblock = mei_blocks_per_macroblock(chroma);
+    const size_t blocks_per_macroblock = mei_blocks_per_macroblock(chroma, alpha);
     const bool full_chroma = chroma == MeiChromaSampling::yuv444;
+    const size_t alpha_block_offset = full_chroma ? 12 : 6;
     if (coefficients.size() != block_width * block_height * blocks_per_macroblock * 64
         || operations.size() != block_width * block_height * 2) {
         error = "MEI frame reconstruction buffers have invalid dimensions.";
@@ -309,9 +310,9 @@ bool reconstruct_mei_frame_pixels(size_t width, size_t height, MeiChromaSampling
         {16385,-16069,15137,-13623,11585,-9102,6271,-3196}
     };
     rgba.assign(width * height * 4, differential ? 0 : 255);
-    std::array<std::array<int8_t, kBlockArea>, 12> spatial{};
-    std::array<std::array<int16_t, kBlockArea>, 12> spectrum{};
-    std::array<std::array<int16_t, kBlockArea>, 12> horizontal{};
+    std::array<std::array<int8_t, kBlockArea>, 16> spatial{};
+    std::array<std::array<int16_t, kBlockArea>, 16> spectrum{};
+    std::array<std::array<int16_t, kBlockArea>, 16> horizontal{};
     minimum_luma = 255;
     maximum_luma = 0;
     std::vector<int32_t> cumulative_vectors;
@@ -417,15 +418,18 @@ bool reconstruct_mei_frame_pixels(size_t width, size_t height, MeiChromaSampling
                             else if (reference_mode == -1)
                                 rgba[dst_pixel + channel] = static_cast<uint8_t>(next_value);
                             else
-                                rgba[dst_pixel + channel] = channel == 3 ? 255 : 0;
+                                rgba[dst_pixel + channel] = channel == 3 && !alpha ? 255 : 0;
                         }
                     }
                 }
             }
             for (size_t block = 0; block < blocks_per_macroblock; ++block) {
-                const size_t operation_index = macroblock * 2 + (block >= 4 ? 1 : 0);
+                const bool alpha_block = alpha && block >= alpha_block_offset;
+                const bool unsigned_intra = (block < 4 || alpha_block) && !differential;
+                const bool chroma_block = block >= 4 && !alpha_block;
+                const size_t operation_index = macroblock * 2 + (chroma_block ? 1 : 0);
                 const int8_t operation = operations[operation_index];
-                const size_t quant_base = block < 4 ? 0 : 64;
+                const size_t quant_base = chroma_block ? 64 : 0;
                 spectrum[block].fill(0);
                 static constexpr int zigzag[64] = {
                     0,1,8,16,9,2,3,10,17,24,32,25,18,11,4,5,
@@ -438,10 +442,13 @@ bool reconstruct_mei_frame_pixels(size_t width, size_t height, MeiChromaSampling
                     // subblocks. For each four-block plane, its first DC
                     // predicts the three remaining DCs modulo signed octet.
                     int8_t coefficient = coefficients[coefficient_base + index * blocks_per_macroblock + block];
-                    if (index == 0 && (block & 3U) != 0 && (full_chroma || block < 4))
-                        coefficient = yzk::wrap_s8(coefficient + coefficients[coefficient_base + (block & ~size_t{3})]);
-                    spectrum[block][zigzag[index]] = full_chroma
-                        ? yzk::mei_legacy::dequantize_444(coefficient, quantization[quant_base + index], operation)
+                    if (index == 0) {
+                        const size_t dc_anchor = alpha_block ? alpha_block_offset : block & ~size_t{3};
+                        if (block != dc_anchor && (full_chroma || block < 4 || alpha_block))
+                            coefficient = yzk::wrap_s8(coefficient + coefficients[coefficient_base + dc_anchor]);
+                    }
+                    spectrum[block][zigzag[index]] = (full_chroma || alpha)
+                        ? yzk::mei_legacy::dequantize_general(coefficient, quantization[quant_base + index], operation)
                         : yzk::mei_legacy::dequantize(coefficient, quantization[quant_base + index], operation);
                 }
                 // Preserve the Entis integer IDCT's asymmetric pass shifts:
@@ -464,7 +471,7 @@ bool reconstruct_mei_frame_pixels(size_t width, size_t height, MeiChromaSampling
                             sum += static_cast<int64_t>(horizontal[block][frequency * 8 + x])
                                 * idct_matrix[y][frequency];
                         const int value = yzk::clamp_s16(yzk::floor_shift(sum, 16));
-                        spatial[block][y * 8 + x] = block < 4 && !differential
+                        spatial[block][y * 8 + x] = unsigned_intra
                             ? yzk::wrap_s8(mei_clamp_byte(value))
                             : static_cast<int8_t>(std::clamp(value, -128, 127));
                     }
@@ -510,11 +517,13 @@ bool reconstruct_mei_frame_pixels(size_t width, size_t height, MeiChromaSampling
                         rgba[pixel] = mei_clamp_byte(static_cast<int>(rgba[pixel]) + 2 * rgb.red);
                         rgba[pixel + 1] = mei_clamp_byte(static_cast<int>(rgba[pixel + 1]) + 2 * rgb.green);
                         rgba[pixel + 2] = mei_clamp_byte(static_cast<int>(rgba[pixel + 2]) + 2 * rgb.blue);
-                        rgba[pixel + 3] = 255;
+                        rgba[pixel + 3] = alpha ? mei_clamp_byte(
+                            static_cast<int>(rgba[pixel + 3]) + 2 * spatial[alpha_block_offset + y_index][pos]) : 255;
                     } else {
                         rgba[pixel] = mei_clamp_byte(rgb.red);
                         rgba[pixel + 1] = mei_clamp_byte(rgb.green);
                         rgba[pixel + 2] = mei_clamp_byte(rgb.blue);
+                        if (alpha) rgba[pixel + 3] = static_cast<uint8_t>(spatial[alpha_block_offset + y_index][pos]);
                     }
                 }
             }
@@ -548,7 +557,7 @@ Result<DecodedMeiFrame> decode_frame(ByteView payload, std::size_t width, std::s
         (!differential ? record.record_type != "ImageFrm"
             : (record.record_type != "DiffeFrm" || (record.picture_type != 'P' && !allow_bidir))))
         return {{}, {ErrorCode::invalid_input, "MEI frame type and container record do not agree."}};
-    const size_t blocks_per_macroblock = mei_blocks_per_macroblock(record.chroma);
+    const size_t blocks_per_macroblock = mei_blocks_per_macroblock(record.chroma, record.video_has_alpha);
     if (blocks_per_macroblock == 0)
         return {{}, {ErrorCode::unsupported, "Unsupported MEI DCT chroma layout."}};
     const auto pixel_bytes = width * height * 4;
@@ -583,7 +592,8 @@ Result<DecodedMeiFrame> decode_frame(ByteView payload, std::size_t width, std::s
     std::vector<std::uint8_t> previous_copy, next_copy;
     if (differential) previous_copy.assign(previous.data, previous.data + previous.size);
     if (allow_bidir) next_copy.assign(next.data, next.data + next.size);
-    const bool reconstructed = reconstruct_mei_frame_pixels(width, height, record.chroma, output.coefficients,
+    const bool reconstructed = reconstruct_mei_frame_pixels(width, height, record.chroma, record.video_has_alpha,
+        output.coefficients,
         quantization, operations, output.rgba, output.minimum_luma, output.maximum_luma, error,
         differential, differential ? &previous_copy : nullptr, differential ? &motion_flags : nullptr,
         differential ? &motion_vectors : nullptr, allow_bidir ? &next_copy : nullptr, allow_bidir,

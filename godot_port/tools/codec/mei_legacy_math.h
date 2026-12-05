@@ -29,10 +29,10 @@ constexpr std::int16_t dequantize(std::int8_t coefficient, std::uint8_t quantize
     return static_cast<std::int16_t>(floor_shift(word, right_shift));
 }
 
-// 4:4:4 enters the original general 486 quantizer setup even on XMM.
+// Non-six-block layouts enter the general 486 quantizer setup even on XMM.
 // The resulting signed-low-word product is shifted by a fixed three
 // (the legacy x8 scale), instead of splitting the scale as for 4:1:1.
-constexpr std::int16_t dequantize_444(std::int8_t coefficient, std::uint8_t quantizer,
+constexpr std::int16_t dequantize_general(std::int8_t coefficient, std::uint8_t quantizer,
     std::int8_t operation) {
     const int exponent = static_cast<int>(floor_shift(operation, 1)) + 3;
     const bool odd = (static_cast<std::uint8_t>(operation) & 1U) != 0;

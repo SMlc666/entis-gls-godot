@@ -37,6 +37,8 @@ static constexpr Profile profiles[] = {
     {"still-dct-rgb-411", Writer::fidImage, Encoder::ppHighQuality, 0, 0, ERI_RGB_IMAGE, 32, 64, 48, 1},
     {"still-dct-rgb-444", Writer::fidImage, Encoder::ppClearQuality, 0, 0, ERI_RGB_IMAGE, 32, 64, 48, 1},
     {"still-lot-rgb-411", Writer::fidImage, Encoder::ppLowQuality, 0, 0, ERI_RGB_IMAGE, 32, 64, 48, 1},
+    {"dct-rgba-411-edges", Writer::fidMovie, Encoder::ppHighQuality, 0, 0, ERI_RGBA_IMAGE, 32, 61, 47, 7},
+    {"dct-rgba-444-edges", Writer::fidMovie, Encoder::ppClearQuality, 0, 0, ERI_RGBA_IMAGE, 32, 61, 47, 7},
 };
 
 static bool write_all(HANDLE out, const void *ptr, DWORD size) {

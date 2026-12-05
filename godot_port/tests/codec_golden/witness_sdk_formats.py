@@ -79,9 +79,11 @@ def port_project(a, work):
 def verify_port(a, encoded, project, work, witness, flags):
     width, height = witness["info"][4], abs(witness["info"][5])
     layout = witness["info"][8]
-    coefficients = ((width + 15) // 16) * ((height + 15) // 16) * (768 if layout == 0x40404 else 384)
+    alpha = bool(witness["info"][3] & 0x04000000)
+    blocks = (16 if alpha else 12) if layout == 0x40404 else (10 if alpha else 6)
+    coefficients = ((width + 15) // 16) * ((height + 15) // 16) * blocks * 64
     check = work / f"checks-{flags}.json"
-    check.write_text(json.dumps(dict(width=width, height=height, coefficients=coefficients,
+    check.write_text(json.dumps(dict(width=width, height=height, coefficients=coefficients, alpha=alpha,
                                      frames=witness["profiles"][str(flags)]["frames"])))
     env = dict(PATH=os.defpath, HOME=str(project), XDG_CACHE_HOME=str(project),
                XDG_CONFIG_HOME=str(project), XDG_DATA_HOME=str(project))

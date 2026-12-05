@@ -13,7 +13,8 @@ not the game's original executable.
 | DCT RGB 4:4:4 | 64×48 and 61×47, seven I/B/P pictures each, three filter modes | Both: display and reconstruction reference RGB exact, including odd edges |
 | DCT RGB 4:2:2 | Public enum is declared, but the 1.07e encoder rejects it during initialization and produces no media | Not supported; no valid positive fixture from this author |
 | LOT RGB 4:1:1, 4:4:4 | Seven pictures each, three filter modes | Authored and decoded by original only; inverse LOT and lapped edge state are not implemented |
-| DCT RGBA 4:1:1, 4:4:4 | Seven pictures each, three filter modes; nonconstant alpha with up to 256 levels | Author and original decoder witnesses only in this slice |
+| DCT RGBA 4:1:1 | 64×48 and 61×47, seven I/B/P pictures each, three filter modes; up to 256 alpha levels | Display and reconstruction reference RGBA exact |
+| DCT RGBA 4:4:4 | 64×48 and 61×47, seven I/B/P pictures each, three filter modes; up to 256 alpha levels | Display and reconstruction reference RGBA exact |
 | Lossy DCT alternative entropy flags | Win32 writer rejects Huffman and Nemesis architecture values at initialization | No authored media; 0x28 DCT currently needs the qualified Gamma/ERINA hybrid |
 | Standalone lossy ERI | Independent still decode of RGB DCT 4:1:1 and 4:4:4, and LOT 4:1:1 | Original witnesses only; the port's still entry still supports lossless ERI |
 | Other ERI/MEI layouts | No independently checked sample here, including indexed-palette composition or lossy Gray8 | Not certified |
@@ -33,6 +34,17 @@ For an odd image width, 421 filtering selects floor-rounded byte averages
 and retains the penultimate raw pixel for the horizontal edge. The usual
 even-width SSE-rounding rule is unchanged. These are bounded in-buffer
 operations; neither path reads beyond the decoded extent.
+
+In RGBA streams, the four full-resolution alpha tiles follow Y/U/V,
+starting at subblock 6 for 4:1:1 (ten blocks) or 12 for 4:4:4 (sixteen
+blocks). They use the luma quantizers and an independent DC predictor.
+The legacy general quantizer applies to all subblocks in either alpha
+layout; the port does not reuse the six-block RGB specialization. Alpha carries
+through the same bounded reference motion sampling and saturating
+signed residual accumulation as the other channels. 421 filtering
+preserves the original alpha contribution too. At the native boundary,
+`video_has_alpha` is taken from the validated format, not inferred from
+whether a particular frame happens to be opaque.
 
 ## Repeat the independent witness
 

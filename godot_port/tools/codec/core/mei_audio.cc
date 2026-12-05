@@ -30,7 +30,7 @@ static uint64_t frame_bytes(const MeiIndexMetadata &index) {
 static uint64_t coefficient_bytes(const MeiIndexMetadata &index) {
     const uint64_t blocks_wide = (index.width + 15) / 16;
     const uint64_t blocks_high = (index.height + 15) / 16;
-    return blocks_wide * blocks_high * 64 * mei_blocks_per_macroblock(index.chroma);
+    return blocks_wide * blocks_high * 64 * mei_blocks_per_macroblock(index.chroma, index.video_has_alpha);
 }
 
 } // namespace

@@ -39,10 +39,10 @@ enum class MeiChromaSampling : std::uint32_t {
     yuv444 = 0x00040404,
 };
 
-constexpr std::size_t mei_blocks_per_macroblock(MeiChromaSampling sampling) noexcept {
+constexpr std::size_t mei_blocks_per_macroblock(MeiChromaSampling sampling, bool alpha = false) noexcept {
     switch (sampling) {
-    case MeiChromaSampling::yuv411: return 6;
-    case MeiChromaSampling::yuv444: return 12;
+    case MeiChromaSampling::yuv411: return alpha ? 10 : 6;
+    case MeiChromaSampling::yuv444: return alpha ? 16 : 12;
     }
     return 0;
 }
@@ -57,6 +57,7 @@ struct MeiFrameRecord {
     std::uint8_t bit_count = 0;
     char picture_type = 'P';
     MeiChromaSampling chroma = MeiChromaSampling::yuv411;
+    bool video_has_alpha = false;
 };
 
 // Owns its metadata but not the movie bytes. Offsets are only valid against
@@ -66,6 +67,7 @@ struct MeiIndexMetadata {
     std::size_t height = 0;
     std::vector<MeiFrameRecord> frames;
     MeiChromaSampling chroma = MeiChromaSampling::yuv411;
+    bool video_has_alpha = false;
     std::uint32_t declared_frames = 0;
     std::uint32_t duration_ms = 0;
     std::uint32_t declared_samples = 0;
