@@ -416,18 +416,23 @@ Dictionary YzkCodec::decode_erisan(const PackedByteArray &input, int64_t expecte
 Dictionary YzkCodec::decode_eri(const PackedByteArray &input) const try {
     auto peak = process_media_budget().acquire(charge(MediaBytes::scratch, kIndexAllowance));
     if (!peak) return codec_failure(kProcessBudgetError);
-    codec::detail::EriWorkspace workspace;
-    const auto shape = codec::detail::inspect_eri_working_set(bytes(input), workspace);
-    if (!shape) return codec_failure(shape.status.message());
-    const auto rgba = static_cast<uint64_t>(shape.value.width) * shape.value.height * 4;
-    // Include vendor input/section copies, frame composition and padded
-    // block allocations plus the packed bridge output during the call.
-    const MediaCharges estimate{0, 0, rgba,
-        kIndexAllowance + 3 * static_cast<uint64_t>(input.size()) + 2 * rgba
-        + workspace.padded_bytes + workspace.scratch_bytes};
-    if (!peak->resize(estimate)) return codec_failure(kProcessBudgetError);
+    const auto view = bytes(input);
+    const auto inspected = codec::detail::inspect_eri_read_plan(view);
+    if (!inspected) return codec_failure(inspected.status.message());
+    const auto &plan = inspected.value;
+    const auto rgba = static_cast<uint64_t>(plan.shape.width) * plan.shape.height * 4;
+    // The same validated plan chooses the decoder and the lease. The DCT
+    // quote already includes the single packed output, so classify it as
+    // frame bytes without charging it again. Preserve the lossless vendor
+    // input/section, composition, padded-block and scratch allowances.
+    const auto scratch = plan.dct_frame_size != 0
+        ? plan.dct_working_set_bytes - rgba
+        : 3 * static_cast<uint64_t>(view.size) + 2 * rgba
+            + plan.lossless_padded_bytes + plan.lossless_scratch_bytes;
+    if (!peak->resize({0, 0, rgba, kIndexAllowance + scratch}))
+        return codec_failure(kProcessBudgetError);
     PackedByteArray pixels;
-    const auto decoded = codec::decode_eri(bytes(input), {allocate_sink, &pixels});
+    const auto decoded = codec::detail::decode_eri_preflighted(view, plan, {allocate_sink, &pixels});
     if (!decoded) return codec_failure(decoded.status.message());
     Dictionary result;
     result["ok"] = true;

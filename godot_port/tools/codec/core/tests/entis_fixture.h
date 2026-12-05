@@ -141,6 +141,42 @@ inline Bytes movie_frame(std::uint8_t flags, const Bytes &tail) {
     return frame;
 }
 
+inline Bytes make_dct_still(bool full_chroma) {
+    // One opaque 16x16 macroblock with zero coefficients. The ERINA
+    // coefficient tree starts with a literal zero followed by a Gamma run.
+    Bytes tail;
+    std::uint8_t octet = 0;
+    unsigned used = 0;
+    const auto bit = [&](unsigned value) {
+        octet = static_cast<std::uint8_t>(octet * 2 + value);
+        if (++used == 8) {
+            tail.push_back(octet);
+            octet = 0;
+            used = 0;
+        }
+    };
+    const auto gamma = [&](unsigned value) {
+        unsigned leading = 1;
+        while (leading * 2 <= value) leading *= 2;
+        for (unsigned mask = leading / 2; mask != 0; mask /= 2) {
+            bit(1);
+            bit((value & mask) != 0);
+        }
+        bit(0);
+    };
+    bit(0); // Operations start with a zero run.
+    gamma(2);
+    for (unsigned i = 0; i < 8; ++i) bit(0);
+    gamma(full_chroma ? 768 : 384);
+    while (used) bit(0);
+    auto header = section("FileHdr", words({0x00020100, 1, 4, 1, 50}));
+    append(header, section("ImageInf", words({
+        0x00020300, 1, 0xffffffff, 1, 16, 0xfffffff0, 32, 0,
+        full_chroma ? 0x00040404u : 0x00040101u, 0, 0, 0, 0, 3, 0, 0, 0,
+    })));
+    return container("Entis Rasterized Image", header, section("ImageFrm", movie_frame(0, tail)));
+}
+
 inline Bytes make_mei(std::uint32_t chunk_count = 2, std::uint32_t pcm8_channels = 0,
     bool with_soundtrack = true) {
     auto headers = section("FileHdr", words({0x00020100, with_soundtrack ? 0u : 1u, 0, 3, 120}));
