@@ -36,3 +36,23 @@ Report render/publication parity separately from neutral codec parity.
   support. The guarded LOT reference branch does not enable it in Godot.
   Require independent reference-picture, seek, cancellation, PCM timing and
   resource-ownership evidence for any future runtime admission.
+
+## Recorded measurement: headless Linux authored opening
+
+The `501b168c` comparison used the same six CPUs, real read-only opening
+(about 126 s), same renderer/mixer setup and sequential runs with the
+Dummy driver. These are one paired run, not a device recommendation:
+
+| Metric | Streaming opt-in | Default WAV |
+| --- | ---: | ---: |
+| Active median PSS | 358.73 MiB | 426.05 MiB |
+| Active peak PSS | 409.47 MiB | 467.73 MiB |
+| Playback CPU | 45.03 s | 39.86 s |
+| Displayed / skipped | 2,513 / 7 | 2,517 / 3 |
+| Publication lag p95 vs mixer source progress | ~118 ms | ~48 ms |
+
+The streaming run consumed all 5,556,600 source frames with zero
+underruns. Both process media ledgers went to zero at teardown. A single
+post-teardown PSS sample window is not a leak trend or allocator return
+guarantee. No GPU memory or power figures were available on this host.
+The default is unchanged.

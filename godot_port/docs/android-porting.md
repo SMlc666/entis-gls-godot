@@ -9,10 +9,10 @@
 | 资源打包 | 支持将原始 .noa 与 yosuga.csx 无损复制到 assets/；导出 preset 显式包含这两类文件和 CP932 `.tbl` 表。 |
 | 横屏 | project.godot 设置 display/window/handheld/orientation=0（横屏）。 |
 | Godot 主场景 | 指向 ADV 播放器；资源来源可为显式游戏目录、环境变量或工程内资源。 |
-| Android 导出 preset | 有 ARM64 脚手架；项目交付的 APK 与设备安装是独立验收项。 |
+| Android 导出 preset | 有 ARM64 脚手架；已从隔离副本导出 ARM64 debug 包；物理设备安装单独验收。 |
 | 原生 codec | GDExtension 源码包含 ERISAN、ERI、MIO 进程内入口，Android 构建脚本固定使用 NDK r28b；已交叉链接 Android ARM64 `.so` 并检查 ELF/ABI；手机内加载仍待验。 |
 | 触屏交互 | 当前 ADV 推进与全屏 CG 交互监听鼠标按钮；没有显式触屏/手势输入处理，也未完成 Android 设备验证。 |
-| APK/AAB 安装和完整剧情 | 尚未验证。 |
+| APK/AAB 安装和完整剧情 | 实际设备与完整剧情尚未验证。 |
 
 ## 暂存原版资源
 
@@ -81,6 +81,20 @@ Godot 4.7 的完整 Android 导出还需要 Android SDK、Java SDK 和相同 God
    直接执行 NDK 编译的静态 codec 见证程序。该流程没有打包 APK，也没有使用 Android UI、声音设备或 GPU。
 3. **APK**：另记录 APK 哈希、ABI、版本、签名校验、ZIP 对齐，以及是否只带公开自制测试资源。仅导出成功不证明安装或播放。
 4. **设备**：另记录实机型号、Android 版本、渲染驱动、首次出帧、暂停/恢复、跳转、读档、进程退出和内存回落。未测的数据标明缺失，不用 CI 或模拟器替代。
+
+## 已封存的 APK 构建见证
+
+PR E `501b168c`（tree `3698abc659b44dcacb30115589e52057fe223b9d`）
+使用 Godot 4.7 官方 debug 导出模板和 NDK r28b。两个包均只含
+`arm64-v8a`，minSdk 24，签名与 16 KiB ZIP/ELF 对齐均通过验证。
+
+| 包 | 内容 | SHA-256 |
+|---|---|---|
+| Entis Codec Android Smoke | 自动生成的 I/B/P 和 PCM8 短片，测试原生打开与 WAV 播放；不是剧情包 | `86ebadd869743fa3bcee04907a9cc73f57c788def3ccba042f899303c0a2bf3c` |
+| EntisGLS Runtime Scaffold | 原项目 ADV 入口，无原始素材；仅供打包检查 | `8d439dc1cf23ad96d84d8d6b306fbfd7b7fc3b79f26e09a76064612939be905b` |
+
+这是只对当时产物有效的签名与结构证据。没有可供测试的已授权物理设备，
+所以这些 SHA 不写作安装、播放、出声、设备帧时或功耗已通过。
 
 ## 编解码器接口要求
 
