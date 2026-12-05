@@ -323,6 +323,16 @@ require_failure "project symlink scan errors" "Could not scan the project tree f
 source_content_before="$(fixture_manifest)"
 source_metadata_before="$(fixture_metadata)"
 
+# The fake Godot checks staging without loading a codec. Supply the runner's
+# required file in a disposable project so CI and the real checkout stay clean.
+fixture_repo="$FIXTURE_ROOT/project-fixture"
+fixture_project="$fixture_repo/godot_port"
+mkdir -p "$fixture_project/tests" "$fixture_project/tools/bin/linux"
+git -C "$fixture_repo" init -q
+cp -- "$RUNNER" "$SCRIPT_DIR/resource_run_root_policy.sh" "$fixture_project/tests/"
+touch "$fixture_project/tools/bin/linux/libyzk_codec.so"
+RUNNER="$fixture_project/tests/run_native_real_resource_smokes.sh"
+
 # Success path: a fake Godot records its received environment/arguments into all seven runner logs.
 set +e
 success_output="$(GODOT_BIN="$FAKE_SUCCESS" Y2K_RUN_PARENT="$RUN_PARENT" Y2K_KEEP_TEST_ARTIFACTS=1 \
