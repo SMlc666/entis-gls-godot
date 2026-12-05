@@ -507,14 +507,12 @@ func _run() -> void:
 		native_window = player.vm.native_ui_host_window()
 		if not native_window is CsxHostClass.HostWindow:
 			continue
-		start_sprite = _find_button_sprite(native_window.root_sprites, "ID_START")
-		if start_sprite == null or not player._can_deliver_native_sprite_input(start_sprite):
+		start_sprite = _interactive_native_button(native_window.root_sprites, "ID_START", player)
+		if start_sprite == null:
 			continue
-		var start_wrapper: Control = player.host_sprite_controls.get(start_sprite.get_instance_id(), null)
-		start_button = start_wrapper.get_node_or_null("NativeButton") if start_wrapper != null else null
-		if start_button != null and start_button.is_visible_in_tree() and not start_button.disabled:
-			break
-		start_button = null
+		var start_wrapper: Control = player.host_sprite_controls[start_sprite.get_instance_id()]
+		start_button = start_wrapper.get_node_or_null("NativeButton") as TextureButton
+		break
 	if not _require(start_button != null, "Re-entered Title() must rebuild ID_START and accept real input"): return
 	if not _require(start_button.texture_normal == start_sprite.btn_normal_tex, "ID_START must use the original button texture"): return
 
@@ -556,6 +554,19 @@ func _require(condition: bool, message: String) -> bool:
 func _fail(message: String) -> void:
 	printerr("FAIL ", message)
 	quit(1)
+
+
+func _interactive_native_button(sprites: Array, id: String, player: Variant) -> CsxHostClass.HostSprite:
+	for sprite: CsxHostClass.HostSprite in sprites:
+		if sprite.btn_id == id and player._can_deliver_native_sprite_input(sprite):
+			var wrapper: Control = player.host_sprite_controls.get(sprite.get_instance_id(), null)
+			var button := wrapper.get_node_or_null("NativeButton") as TextureButton if wrapper != null else null
+			if button != null and button.is_visible_in_tree() and not button.disabled:
+				return sprite
+		var child := _interactive_native_button(sprite.children, id, player)
+		if child != null:
+			return child
+	return null
 
 
 func _find_button_sprite(sprites: Array, button_id: String):
