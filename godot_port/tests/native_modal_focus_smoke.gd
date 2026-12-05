@@ -445,7 +445,9 @@ func _teardown() -> void:
 		player.free()
 		player = null
 	await process_frame
-	TestSupport.remove_test_saves(save_dir)
+	if not save_dir.is_empty():
+		TestSupport.remove_test_saves(save_dir)
+		save_dir = ""
 
 
 func _original_hashes(game: String) -> Array[String]:

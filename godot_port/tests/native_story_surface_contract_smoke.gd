@@ -11,7 +11,11 @@ var fade_transparency_samples: Array[int] = []
 func _run() -> void:
 	Engine.max_fps = 120
 	var game := TestSupport.resolve_game_dir(OS.get_cmdline_user_args())
-	if game.is_empty() or not await _boot(game, false):
+	if game.is_empty():
+		printerr("FAIL Pass the original read-only game directory after --")
+		quit(1)
+		return
+	if not await _boot(game, false):
 		printerr("FAIL Original Story did not boot")
 		await _teardown()
 		quit(1)
