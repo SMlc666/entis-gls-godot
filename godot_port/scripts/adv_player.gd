@@ -1996,7 +1996,7 @@ func _sync_host_native_cg_tone_material(native_texture: TextureRect) -> void:
 	if tone_material == null or tone_material.shader == null:
 		_clear_host_native_cg_tone_material(native_texture)
 		return
-	var use_tone_lut := (tone_material.get_shader_parameter("use_tone_lut") == true)
+	var use_tone_lut: bool = (tone_material.get_shader_parameter("use_tone_lut") == true)
 	var raw_mode: Variant = tone_material.get_shader_parameter("filter_mode")
 	var filter_mode := int(raw_mode) if raw_mode is int or raw_mode is float else 0
 	if not use_tone_lut and filter_mode == 0:
