@@ -41,12 +41,23 @@ class Budget extends RefCounted:
 
 
 static func ordered_for_paint(siblings: Array) -> Array:
-	# The lower native depth is painted last (foremost). Preserve the same
-	# tie comparator as the current presentation, and never mutate authorship.
+	# Original attachments insert *after* siblings at the same depth in the
+	# native front-to-back list (upper_bound), then paint in reverse. Port
+	# arrays retain insertion order; never rely on Godot's unstable tie sort.
 	if siblings.size() <= 1:
 		return siblings
-	var ordered := siblings.duplicate()
-	ordered.sort_custom(func(a: Variant, b: Variant) -> bool: return a.z_order > b.z_order)
+	var order: Array[int] = []
+	order.resize(siblings.size())
+	for index in range(siblings.size()):
+		order[index] = index
+	order.sort_custom(func(a: int, b: int) -> bool:
+		var za: int = siblings[a].z_order
+		var zb: int = siblings[b].z_order
+		return a > b if za == zb else za > zb)
+	var ordered: Array = []
+	ordered.resize(siblings.size())
+	for index in range(order.size()):
+		ordered[index] = siblings[order[index]]
 	return ordered
 
 

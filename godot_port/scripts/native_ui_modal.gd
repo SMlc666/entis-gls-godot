@@ -81,26 +81,3 @@ static func defers_active_exit(frame_name: String, page_id: String) -> bool:
 	# Changes the point at which CSX resumes after DetachSprite. Opt in
 	# only for a witnessed immediate detach during an authored fade.
 	return bool(MODALS.get(frame_name, {}).get("defer_active_exit", false)) and pages(frame_name).has(page_id)
-
-
-## Confirm authors a foreground group and its black veil as separate
-## HostWindow roots at the same depth. Bind the relation to the live script's
-## original objects, not to a color, alpha, dimensions, or a global tie rule.
-static func put_confirm_veil_behind_dialog(frame: Variant, ordered_window_roots: Array) -> void:
-	if frame == null or frame.name != "Confirm":
-		return
-	var veil: Variant = frame.get_local("sprBlack")
-	var dialog: Variant = frame.get_local("sprBase")
-	var form: Variant = frame.get_local("sprFrame")
-	# During creation, failure, or teardown some locals may not be sprites or
-	# may no longer be attached. Only a live, authored relation is reordered.
-	if not (veil is Object and dialog is Object and form is Object):
-		return
-	var veil_index := ordered_window_roots.find(veil)
-	var dialog_index := ordered_window_roots.find(dialog)
-	if dialog_index < 0 or veil_index <= dialog_index:
-		return
-	if veil.z_order != dialog.z_order or not dialog.children.has(form) or not matches_surface("Confirm", form):
-		return
-	ordered_window_roots.remove_at(veil_index)
-	ordered_window_roots.insert(dialog_index, veil)

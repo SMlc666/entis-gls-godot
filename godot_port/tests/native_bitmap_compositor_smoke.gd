@@ -10,6 +10,7 @@ func _initialize() -> void:
 
 
 func _run() -> void:
+	_test_same_depth_attachment_order()
 	_test_scene_and_omissions()
 	_test_bounds_and_budgets()
 	_test_plain_affine()
@@ -18,6 +19,26 @@ func _run() -> void:
 		return
 	print("PASS scene-free bitmap compositor: shared paint order, pixels, omissions, limits, and affine DrawImage")
 	quit(0)
+
+
+func _test_same_depth_attachment_order() -> void:
+	var parent := BitmapCompositor.Layer.new()
+	parent.extent = Vector2i(2, 1)
+	var first := _bitmap(Vector2i(2, 1), Color.RED, Vector2i.ZERO, 20)
+	var farther := _bitmap(Vector2i(2, 1), Color.BLUE, Vector2i.ZERO, 50)
+	var second := _bitmap(Vector2i(2, 1), Color.LIME, Vector2i.ZERO, 20)
+	var nearer := _bitmap(Vector2i.ONE, Color.WHITE, Vector2i.RIGHT, -1)
+	var third := _bitmap(Vector2i(2, 1), Color.YELLOW, Vector2i.ZERO, 20)
+	parent.children = [first, farther, second, nearer, third]
+	var order := BitmapCompositor.ordered_for_paint(parent.children)
+	_expect(order == [farther, third, second, first, nearer],
+		"Paint reverses equal-depth attachment order but preserves the signed native depth order")
+	_expect(parent.children == [first, farther, second, nearer, third],
+		"Paint does not modify the native source array")
+	var result := BitmapCompositor.compose(parent)
+	if _expect(result.status == BitmapCompositor.Status.OK and result.image != null, "Compose overlap test"):
+		_expect(result.image.get_pixel(0, 0) == Color.RED and result.image.get_pixel(1, 0) == Color.WHITE,
+			"First attachment at an equal depth stays above later attachments; smaller depths remain above it")
 
 
 func _test_scene_and_omissions() -> void:
