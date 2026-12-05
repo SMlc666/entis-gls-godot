@@ -108,7 +108,6 @@ var _projected_redraw_host_revision: int = -1
 var tone_material: ShaderMaterial
 
 # Video Player
-var video_player: VideoStreamPlayer
 var mei_video_backdrop: ColorRect
 var mei_video_rect: TextureRect
 var mei_movie_texture: ImageTexture
@@ -305,7 +304,7 @@ func _build_ui() -> void:
 	add_child(message_label)
 
 	# 5. Video Player Layer
-	_build_video_player()
+	_build_mei_player()
 
 	# 6. Tone Filter Shader
 	_setup_tone_shader()
@@ -320,14 +319,7 @@ func _build_ui() -> void:
 
 	# 13. Fullscreen CG Viewer Overlay
 
-func _build_video_player() -> void:
-	video_player = VideoStreamPlayer.new()
-	video_player.name = "VideoPlayer"
-	video_player.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
-	video_player.expand = true
-	video_player.visible = false
-	video_player.finished.connect(_on_video_finished)
-	add_child(video_player)
+func _build_mei_player() -> void:
 	mei_video_backdrop = ColorRect.new()
 	mei_video_backdrop.name = "NativeMeiVideoBackdrop"
 	mei_video_backdrop.color = Color.BLACK
@@ -945,41 +937,9 @@ func _on_movie_requested(movie_file: String, play_mode: int = 0, rewind_frame: i
 	for mei_path: String in mei_candidates:
 		if FileAccess.file_exists(mei_path) and _start_native_mei_movie(mei_path, play_mode, rewind_frame, end_frame, repeat, movie_instance_id):
 			return
-	var candidates: Array[String] = [
-		game_dir.path_join(base_name + ".ogv"),
-		game_dir.path_join("movie").path_join(base_name + ".ogv"),
-		"user://video/".path_join(base_name + ".ogv"),
-		"res://video/".path_join(base_name + ".ogv")
-	]
-	var found_path := ""
-	for c in candidates:
-		if FileAccess.file_exists(c):
-			found_path = c
-			break
-
-	if not found_path.is_empty():
-		_close_native_mei_movie()
-		print("[AdvPlayer] Playing video fallback from: ", found_path)
-		var stream := VideoStreamTheora.new()
-		stream.file = found_path
-		video_player.stream = stream
-		video_player.visible = true
-		video_player.play()
-		if host != null:
-			host.is_movie_playing = true
-			host.active_movie_instance_id = movie_instance_id
-			host.movie_owner_instance_id = movie_instance_id
-			host.movie_opened = true
-			host.movie_total_frames = 0
-			host.movie_stored_frame_count = 0
-			host.movie_total_time_ms = 0
-			host.movie_current_frame = -1
-			host.movie_play_result = true
-	else:
-		print("[AdvPlayer] Proprietary MEI video '%s' requested, no OGV fallback found. Skipping movie safely." % movie_file)
-		if host != null:
-			host.is_movie_playing = false
-			host.movie_play_result = false
+	push_warning("MEI playback could not start: %s" % movie_file)
+	if host != null:
+		host.is_movie_playing = false
 
 
 func _on_movie_open_requested(movie_file: String) -> void:
@@ -1143,9 +1103,6 @@ func _start_native_mei_movie(path: String, play_mode: int = 0, rewind_frame: int
 	if resume_index < 0 and host != null:
 		resume_index = host.movie_current_frame
 	resume_index = clampi(resume_index, 0, maxi(0, mei_movie_frames.size() - 1))
-	if video_player != null:
-		video_player.stop()
-		video_player.visible = false
 	mei_movie_active = false
 	mei_movie_queue.clear()
 	_mei_group_job = null
@@ -1522,21 +1479,10 @@ func _restart_mei_movie() -> void:
 		mei_audio_player.play()
 
 
-func _on_video_finished() -> void:
-	video_player.stop()
-	video_player.visible = false
-	if host != null:
-		host.is_movie_playing = false
-	print("[AdvPlayer] Video playback finished.")
-
-
 func _on_movie_stop_requested() -> void:
 	if host != null and host.movie_owner_instance_id != -1 and host.movie_resource_request_instance_id != host.movie_owner_instance_id:
 		return
 	_stop_mei_movie()
-	if video_player != null:
-		video_player.stop()
-		video_player.visible = false
 	if host != null:
 		host.is_movie_playing = false
 
@@ -3016,10 +2962,6 @@ func _shutdown_runtime_session() -> void:
 		host.skip_input_pending = false
 	if not mei_movie_open_path.is_empty() or mei_movie_codec != null:
 		_close_native_mei_movie()
-	if video_player != null and is_instance_valid(video_player):
-		video_player.stop()
-		video_player.visible = false
-		video_player.stream = null
 	if host != null:
 		host.cursor_position_provider = Callable()
 		_disconnect_host_callback("bg_updated", "_on_bg_updated")
