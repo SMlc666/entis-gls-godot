@@ -14,10 +14,12 @@ compare the private positive controls.
   accepts an indexed picture and caller-supplied previous/next RGBA
   views, not caller-supplied offsets, flags or dimensions.
 - RGB/RGBA, 4:1:1/4:4:4, top-down, up to 512 pixels per axis.
-  Odd width and height work separately in both layouts; 4:1:1 also
-  has independently authored fixtures with both axes odd, including
-  portrait, with and without alpha. Both-odd 4:4:4 remains gated: the
-  SDK writer rejected the attempted positive specimens. Lapped I
+  Odd width and height work separately or together in both layouts,
+  with and without Alpha. With 4:4:4, a final partial tile of only
+  1–3 pixels remains gated: multiple positive SDK samples either fail
+  the current port's entropy decode or could not be produced by this
+  SDK encoder; that does not apply to the wider odd-edge controls.
+  Lapped I
   anchor packets and ordinary DCT P/B delta packets are the
   qualified combination. The typed packet transform, picture order and
   lengths come from the validated snapshot. The input starts with I

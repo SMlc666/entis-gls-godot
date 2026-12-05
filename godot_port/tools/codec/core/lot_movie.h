@@ -44,8 +44,15 @@ public:
     // Shared by immutable container preflight and native frame admission.
     static constexpr bool admits_canvas(std::size_t width, std::size_t height,
         MeiChromaSampling chroma) noexcept {
+        // Some valid 4:4:4 SDK samples with a final 1–3-pixel tile
+        // fail the current lapped-entropy contract. Do not generalize
+        // that gap to other odd dimensions; both odd axes can be exact.
+        const auto tiny_edge = [](std::size_t size) {
+            const auto tail = size % 16;
+            return tail > 0 && tail < 4;
+        };
         return width > 0 && height > 0 && width <= kMaxDimension && height <= kMaxDimension
-            && !(chroma == MeiChromaSampling::yuv444 && width % 2 && height % 2);
+            && !(chroma == MeiChromaSampling::yuv444 && (tiny_edge(width) || tiny_edge(height)));
     }
     static constexpr std::size_t kMaxEncodedBytes = 2U * 1024U * 1024U;
     static constexpr std::uint64_t kMaxWorkingBytes = 32ULL * 1024ULL * 1024ULL;

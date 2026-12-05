@@ -147,7 +147,7 @@ Result<LotIResult> decode_lot_i(ByteView payload, std::size_t width,
     if (!decode_mei_i_frame_coefficients(payload.data,payload.size,width+16,height+16,
         blocks,coefficients,quantization,operations,flags,motion,error,0)
         || coefficients.size()!=samples)
-        return {{},{ErrorCode::invalid_input,"LOT reference coefficient decode failed."}};
+        return {{},{ErrorCode::invalid_input,error.empty() ? "LOT coefficients do not match the lapped grid." : error.c_str()}};
 
     const auto full_rate = [full](size_t plane) { return full || plane == 0 || plane == 3; };
     const auto unsigned_intra = [](size_t plane) { return plane == 0 || plane == 3; };

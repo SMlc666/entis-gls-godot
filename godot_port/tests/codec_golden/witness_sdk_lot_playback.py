@@ -83,13 +83,13 @@ def main():
         raise ValueError("Expected eight parity controls, plus four optional diagnostics")
     if args.expanded_rgb:
         expanded = json.loads((HERE / "reference_sdk_lot_expanded_rgb_v1.json").read_text())["cases"]
-        if len(expanded) != 10:
-            raise ValueError("Expected ten separately authored RGB LOT cases")
+        if len(expanded) != 14:
+            raise ValueError("Expected fourteen separately authored RGB LOT cases")
         controls.extend({**case, "zero_guard": True} for case in expanded)
     if args.expanded_rgba:
         expanded = json.loads((HERE / "reference_sdk_lot_expanded_rgba_v1.json").read_text())["cases"]
-        if len(expanded) != 4:
-            raise ValueError("Expected four separately authored RGBA LOT cases")
+        if len(expanded) != 8:
+            raise ValueError("Expected eight separately authored RGBA LOT cases")
         controls.extend({**case, "zero_guard": True} for case in expanded)
     failed = False
     with tempfile.TemporaryDirectory(dir=args.work_root, prefix="entis-lot-mixed-positive-") as scratch:

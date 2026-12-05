@@ -131,6 +131,7 @@ jobs:
           cmake -S "$project_dir/tools/codec" -B "$build" -G Ninja \
             -DCMAKE_BUILD_TYPE=Release -DYZK_BUILD_GDEXTENSION=ON -DYZK_CODEC_USE_HIGHWAY=ON \
             -DGODOTCPP_TARGET=template_release -DGODOTCPP_API_VERSION=4.7 \
+            -DGODOTCPP_BUILD_PROFILE="$project_dir/tools/codec/godot-bindings.json" \
             -DAU_SOURCE_DIR="$codec_arc_dir" -DGODOTCPP_SOURCE_DIR="$codec_godot_cpp_dir" "${args[@]}"
           grep -Fx 'YZK_CODEC_LOT_NATIVE_PREVIEW:BOOL=ON' "$build/CMakeCache.txt"
           cmake --build "$build" --target yzk_codec --parallel 4

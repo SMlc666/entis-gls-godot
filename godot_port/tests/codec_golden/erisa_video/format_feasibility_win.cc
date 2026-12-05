@@ -70,6 +70,20 @@ static constexpr Profile profiles[] = {
     {"lot-444-alpha", Writer::fidMovie, Encoder::ppLowQuality, ERISF_YUV_4_4_4, 0, ERI_RGBA_IMAGE, 32, 64, 48, 7},
     {"lot-444-alpha-both-odd", Writer::fidMovie, Encoder::ppLowQuality, ERISF_YUV_4_4_4, 0, ERI_RGBA_IMAGE, 32, 97, 65, 7},
     {"lot-444-alpha-tall-odd", Writer::fidMovie, Encoder::ppLowQuality, ERISF_YUV_4_4_4, 0, ERI_RGBA_IMAGE, 32, 47, 81, 7},
+    {"lot-444-95x63-0", Writer::fidMovie, Encoder::ppLowQuality, ERISF_YUV_4_4_4, 0, ERI_RGB_IMAGE, 32, 95, 63, 7},
+    {"lot-444-95x63-1", Writer::fidMovie, Encoder::ppLowQuality, ERISF_YUV_4_4_4, 0, ERI_RGBA_IMAGE, 32, 95, 63, 7},
+    {"lot-444-63x47-0", Writer::fidMovie, Encoder::ppLowQuality, ERISF_YUV_4_4_4, 0, ERI_RGB_IMAGE, 32, 63, 47, 7},
+    {"lot-444-63x47-1", Writer::fidMovie, Encoder::ppLowQuality, ERISF_YUV_4_4_4, 0, ERI_RGBA_IMAGE, 32, 63, 47, 7},
+    {"lot-444-65x49-0", Writer::fidMovie, Encoder::ppLowQuality, ERISF_YUV_4_4_4, 0, ERI_RGB_IMAGE, 32, 65, 49, 7},
+    {"lot-444-65x49-1", Writer::fidMovie, Encoder::ppLowQuality, ERISF_YUV_4_4_4, 0, ERI_RGBA_IMAGE, 32, 65, 49, 7},
+    {"lot-444-159x95-0", Writer::fidMovie, Encoder::ppLowQuality, ERISF_YUV_4_4_4, 0, ERI_RGB_IMAGE, 32, 159, 95, 7},
+    {"lot-444-159x95-1", Writer::fidMovie, Encoder::ppLowQuality, ERISF_YUV_4_4_4, 0, ERI_RGBA_IMAGE, 32, 159, 95, 7},
+    {"lot-444-49x49-0", Writer::fidMovie, Encoder::ppLowQuality, ERISF_YUV_4_4_4, 0, ERI_RGB_IMAGE, 32, 49, 49, 7},
+    {"lot-444-49x49-1", Writer::fidMovie, Encoder::ppLowQuality, ERISF_YUV_4_4_4, 0, ERI_RGBA_IMAGE, 32, 49, 49, 7},
+    {"lot-444-61x47-0", Writer::fidMovie, Encoder::ppLowQuality, ERISF_YUV_4_4_4, 0, ERI_RGB_IMAGE, 32, 61, 47, 7},
+    {"lot-444-61x47-1", Writer::fidMovie, Encoder::ppLowQuality, ERISF_YUV_4_4_4, 0, ERI_RGBA_IMAGE, 32, 61, 47, 7},
+    {"lot-444-15x17-0", Writer::fidMovie, Encoder::ppLowQuality, ERISF_YUV_4_4_4, 0, ERI_RGB_IMAGE, 32, 15, 17, 7},
+    {"lot-444-15x17-1", Writer::fidMovie, Encoder::ppLowQuality, ERISF_YUV_4_4_4, 0, ERI_RGBA_IMAGE, 32, 15, 17, 7},
 };
 
 static bool write_all(HANDLE out, const void *ptr, DWORD size) {
