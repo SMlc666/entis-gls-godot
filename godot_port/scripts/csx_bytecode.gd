@@ -38,6 +38,15 @@ func _decode(data: PackedByteArray, address: int, limit: int, index_only: bool) 
 		if _pos >= _data.size():
 			break
 		var start := _pos
+		# Fast lane for complete, fixed-width instructions only. Malformed
+		# inputs and all variable-width operands still use the common decoder
+		# below, preserving validation and error ordering.
+		if _index_only:
+			var width := _indexed_fixed_width(start)
+			if width > 0:
+				_pos += width
+				index_starts.append(start)
+				continue
 		var code := _u8()
 		if code >= OPCODES.size():
 			_error = "未知指令 0x%02X" % code
@@ -108,6 +117,23 @@ func _decode(data: PackedByteArray, address: int, limit: int, index_only: bool) 
 	if _index_only:
 		return {"ok": true, "starts": index_starts, "targets": index_targets, "next_address": _pos, "conststr_references": _conststr_references.duplicate()}
 	return {"ok": true, "instructions": instructions, "next_address": _pos, "conststr_references": _conststr_references.duplicate()}
+
+
+
+func _indexed_fixed_width(start: int) -> int:
+	var remaining := _data.size() - start
+	match _data[start]:
+		1, 5, 11: # free, leave, element_indirect
+			return 1
+		3, 9, 12, 13, 14: # one-byte operand
+			return 2 if remaining >= 2 else 0
+		2: # load immediate: only valid fixed-width forms
+			if remaining >= 3 and _data[start + 1] <= 4:
+				match _data[start + 2]:
+					1, 2, 3: return 3
+					4: return 7 if remaining >= 7 else 0
+					5: return 11 if remaining >= 11 else 0
+	return 0
 
 
 func validate_image(data: PackedByteArray, conststr_count: int = -1) -> Dictionary:

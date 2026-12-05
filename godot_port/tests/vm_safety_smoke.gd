@@ -66,6 +66,35 @@ func _run() -> void:
 		_check(false, "detailed decoding must remain available after an index scan", failures)
 	_check(not bytecode.validate_image(literal.slice(0, literal.size()-1)).get("ok", false), "index-only scan must detect a truncated UTF-16 span", failures)
 	_check(not bytecode.validate_image(real_value.slice(0, real_value.size()-1)).get("ok", false), "index-only scan must detect a truncated f64", failures)
+	# Compare every fixed-width fast lane with the full parser, including
+	# boundaries and malformed forms that must fall back to the detailed path.
+	var fixed_forms: Array[PackedByteArray] = []
+	for code: int in [1, 5, 11]:
+		fixed_forms.append(PackedByteArray([code]))
+	for code: int in [3, 9, 12, 13, 14]:
+		fixed_forms.append(PackedByteArray([code, 255]))
+	for mode: int in range(5):
+		for type: int in range(1, 6):
+			var form := PackedByteArray([2, mode, type])
+			form.resize(7 if type == 4 else (11 if type == 5 else 3))
+			fixed_forms.append(form)
+	for form: PackedByteArray in fixed_forms:
+		var pair := form.duplicate()
+		pair.append(5)
+		var fast: Dictionary = bytecode.validate_image(pair)
+		var full: Dictionary = bytecode.decode(pair, 0)
+		_check(fast.get("ok", false) and full.get("ok", false)
+			and fast.get("instruction_starts") == PackedInt32Array([0, full["instructions"][1]["address"]])
+			and full["next_address"] == pair.size(), "fixed-width boundary parity", failures)
+		for length: int in range(1, form.size()):
+			var partial := form.slice(0, length)
+			_check(bytecode.validate_image(partial).get("error") == bytecode.decode(partial, 0).get("error"),
+				"truncated fixed-width error parity", failures)
+	var wrong_mode := PackedByteArray([2, 5, 4, 0, 0, 0, 0])
+	_check(not bytecode.validate_image(wrong_mode).get("ok", false)
+		and bytecode.validate_image(wrong_mode).get("error") == bytecode.decode(wrong_mode, 0).get("error"),
+		"bad fixed-width load mode must fail in shared decoder", failures)
+
 	var long_scan := PackedByteArray()
 	for i: int in range(BytecodeClass.MAX_INSTRUCTIONS_PER_BATCH + 1):
 		long_scan.append(5) # leave has no operand.
