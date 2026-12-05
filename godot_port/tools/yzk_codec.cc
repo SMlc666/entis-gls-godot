@@ -598,8 +598,9 @@ bool reconstruct_mei_frame_pixels(size_t width, size_t height,
                 *reference_rgba = rgba;
             mei_filter_421_region(rgba, width, 0, 0, width, height);
         } else if ((operation_flags & 0x08) != 0) {
-            if (reference_rgba)
-                *reference_rgba = rgba;
+            // Authored local filtering updates the prediction surface in
+            // place. With no separate reference buffer, callers reuse the
+            // filtered display for subsequent P/B prediction.
             mei_apply_local_loop_filter_421(rgba, width, height, motion_flags);
         }
     }
