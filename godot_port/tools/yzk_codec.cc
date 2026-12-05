@@ -87,6 +87,7 @@ struct MioChunkPcmRange {
 };
 
 struct MioDecodeEstimate {
+    uint32_t pcm_bytes_per_sample = 0;
     uint64_t decoded_audio_bytes = 0;
     uint64_t declared_audio_bytes = 0;
     std::vector<MioChunkPcmRange> pcm_ranges;
@@ -810,20 +811,24 @@ bool validate_mio_size(const uint8_t *data, const ContainerSections &sections,
     const uint32_t header_samples = read_u32_le(data + sound_info.offset + 28);
     const uint32_t bits_per_sample = read_u32_le(data + sound_info.offset + 36);
     const uint32_t transformation = read_u32_le(data + sound_info.offset + 4);
+    const uint32_t architecture = read_u32_le(data + sound_info.offset + 8);
     const uint32_t subband_degree = read_u32_le(data + sound_info.offset + 24);
     const uint32_t lapped_degree = read_u32_le(data + sound_info.offset + 32);
     const bool lossless = transformation == 0x03020000U;
     const bool lossy = transformation == 0x00000005U || transformation == 0x00000105U;
     if (channels == 0 || channels > 8 || sample_rate < 8000 || sample_rate > 384000
-        || (bits_per_sample != 8 && bits_per_sample != 16 && bits_per_sample != 24 && bits_per_sample != 32)
         || (!lossless && !lossy)
+        || (lossless && (bits_per_sample != 8 && bits_per_sample != 16))
+        || (lossless && bits_per_sample == 8 && (channels > 2 || architecture != 0xfffffffcU))
+        || (lossy && bits_per_sample != 16)
         || (lossy && (subband_degree < 8 || subband_degree > 11 || lapped_degree != 1))) {
         error = "MIO audio format fields are outside supported bounds.";
         return false;
     }
-    // arc_unpacker's Entis audio decoders emit signed 16-bit PCM. Lossy DCT
-    // chunks round each channel's sample count up to the subband block width;
-    // budget against that allocation rather than only the declared/raw count.
+    // Lossless PCM8 is unsigned and exactly one byte per sample. Lossy
+    // signed PCM16 chunks pad the decoder's allocation to a subband boundary.
+    const uint64_t pcm_bytes_per_sample = bits_per_sample / 8;
+    estimate.pcm_bytes_per_sample = static_cast<uint32_t>(pcm_bytes_per_sample);
     const uint64_t block_width = lossless ? 1ULL : (1ULL << subband_degree);
     uint64_t total_samples = 0;
     uint64_t declared_samples = 0;
@@ -839,7 +844,7 @@ bool validate_mio_size(const uint8_t *data, const ContainerSections &sections,
         }
         const uint64_t chunk_samples = read_u32_le(data + section.offset + 4);
         const uint64_t padded_samples = ((chunk_samples + block_width - 1) / block_width) * block_width;
-        const uint64_t chunk_pcm_bytes = padded_samples * channels * sizeof(int16_t);
+        const uint64_t chunk_pcm_bytes = padded_samples * channels * pcm_bytes_per_sample;
         if (padded_samples > std::numeric_limits<uint64_t>::max() - total_samples) {
             error = "Decoded MIO audio sample count overflows.";
             return false;
@@ -853,13 +858,13 @@ bool validate_mio_size(const uint8_t *data, const ContainerSections &sections,
         max_decoded_chunk_bytes = std::max(max_decoded_chunk_bytes, chunk_pcm_bytes);
         max_compressed_chunk_bytes = std::max<uint64_t>(max_compressed_chunk_bytes, section.size - 8);
         ++chunk_count;
-        if (total_samples > kMaxCodecOutputBytes / channels / sizeof(int16_t)) {
+        if (total_samples > kMaxCodecOutputBytes / channels / pcm_bytes_per_sample) {
             error = "Decoded MIO audio would exceed the output limit.";
             return false;
         }
         declared_samples += chunk_samples;
         estimate.pcm_ranges.push_back({
-            static_cast<size_t>(chunk_samples * channels * sizeof(int16_t)),
+            static_cast<size_t>(chunk_samples * channels * pcm_bytes_per_sample),
             static_cast<size_t>(chunk_pcm_bytes),
         });
     }
@@ -871,8 +876,8 @@ bool validate_mio_size(const uint8_t *data, const ContainerSections &sections,
         error = "MIO SoundStm sample totals disagree with SoundInf.";
         return false;
     }
-    estimate.decoded_audio_bytes = total_samples * channels * sizeof(int16_t);
-    estimate.declared_audio_bytes = declared_samples * channels * sizeof(int16_t);
+    estimate.decoded_audio_bytes = total_samples * channels * pcm_bytes_per_sample;
+    estimate.declared_audio_bytes = declared_samples * channels * pcm_bytes_per_sample;
     estimate.compressed_chunk_bytes = compressed_chunk_bytes;
     estimate.max_decoded_chunk_bytes = max_decoded_chunk_bytes;
     estimate.max_compressed_chunk_bytes = max_compressed_chunk_bytes;
@@ -1509,8 +1514,7 @@ Dictionary YzkCodec::decode_mio(const PackedByteArray &input) const {
         if (audio.samples.empty() || audio.samples.size() != estimate.decoded_audio_bytes
             || audio.channel_count == 0 || audio.channel_count > 8
             || audio.sample_rate < 8000 || audio.sample_rate > 384000
-            || (audio.bits_per_sample != 8 && audio.bits_per_sample != 16
-                && audio.bits_per_sample != 24 && audio.bits_per_sample != 32))
+            || audio.bits_per_sample != estimate.pcm_bytes_per_sample * 8)
             return codec_failure("Decoded MIO audio is outside the supported bounds.");
         const PackedByteArray samples = pack_declared_mio_pcm(audio, estimate);
         Dictionary result;
@@ -1518,6 +1522,7 @@ Dictionary YzkCodec::decode_mio(const PackedByteArray &input) const {
         result["channels"] = static_cast<int64_t>(audio.channel_count);
         result["sample_rate"] = static_cast<int64_t>(audio.sample_rate);
         result["bits_per_sample"] = static_cast<int64_t>(audio.bits_per_sample);
+        result["pcm_encoding"] = audio.bits_per_sample == 8 ? "pcm_u8" : "pcm_s16le";
         result["data"] = samples;
         return result;
     } catch (const std::exception &error) {
@@ -1625,6 +1630,7 @@ Dictionary YzkCodec::decode_mei(const PackedByteArray &input) const {
         result["channels"] = static_cast<int64_t>(channels);
         result["sample_rate"] = static_cast<int64_t>(sample_rate);
         result["bits_per_sample"] = static_cast<int64_t>(bits_per_sample);
+        result["pcm_encoding"] = bits_per_sample == 8 ? "pcm_u8" : "pcm_s16le";
         result["audio_data"] = samples;
         result["first_frame_entropy_decoded"] = first_frame_entropy_decoded;
         result["first_frame_decoded"] = first_frame_decoded;
