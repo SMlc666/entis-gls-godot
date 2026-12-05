@@ -709,6 +709,9 @@ Result<DecodedMeiFrame> decode_mei_frame(ByteView encoded_frame, std::size_t wid
     ByteView next_rgba, std::uint32_t flags, MeiTileExecutor executor) noexcept {
 #if defined(YZK_CODEC_LOT_NATIVE_PREVIEW)
     if (record.profile == MeiVideoProfile::lapped_intra
+        && lot::LotMovie::has_ambiguous_tail(width, height, record.chroma))
+        return {{}, {ErrorCode::unsupported, lot::LotMovie::kAmbiguousTailMessage}};
+    if (record.profile == MeiVideoProfile::lapped_intra
         && !lot::LotMovie::admits_canvas(width, height, record.chroma))
         return {{}, {ErrorCode::unsupported, "LOT preview requires a guarded canvas."}};
     if (record.profile == MeiVideoProfile::lapped_intra && record.picture_type == 'I') {

@@ -1,11 +1,11 @@
-# Explicit guarded LOT core candidate (not a Godot feature)
+# Guarded LOT profile and standalone witness
 
 `YZK_CODEC_LOT_CORE_API` defaults to **OFF** and is incompatible with
 `YZK_BUILD_GDEXTENSION`. It adds separate `lot::LotMovie` entry points
-to the standalone native archive only. Regular `inspect_mei`, first
-preview, image/audio seek and the Godot extension are unchanged. There
-is no runtime vendor SDK dependency. The SDK is used only to author and
-compare the private positive controls.
+to the standalone native archive only. The Godot extension enables the
+same qualified geometry by default via `YZK_CODEC_LOT_NATIVE_PREVIEW`.
+The ordinary standalone `inspect_mei` remains DCT-only. There is no runtime
+vendor SDK dependency. The SDK authors and checks the private controls.
 
 ## Admitted scope and memory
 
@@ -15,10 +15,20 @@ compare the private positive controls.
   views, not caller-supplied offsets, flags or dimensions.
 - RGB/RGBA, 4:1:1/4:4:4, top-down, up to 512 pixels per axis.
   Odd width and height work separately or together in both layouts,
-  with and without Alpha. With 4:4:4, a final partial tile of only
-  1–3 pixels remains gated: multiple positive SDK samples either fail
-  the current port's entropy decode or could not be produced by this
-  SDK encoder; that does not apply to the wider odd-edge controls.
+  with and without Alpha. In 4:4:4 only, a final 1–8 pixels on
+  either axis remain gated. ERISA 1.07e's encoder groups eight-pixel
+  units into pairs with floor division for 4:4:4, while its decoder
+  rounds directly to sixteen pixels. For example, 53×64 RGBA,
+  56×64 RGBA, and 96×71 RGBA are writable by the SDK, but the bounded
+  reader cannot recover a full lapped grid. The compiled SDK's frame
+  API returning success is insufficient. With visible dimensions
+  53×64 RGBA its decoder grid asks for 25,600 symbols and requests more
+  data after the packet ends; the encoder grid consumes 20,480 symbols
+  and finishes with only normal bit padding. With 96×71 RGBA the two
+  counts are 43,008 and 35,840. The independent SDK entropy witness sees
+  the complete latter runs without an EOF read. The port does not fill
+  the missing blocks with guessed coefficients. Aligned or 9–15-pixel edge controls
+  remain supported. This does not restrict 4:1:1 or ordinary DCT.
   Lapped I
   anchor packets and ordinary DCT P/B delta packets are the
   qualified combination. The typed packet transform, picture order and
@@ -73,7 +83,7 @@ a permitted snapshot open and compares the actual decode to the SDK.
 The two RGB pure-DCT landscape controls continue to exercise the
 ordinary codec, not the guarded API.
 
-## Required before engine promotion
+## Historical standalone witness prerequisites
 
 Use the same owned index with the actual background media open, first
 picture, grouped presentation and seek workers. Verify every stored
@@ -82,9 +92,9 @@ filter modes; compare each returned picture and the selected anchor
 against the original SDK, not against another port call. Verify
 superseded/cancelled generations and rejection under combined video,
 PCM and finished queue reservations. For the soundtrack piece verify
-PCM seek clocks and return provenance as well as decoded bytes. This
-candidate has **not** run those paths or physical audio playback and
-must not change the normal engine format admission flag.
+PCM seek clocks and return provenance as well as decoded bytes. This older standalone witness does not establish platform playback. The
+production AdvPlayer path is evaluated separately by
+`native_lot_sdk_preview_smoke.gd` and Android qualification.
 
 ## Standalone D worker witness
 

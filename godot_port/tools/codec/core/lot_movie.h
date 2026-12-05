@@ -41,19 +41,27 @@ MemoryQuote quote_for_owned_index(std::size_t source_size, std::size_t source_ca
 class LotMovie {
 public:
     static constexpr std::size_t kMaxDimension = 512;
+    // ERISA 1.07e's 4:4:4 LOT encoder groups rounded-up 8-pixel
+    // blocks in pairs *before* adding the lapped block. The decoder
+    // rounds directly to 16 pixels, so an odd 8-pixel block count can
+    // produce fewer serialized operations and coefficients than it asks
+    // for. 4:1:1 rounds the pair count up and has no such disagreement.
+    static constexpr bool has_ambiguous_tail(std::size_t width, std::size_t height,
+        MeiChromaSampling chroma) noexcept {
+        const auto unpaired_half = [](std::size_t size) {
+            const auto tail = size % 16;
+            return tail > 0 && tail <= 8;
+        };
+        return chroma == MeiChromaSampling::yuv444 && (unpaired_half(width) || unpaired_half(height));
+    }
     // Shared by immutable container preflight and native frame admission.
     static constexpr bool admits_canvas(std::size_t width, std::size_t height,
         MeiChromaSampling chroma) noexcept {
-        // Some valid 4:4:4 SDK samples with a final 1–3-pixel tile
-        // fail the current lapped-entropy contract. Do not generalize
-        // that gap to other odd dimensions; both odd axes can be exact.
-        const auto tiny_edge = [](std::size_t size) {
-            const auto tail = size % 16;
-            return tail > 0 && tail < 4;
-        };
         return width > 0 && height > 0 && width <= kMaxDimension && height <= kMaxDimension
-            && !(chroma == MeiChromaSampling::yuv444 && (tiny_edge(width) || tiny_edge(height)));
+            && !has_ambiguous_tail(width, height, chroma);
     }
+    static constexpr const char *kAmbiguousTailMessage =
+        "LOT 4:4:4 with an unpaired 8-pixel edge uses an unqualified lapped coefficient grid.";
     static constexpr std::size_t kMaxEncodedBytes = 2U * 1024U * 1024U;
     static constexpr std::uint64_t kMaxWorkingBytes = 32ULL * 1024ULL * 1024ULL;
 

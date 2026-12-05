@@ -565,6 +565,10 @@ bool validate_mei_size(
         || (profile == MeiIndexProfile::native_preview && lot_research)
 #endif
         ;
+    if (guarded_lot && lot::LotMovie::has_ambiguous_tail(width, height, chroma)) {
+        error = lot::LotMovie::kAmbiguousTailMessage;
+        return false;
+    }
     if (guarded_lot
         && (!lot::LotMovie::admits_canvas(width, height, chroma)
             || (sound_info && read_u32_le(data + sound_info->offset + 16) != 32000))) {
