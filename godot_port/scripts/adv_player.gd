@@ -535,7 +535,8 @@ func run_runtime_frame(delta: float, now_usec: int) -> void:
 	# Animation and any synchronous CSX mutations are ready to present.
 	# Project the final tree once, not the pre- and post-command trees
 	# inside the same Godot callback.
-	_sync_host_window_canvas()
+	if _can_publish_after_slice(slice.reason):
+		_sync_host_window_canvas()
 
 
 func _is_story_paused() -> bool:
@@ -544,6 +545,27 @@ func _is_story_paused() -> bool:
 
 
 var _native_cancel_visual_frame: WeakRef
+var _scroll_projection_source: WeakRef
+var _scroll_projection_scope := -1
+
+
+func _pending_scroll_projection() -> CsxHostClass.HostSprite:
+	if host == null or _scroll_projection_source == null or _scroll_projection_scope != host.current_command_scope():
+		return null
+	var source := _scroll_projection_source.get_ref() as CsxHostClass.HostSprite
+	if source == null or vm == null or source.get_root_window() != vm.native_ui_host_window():
+		return null
+	return source
+
+
+func _can_publish_after_slice(slice_reason: int) -> bool:
+	# Never project the halfway-written page of a CSX scroll command. The VM
+	# retains its instruction limit; the previous complete scene stays visible.
+	if slice_reason == NativeRuntimeKernel.Stop.BUDGET and _pending_scroll_projection() != null:
+		return false
+	_scroll_projection_source = null
+	_scroll_projection_scope = -1
+	return true
 
 
 func _input(event: InputEvent) -> void:
@@ -1732,7 +1754,8 @@ func _finish_native_application() -> void:
 func _process_native_application_menu(now_usec: int) -> void:
 	if vm == null or host == null:
 		return
-	_sync_host_window_canvas()
+	if _pending_scroll_projection() == null:
+		_sync_host_window_canvas()
 	var slice := runtime_kernel.run_slice(vm, host, now_usec, NATIVE_TITLE_STEPS_PER_FRAME, false)
 	if slice.reason == NativeRuntimeKernel.Stop.ERROR:
 		is_running = false
@@ -1747,7 +1770,8 @@ func _process_native_application_menu(now_usec: int) -> void:
 		_finish_native_application()
 		return
 	_update_native_application_presentation()
-	if slice.steps > 0:
+	var publish := _can_publish_after_slice(slice.reason)
+	if publish and slice.steps > 0:
 		_sync_host_window_canvas()
 
 
@@ -2798,7 +2822,7 @@ func _on_native_scroll_changed(value: float, sprite: CsxHostClass.HostSprite) ->
 	sprite.fields["scroll_%s_pos" % axis] = position
 	var id := str(sprite.fields.get("form_item_id", ""))
 	if host != null and not id.is_empty():
-		runtime_kernel.submit_command(
+		var accepted := runtime_kernel.submit_command(
 			host, id,
 			id,
 			4,
@@ -2809,6 +2833,9 @@ func _on_native_scroll_changed(value: float, sprite: CsxHostClass.HostSprite) ->
 			"scroll:%s:%s" % [id, axis],
 			sprite
 		)
+		if accepted and axis == "vert":
+			_scroll_projection_source = weakref(sprite)
+			_scroll_projection_scope = host.current_command_scope()
 
 
 func _on_host_sprite_focus_entered(sprite: CsxHostClass.HostSprite) -> void:
@@ -2832,6 +2859,15 @@ func _on_host_sprite_button_pressed(sprite: CsxHostClass.HostSprite) -> void:
 
 
 func _queue_host_sprite_command(sprite: CsxHostClass.HostSprite, cursor: Vector2i) -> bool:
+	# During a batched page update, the visible card still belongs to the
+	# previous committed page. A click must not select its new backing slot.
+	var scrolling := _pending_scroll_projection()
+	if scrolling != null and scrolling.parent_sprite != null:
+		var ancestor := sprite
+		while ancestor != null:
+			if ancestor == scrolling.parent_sprite:
+				return false
+			ancestor = ancestor.parent_sprite
 	if host == null or not _can_deliver_native_sprite_input(sprite):
 		return false
 	var queued := runtime_kernel.submit_command(

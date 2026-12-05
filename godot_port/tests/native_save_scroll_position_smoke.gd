@@ -44,14 +44,8 @@ func _inspect_scroll(page: Host.HostSprite) -> void:
 		if edge != "initial":
 			var y := 2.0 if edge == "top" else (slider.size.y - 2.0 if edge == "bottom" else slider.size.y * 0.5)
 			var mouse := slider.get_global_transform() * Vector2(slider.size.x * 0.5, y)
-			for pressed: bool in [true, false]:
-				var ev := InputEventMouseButton.new()
-				ev.button_index = MOUSE_BUTTON_LEFT
-				ev.position = mouse
-				ev.global_position = mouse
-				ev.pressed = pressed
-				root.push_input(ev, true)
-			await create_timer(0.45).timeout
+			await _click_and_check_atomic_page(page, art, mouse)
+			await create_timer(0.25).timeout
 		var card := page.find_form_item("ID_SELECT01")
 		var label := card.find_form_item("ID_NUMBER") if card != null else null
 		var track: Rect2 = art.get("track_rect")
@@ -70,3 +64,70 @@ func _inspect_scroll(page: Host.HostSprite) -> void:
 			"middle":
 				_expect(absi(pos * 2 - maximum) <= 1 and absf(visual - 0.5) < 0.06 and first in ["２５", "２８"],
 					"Middle page and thumb agree " + suffix)
+
+func _slot_numbers(page: Host.HostSprite, projected: bool) -> Array[String]:
+	var numbers: Array[String] = []
+	for index in range(1, 10):
+		var slot := page.find_form_item("ID_SELECT%02d" % index)
+		var display := slot.find_form_item("ID_NUMBER") if slot != null else null
+		if projected:
+			var label := _control(display, "NativeText") as RichTextLabel
+			numbers.append(label.text if label != null else "")
+		else:
+			numbers.append(display.display_text() if display != null else "")
+	return numbers
+
+
+func _click_and_check_atomic_page(page: Host.HostSprite, art: Control, mouse: Vector2) -> void:
+	var before := _slot_numbers(page, true)
+	var previous_thumb: Rect2 = art.get("knob_rect")
+	var pause_budget: int = player.steps_per_frame
+	player.set_process(false)
+	player.steps_per_frame = 650
+	var script_split := false
+	var committed := false
+	for pressed: bool in [true, false]:
+		var ev := InputEventMouseButton.new()
+		ev.button_index = MOUSE_BUTTON_LEFT
+		ev.position = mouse
+		ev.global_position = mouse
+		ev.pressed = pressed
+		root.push_input(ev, true)
+	for frame in range(32):
+		player.run_runtime_frame(1.0 / 60.0, Time.get_ticks_usec())
+		var authored := _slot_numbers(page, false)
+		var visual := _slot_numbers(page, true)
+		var thumb: Rect2 = art.get("knob_rect")
+		if committed:
+			_expect(visual == authored, "Published scroll result must stay synchronized")
+		elif visual != before:
+			_expect(visual == authored and thumb != previous_thumb and _is_consecutive_page(visual),
+				"Scrollbar and all nine card numbers must commit together, got %s" % [visual])
+			committed = true
+		else:
+			if authored != before:
+				script_split = true
+			_expect(thumb == previous_thumb, "The scrollbar cannot get ahead of its presented list")
+			if script_split:
+				var old_slot := page.find_form_item("ID_SELECT01").find_form_item("ID_SELECT")
+				_expect(not player._queue_host_sprite_command(old_slot, Vector2i.ZERO), "Do not click a stale card during an unfinished update")
+		if committed and frame >= 12:
+			break
+		await process_frame
+	player.steps_per_frame = pause_budget
+	player.set_process(true)
+	if committed:
+		_expect(script_split, "Exercise a scroll command that spans native VM slices")
+
+func _is_consecutive_page(numbers: Array[String]) -> bool:
+	var first := -1
+	for index in numbers.size():
+		var text: String = numbers[index]
+		if text.length() != 2:
+			return false
+		var value := (text.unicode_at(0) - "０".unicode_at(0)) * 10 + text.unicode_at(1) - "０".unicode_at(0)
+		if index == 0:
+			first = value
+		elif value != first + index:
+			return false
+	return first >= 1
