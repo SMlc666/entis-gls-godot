@@ -19,6 +19,7 @@ const NATIVE_SPRITE_EFFECTS := {
 	"RasterScroll": 6, "WaveCircle": 7, "ShadingOff": 8, "ShadingLight": 9,
 }
 const NativeButtonView = preload("res://scripts/native_button_view.gd")
+const NativeGlyphText = preload("res://scripts/native_glyph_text.gd")
 const NativeTextStyle = preload("res://scripts/native_text_style.gd")
 const NativeMessageFadeEffect = preload("res://scripts/native_message_fade_effect.gd")
 const BoundedFileReader = preload("res://scripts/bounded_file_reader.gd")
@@ -4071,6 +4072,12 @@ func _apply_host_sprite_projection(wrapper: Control, sprite: CsxHostClass.HostSp
 		if native_label.get_meta("message_style_state", {}) != native_style_state:
 			NativeTextStyle.apply(native_label, displayed_style, sprite.font_bordering)
 			native_label.set_meta("message_style_state", {"style": displayed_style.duplicate(true), "border": sprite.font_bordering})
+		var reveal := Vector3.ZERO
+		if sprite.is_message_sprite and sprite.message_pending:
+			reveal = Vector3(sprite.message_elapsed_ms, sprite.message_char_speed_ms, sprite.message_fade_ms)
+		NativeGlyphText.bind(native_label, display_text, displayed_style, sprite.font_bordering,
+			sprite.message_visible_count if sprite.is_message_sprite else -1, reveal, sprite.is_message_sprite)
+
 
 
 
@@ -4132,6 +4139,7 @@ func _sync_retained_message_runs(wrapper: Control, sprite: CsxHostClass.HostSpri
 		if label.get_meta("native_run_style", []) != style_state:
 			NativeTextStyle.apply(label, run.style, run.border)
 			label.set_meta("native_run_style", [run.style.duplicate(true), run.border])
+		NativeGlyphText.bind(label, text, run.style, run.border, -1, Vector3.ZERO, true)
 		label.set_meta("native_run_source", run)
 	while group.get_child_count() > sprite.message_retained_runs.size():
 		var retired := group.get_child(group.get_child_count() - 1)

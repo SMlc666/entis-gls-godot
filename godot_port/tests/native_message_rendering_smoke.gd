@@ -97,7 +97,7 @@ func _test_caret_layout(player: Node) -> bool:
 	if not _expect(sprite.message_visible_count == 0 and first.x > 0 and first.y == 0, "A synchronous caret is required before the first reveal tick"):
 		return false
 	label.visible_characters = -1
-	if not _expect(absi(label.get_content_width() - first.x) <= 1, "The measured end must match the projected text width including literal brackets"):
+	if not _expect(label.get_node("AuthoredGlyphs")._layout.caret == first, "The measured end must match the projected text width including literal brackets"):
 		return false
 	sprite.output_message("Alpha [Beta]!\n尾")
 	var new_line := sprite.get_message_cursor_pos()
@@ -108,9 +108,9 @@ func _test_caret_layout(player: Node) -> bool:
 	var wrapped := sprite.get_message_cursor_pos()
 	player._sync_host_sprite(sprite, player.host_window_canvas, {}, false)
 	label.visible_characters = -1
-	var last := label.get_line_count() - 1
-	if not _expect(last >= 1 and absi(label.get_line_width(last) - wrapped.x) <= 1 and absi(label.get_line_offset(last) - wrapped.y) <= 1,
-		"Wrapped caret must agree with projected final line: caret=%s line=%d width=%d offset=%d" % [wrapped, last, label.get_line_width(last), label.get_line_offset(last)]):
+	var projected: Dictionary = label.get_node("AuthoredGlyphs")._layout
+	if not _expect(projected.line_ends.size() >= 2 and projected.caret == wrapped,
+		"Wrapped caret must agree with the glyph surface's final line: %s" % wrapped):
 		return false
 	sprite.move_message_cursor_pos(3, 7)
 	sprite.flush_message()

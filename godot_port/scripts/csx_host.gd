@@ -1143,6 +1143,7 @@ class HostResourceManager extends RefCounted:
 			return false
 
 		var current_style: Dictionary = {}
+		var current_style_state := ""
 		var current_page: Dictionary = {}
 		var read_result := parser.read()
 		while read_result == OK:
@@ -1163,19 +1164,24 @@ class HostResourceManager extends RefCounted:
 						"y": int(attrs.get("y", "0")),
 					})
 				elif nname == "style":
+					current_style_state = ""
 					current_style = {
 						"id": attrs.get("id", ""),
 						"type": attrs.get("type", "")
 					}
 					skin_styles[current_style["id"]] = current_style
-				elif nname == "arrange":
-					if not current_style.is_empty():
-						current_style["arrange_type"] = attrs.get("type", "")
-						current_style["arrange"] = attrs
-				elif nname in ["font", "text", "shadow"] and not current_style.is_empty():
-					current_style[nname] = attrs
+				elif nname in ["arrange", "font", "text", "shadow"] and not current_style.is_empty():
+					var target_style := current_style
+					if not current_style_state.is_empty():
+						var state_styles: Dictionary = current_style.get_or_add("state_text_styles", {})
+						target_style = state_styles.get_or_add(current_style_state, {})
+					target_style[nname] = attrs
+					if nname == "arrange":
+						target_style["arrange_type"] = attrs.get("type", "")
 				elif nname in ["normal", "pushed", "focus", "disabled", "pushed_focus", "push_disabled", "active_pushed", "mask", "tracking"]:
 					if not current_style.is_empty():
+						if not parser.is_empty():
+							current_style_state = nname
 						if attrs.has("image"):
 							current_style[nname] = attrs["image"]
 						if attrs.has("bar"):
@@ -1241,6 +1247,9 @@ class HostResourceManager extends RefCounted:
 				var nname := parser.get_node_name()
 				if nname == "style":
 					current_style = {}
+					current_style_state = ""
+				elif nname == current_style_state:
+					current_style_state = ""
 				elif nname in ["page", "window"]:
 					current_page = {}
 			read_result = parser.read()
@@ -1411,6 +1420,12 @@ class HostResourceManager extends RefCounted:
 
 			var style_id: String = btn.get("style", "")
 			var style: Dictionary = skin_styles.get(style_id, {})
+			var state_styles: Dictionary = style.get("state_text_styles", {})
+			if not state_styles.is_empty():
+				btn_spr.fields["form_button_text_styles"] = state_styles
+			for key in ["font", "arrange", "text", "shadow"]:
+				if style.has(key):
+					btn_spr.message_style[key] = style[key]
 			btn_spr.button_image_sources = {
 				"normal": _skin_image_descriptor(str(style.get("normal", ""))),
 				"focus": _skin_image_descriptor(str(style.get("focus", ""))),
@@ -1982,7 +1997,20 @@ class HostSprite extends RefCounted:
 		return _decode_current_message()["content"] if is_message_sprite else text_content
 
 	func display_message_style() -> Dictionary:
-		return NativeTextStyle.apply_message_overrides(message_style, _decode_current_message()) if is_message_sprite else message_style
+		var style := message_style
+		var state_styles: Dictionary = fields.get("form_button_text_styles", {})
+		if is_button and not state_styles.is_empty():
+			var state := btn_state
+			if not is_enabled or state == "disabled":
+				state = "push_disabled" if is_button_checked() else "disabled"
+			elif has_window_focus or state == "focus":
+				state = "pushed_focus" if is_button_checked() else "focus"
+			elif is_button_checked():
+				state = "pushed"
+			style = (state_styles.get("normal", {}) as Dictionary).duplicate(false)
+			style.merge(state_styles.get(state, {}), true)
+			style.merge(message_style, true) # explicit live CSX overrides win
+		return NativeTextStyle.apply_message_overrides(style, _decode_current_message()) if is_message_sprite else style
 
 	func load_image(p_filename: String) -> int:
 		filename = p_filename
@@ -3288,14 +3316,14 @@ class HostWindow extends RefCounted:
 		if sprite.is_message_sprite:
 			for run: Dictionary in sprite.message_retained_runs:
 				complete = NativeWindowTextReadback.paint(text_image, str(run.content), Vector2i(run.origin), run.style,
-					bool(run.border), -1, Vector3.ZERO, budget) and complete
+					bool(run.border), -1, Vector3.ZERO, budget, true) and complete
 		var reveal := Vector3.ZERO
 		if sprite.is_message_sprite and sprite.message_pending:
 			reveal = Vector3(sprite.message_elapsed_ms, sprite.message_char_speed_ms, sprite.message_fade_ms)
 		complete = NativeWindowTextReadback.paint(text_image, sprite.display_text(),
 			sprite.message_origin if sprite.is_message_sprite else Vector2i.ZERO, sprite.display_message_style(),
 			sprite.font_bordering, sprite.message_visible_count if sprite.is_message_sprite else -1,
-			reveal, budget) and complete
+			reveal, budget, sprite.is_message_sprite) and complete
 		layer.text_bitmap = text_image
 		if complete:
 			layer.omitted_features &= ~NativeBitmapCompositor.Omission.TEXT

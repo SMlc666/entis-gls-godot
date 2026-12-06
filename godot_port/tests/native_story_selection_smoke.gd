@@ -120,6 +120,30 @@ func _run() -> void:
 		quit(1)
 		return
 
+	var authored_states: Dictionary = target_button.fields.get("form_button_text_styles", {})
+	if authored_states.size() != 6:
+		printerr("FAIL Original selection must retain all six authored button text states")
+		await _cleanup(player, save_dir)
+		quit(1)
+		return
+	for visual_state: String in authored_states:
+		var attributes: Dictionary = authored_states[visual_state].get("font", {})
+		if int(attributes.get("size", 0)) != -27:
+			printerr("FAIL Original button state lost its signed font height: ", visual_state)
+			await _cleanup(player, save_dir)
+			quit(1)
+			return
+	for caption: CsxHostClass.HostSprite in target_button.parent_sprite.children:
+		if caption.is_message_sprite and caption.display_text() == TARGET_CHOICE:
+			var caption_wrapper: Control = player.host_sprite_controls.get(caption.get_instance_id())
+			var surface := caption_wrapper.get_node_or_null("NativeText/AuthoredGlyphs") if caption_wrapper != null else null
+			if surface == null or surface._layout.placements.is_empty() or surface._layout.em_size <= 1:
+				printerr("FAIL Original selection caption must use nonempty authored glyph layout")
+				await _cleanup(player, save_dir)
+				quit(1)
+				return
+			print("CHOICE_FONT rendered_em=%d authored_button_states=%d" % [surface._layout.em_size, authored_states.size()])
+
 	var previous_result: Variant = selection_receiver.get_field("selectResult")
 	window.focus_sprite(target_button)
 	native_button.pressed.emit()
