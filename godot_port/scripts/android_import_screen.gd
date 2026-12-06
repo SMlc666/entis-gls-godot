@@ -2,6 +2,7 @@ extends Control
 ## Android directory selection only; game UI remains original.
 
 signal imported(path: String)
+signal font_settings_requested
 const Importer = preload("res://scripts/android_game_import.gd")
 const SourcePath = preload("res://scripts/game_resource_path.gd")
 const ICON_PATH := "res://platform/android/art/entis_icon.svg"
@@ -81,6 +82,9 @@ func _ready() -> void:
 	_choose = _button("选择游戏目录", true)
 	_choose.pressed.connect(_pick_directory)
 	stack.add_child(_choose)
+	var fonts := _button("字体设置（可选）", false)
+	fonts.pressed.connect(func() -> void: font_settings_requested.emit())
+	stack.add_child(fonts)
 	stack.add_child(_label("无需联网 · 不会删除已有存档", 14, SECONDARY))
 	resized.connect(_fit_card)
 	_fit_card()

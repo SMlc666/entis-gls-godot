@@ -339,16 +339,31 @@ const AndroidGameImport = preload("res://scripts/android_game_import.gd")
 const GameResourcePath = preload("res://scripts/game_resource_path.gd")
 const AndroidImportScreen = preload("res://scripts/android_import_screen.gd")
 var _android_import_screen: AndroidImportScreen
+const FontSettings = preload("res://scripts/platform_font_settings.gd")
+const FontProfile = preload("res://scripts/custom_font_profile.gd")
+const AndroidFontShortcut = preload("res://scripts/android_font_shortcut.gd")
+var _font_settings_screen: FontSettings
+var _font_settings_entry: Button
+var _font_revision_on_open := -1
+var _font_settings_pending := false
+var _font_entry_touch_claim := false
 
 
 func _ready() -> void:
 	_parse_arguments()
 	_build_ui()
 	_setup_audio()
+	resized.connect(_layout_platform_fonts)
 	if _uses_android_app_shell():
-		call_deferred("_android_boot")
+		AndroidFontShortcut.publish()
+		if AndroidFontShortcut.take_request():
+			_open_platform_fonts.call_deferred()
+		else:
+			_android_boot.call_deferred()
+	elif OS.get_cmdline_user_args().has("--font-settings"):
+		_open_platform_fonts.call_deferred()
 	else:
-		call_deferred("_start_engine")
+		_start_engine.call_deferred()
 
 
 func _uses_android_app_shell() -> bool:
@@ -383,6 +398,7 @@ func _show_android_import(status: String = "") -> void:
 		_android_import_screen = AndroidImportScreen.new()
 		_android_import_screen.name = "AndroidImport"
 		_android_import_screen.imported.connect(_launch_android_main)
+		_android_import_screen.font_settings_requested.connect(_open_platform_fonts)
 		add_child(_android_import_screen)
 		android_safe_area_changed.connect(_layout_android_import)
 	_layout_android_import()
@@ -394,6 +410,104 @@ func _layout_android_import() -> void:
 		var safe := _native_canvas_safe_rect()
 		_android_import_screen.position = safe.position
 		_android_import_screen.size = safe.size
+
+
+func _can_open_platform_fonts() -> bool:
+	if not is_inside_tree() or runtime_shutdown:
+		return false
+	if vm == null:
+		return true
+	if _presentation_held or not _runtime_is_in_title() or not _native_stack_contains("Title"):
+		return false
+	var modal := vm.front_native_modal_frame()
+	return modal == null or modal.name == "Title"
+
+
+func _open_platform_fonts() -> void:
+	if _font_settings_screen != null:
+		return
+	if not _can_open_platform_fonts():
+		# A warm launcher request must not reflow a line or discard play.
+		_font_settings_pending = true
+		return
+	_font_settings_pending = false
+	_clear_native_physical_input()
+	_font_revision_on_open = FontProfile.revision()
+	if _android_import_screen != null:
+		_android_import_screen.hide()
+	if _font_settings_entry != null:
+		_font_settings_entry.hide()
+	_font_settings_screen = FontSettings.new()
+	_font_settings_screen.name = "PlatformFonts"
+	_font_settings_screen.z_index = 100
+	_font_settings_screen.closed.connect(_close_platform_fonts)
+	add_child(_font_settings_screen)
+	_layout_platform_fonts()
+
+
+func _close_platform_fonts() -> void:
+	if _font_settings_screen == null or runtime_shutdown:
+		return
+	# The Control owns its deletion; defer relaunch so its inputs cannot
+	# escape into the original title while the chooser is being removed.
+	_font_settings_screen = null
+	if vm != null:
+		if FontProfile.revision() != _font_revision_on_open:
+			for wrapper in host_sprite_controls.values():
+				if is_instance_valid(wrapper) and wrapper.has_meta("native_simple_projection"):
+					wrapper.remove_meta("native_simple_projection")
+			_publish_runtime_canvas()
+	elif _android_import_screen != null:
+		_android_import_screen.show()
+	elif _uses_android_app_shell():
+		_android_boot.call_deferred()
+	else:
+		_start_engine.call_deferred()
+
+
+func _layout_platform_fonts() -> void:
+	if _font_settings_screen != null:
+		var safe := _native_canvas_safe_rect()
+		_font_settings_screen.set_anchors_and_offsets_preset(Control.PRESET_TOP_LEFT)
+		_font_settings_screen.position = safe.position
+		_font_settings_screen.size = safe.size
+
+
+func _poll_font_shortcut() -> void:
+	if is_inside_tree() and not runtime_shutdown and AndroidFontShortcut.take_request():
+		_open_platform_fonts()
+
+
+func _sync_platform_font_entry() -> void:
+	if not OS.has_feature("android"):
+		return
+	if _font_settings_pending and _can_open_platform_fonts():
+		_open_platform_fonts.call_deferred()
+	if not _can_open_platform_fonts() or vm == null or _font_settings_screen != null:
+		if _font_settings_entry != null:
+			_font_settings_entry.hide()
+		return
+	var safe := _native_canvas_safe_rect()
+	var layout := _native_canvas_layout()
+	var frame := Rect2(layout.origin, NativeCanvasLayout.LOGICAL_SIZE * layout.x.x)
+	var gutter := frame.position.x - safe.position.x
+	# Screen chrome is drawn only outside the original game canvas.
+	if gutter < 62.0 or safe.size.y < 62.0:
+		if _font_settings_entry != null:
+			_font_settings_entry.hide()
+		return
+	if _font_settings_entry == null:
+		_font_settings_entry = Button.new()
+		_font_settings_entry.name = "PlatformFontsEntry"
+		_font_settings_entry.text = "字体"
+		_font_settings_entry.focus_mode = Control.FOCUS_NONE
+		_font_settings_entry.pressed.connect(func() -> void:
+			if not _native_pointer_commit_canceled:
+				_open_platform_fonts())
+		add_child(_font_settings_entry)
+	_font_settings_entry.position = Vector2(safe.position.x + (gutter - 54.0) * 0.5, safe.end.y - 54.0)
+	_font_settings_entry.size = Vector2(54.0, 44.0)
+	_font_settings_entry.show()
 
 
 func _launch_android_main(imported_root: String) -> void:
@@ -725,12 +839,13 @@ func _start_engine() -> void:
 
 func _process(delta: float) -> void:
 	run_runtime_frame(delta, Time.get_ticks_usec(), STORY_VM_WORK_USEC)
+	_sync_platform_font_entry()
 
 
 ## Godot supplies ticks in production. Headless replay can supply the same
 ## sequence of frame instants without changing script or asset data.
 func run_runtime_frame(delta: float, now_usec: int, work_usec: int = 0) -> void:
-	if runtime_shutdown or _application_lifecycle.is_suspended():
+	if runtime_shutdown or _application_lifecycle.is_suspended() or _font_settings_screen != null:
 		return
 	_run_runtime_frame(_application_lifecycle.frame_delta(delta, now_usec),
 		_application_lifecycle.foreground_usec(now_usec), work_usec)
@@ -961,7 +1076,7 @@ func _input(event: InputEvent) -> void:
 			_dispatch_native_system_back()
 		get_viewport().set_input_as_handled()
 		return
-	if _android_import_screen != null:
+	if _android_import_screen != null or _font_settings_screen != null:
 		return
 	# Godot can emit BaseButton.pressed for canceled mouse emulation. The
 	# control may reset its visual state, but cannot commit a command.
@@ -969,6 +1084,17 @@ func _input(event: InputEvent) -> void:
 	if _native_pointer_commit_canceled:
 		_clear_native_pointer_cancel.call_deferred()
 	if event is InputEventMouse and event.device == InputEvent.DEVICE_ID_EMULATION:
+		# A platform gutter button is outside the authored canvas. Its
+		# gesture belongs to Godot GUI, never to the Story touch lease.
+		if event is InputEventMouseButton and event.button_index == MOUSE_BUTTON_LEFT:
+			if event.pressed:
+				_font_entry_touch_claim = _font_settings_entry != null and _font_settings_entry.is_visible_in_tree() \
+					and _font_settings_entry.get_global_rect().has_point(event.position)
+			elif _font_entry_touch_claim:
+				_font_entry_touch_claim = false
+				return
+		if _font_entry_touch_claim:
+			return
 		last_host_input_was_pointer = true
 		if event is InputEventMouseButton and event.pressed:
 			_native_cancel_visual_frame = null
@@ -1027,6 +1153,9 @@ func _dispatch_native_system_back() -> void:
 	if now - _native_back_accepted_usec < NATIVE_SYSTEM_BACK_DUPLICATE_USEC:
 		return
 	_native_back_accepted_usec = now
+	if _font_settings_screen != null:
+		_font_settings_screen.request_cancel()
+		return
 	if _android_import_screen != null:
 		# The OS owns Back while its picker is open. Stay on the chooser
 		# if the game has not started.
@@ -1077,7 +1206,7 @@ func _can_deliver_native_sprite_input(sprite: CsxHostClass.HostSprite) -> bool:
 func _gui_input(event: InputEvent) -> void:
 	# Projected buttons and scroll controls get first refusal. For an
 	# unclaimed pointer press, deliver the physical event, not a game ID.
-	if _native_input_suspended or _android_import_screen != null or host == null or not event is InputEventMouseButton or not event.is_pressed():
+	if _native_input_suspended or _android_import_screen != null or _font_settings_screen != null or host == null or not event is InputEventMouseButton or not event.is_pressed():
 		return
 	if event.device == InputEvent.DEVICE_ID_EMULATION:
 		if _native_touch_down and event.button_index == MOUSE_BUTTON_LEFT:
@@ -1097,7 +1226,7 @@ func _gui_input(event: InputEvent) -> void:
 
 
 func _unhandled_input(event: InputEvent) -> void:
-	if not _native_input_suspended and _android_import_screen == null and event is InputEventKey and event.is_pressed() and not event.is_echo() and host != null and host.forward_platform_input(event):
+	if not _native_input_suspended and _android_import_screen == null and _font_settings_screen == null and event is InputEventKey and event.is_pressed() and not event.is_echo() and host != null and host.forward_platform_input(event):
 		get_viewport().set_input_as_handled()
 
 
@@ -1110,6 +1239,9 @@ func _notification(what: int) -> void:
 		_suspend_runtime_application()
 	elif what == NOTIFICATION_APPLICATION_RESUMED:
 		_resume_runtime_application()
+		_poll_font_shortcut.call_deferred()
+	elif what == NOTIFICATION_APPLICATION_FOCUS_IN:
+		_poll_font_shortcut.call_deferred()
 
 
 func _abort_native_touch_capture() -> void:
@@ -1122,6 +1254,7 @@ func _abort_native_touch_capture() -> void:
 
 
 func _clear_native_physical_input() -> void:
+	_font_entry_touch_claim = false
 	_abort_native_touch_capture()
 	if host != null:
 		host.clear_platform_input()
@@ -4366,10 +4499,10 @@ func _apply_host_sprite_projection(wrapper: Control, sprite: CsxHostClass.HostSp
 			native_label.visible_characters = -1
 		native_label.visible = not display_text.is_empty()
 		var displayed_style := sprite.display_message_style()
-		var native_style_state := {"style": displayed_style, "border": sprite.font_bordering}
+		var native_style_state := {"style": displayed_style, "border": sprite.font_bordering, "font_revision": FontProfile.revision()}
 		if native_label.get_meta("message_style_state", {}) != native_style_state:
 			NativeTextStyle.apply(native_label, displayed_style, sprite.font_bordering)
-			native_label.set_meta("message_style_state", {"style": displayed_style.duplicate(true), "border": sprite.font_bordering})
+			native_label.set_meta("message_style_state", {"style": displayed_style.duplicate(true), "border": sprite.font_bordering, "font_revision": FontProfile.revision()})
 		var reveal := Vector3.ZERO
 		if sprite.is_message_sprite and sprite.message_pending:
 			reveal = Vector3(sprite.message_elapsed_ms, sprite.message_char_speed_ms, sprite.message_fade_ms)
@@ -4433,7 +4566,7 @@ func _sync_retained_message_runs(wrapper: Control, sprite: CsxHostClass.HostSpri
 		var text := str(run.content)
 		if label.text != text:
 			label.text = text
-		var style_state := [run.style, run.border]
+		var style_state := [run.style, run.border, FontProfile.revision()]
 		if label.get_meta("native_run_style", []) != style_state:
 			NativeTextStyle.apply(label, run.style, run.border)
 			label.set_meta("native_run_style", [run.style.duplicate(true), run.border])
@@ -5092,6 +5225,7 @@ func _queue_android_safe_area_refresh() -> void:
 
 
 func _poll_android_safe_area() -> void:
+	_poll_font_shortcut()
 	_apply_android_insets(_android_gesture_insets)
 	NativeAndroidInsets.request_gesture_insets(_apply_android_insets)
 
@@ -5113,6 +5247,7 @@ func _apply_android_insets(gestures: Vector4i) -> void:
 		mei_video_rect.set_anchors_and_offsets_preset(Control.PRESET_TOP_LEFT)
 		mei_video_rect.position = bounds.position
 		mei_video_rect.size = bounds.size
+	_layout_platform_fonts()
 	android_safe_area_changed.emit()
 
 

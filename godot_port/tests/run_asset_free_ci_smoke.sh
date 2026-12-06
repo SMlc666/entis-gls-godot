@@ -22,6 +22,8 @@ case "$mode" in
   --extension-free)
     tests=(
       android_import
+      platform_font_launcher
+      custom_font_profile
       audio_host_contract
       cg_catalog_source
       native_ui_exclusive
@@ -53,6 +55,7 @@ case "$mode" in
       native_sprite_pointer_hit
       native_texture_opacity
       native_text_style
+      native_glyph_fallback
       portable_format_fixture
       resource_lifecycle
       resource_read_limits
