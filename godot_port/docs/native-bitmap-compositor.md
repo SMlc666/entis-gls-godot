@@ -9,17 +9,24 @@ objects, not its SceneTree or GPU output.
   excluding detached or hidden descendants. The selected root's placement and
   opacity are applied once by the outer DrawImage, not baked in twice.
 - Subtree readback and ordinary affine bitmap draws share the raster,
-  transform and opacity rules. The pre-existing integer copy and transformed
-  bilinear paths retain their own semantics. Godot presentation and readback
+  transform and opacity rules. The pre-existing axis-aligned bilinear resize
+  and transformed nearest-neighbor paths retain their own sampling semantics. Godot presentation and readback
   use the same native depth order, transparency units and packed RGB decoding.
 - Readback reports explicit completion/failure and omitted text, movie or
   shader features. A work, surface, node or depth limit never hands back a
   partially painted bitmap. A supported-layer success does not imply pixel
   equivalence to the GPU renderer. The CSX-facing DrawImage return contract
   remains unchanged.
-- Work remains bounded to 8,388,608 target pixels, 16,777,216 examined layer
-  pixels, 1,024 layers and depth 64. No proprietary resources are needed by the
-  compositor's standalone regression.
+- Readback and DrawImage surfaces have a 16,384-pixel edge and
+  8,388,608-pixel area limit. The destination, source crop and axis-aligned
+  resize are bounded separately. Dimensions and coordinates are checked before
+  narrowing. Rejected draws leave destination pixels and texture unchanged;
+  entirely offscreen axis-aligned draws skip scratch and texture allocations.
+- Readback work is capped at 16,777,216 examined layer pixels, 1,024 layers and
+  depth 64. No proprietary resources are needed by the standalone regression.
+- GPU background suppression is conservative: a group-masked subtree cannot
+  prove whole-canvas coverage, and invalid canvases are never inverted. Late
+  MeshWarp projection replaces the bitmap below text and child sprite layers.
 
 ## Verification
 
@@ -29,6 +36,10 @@ DrawImage contract, window projection and input regressions:
 ```bash
 GODOT_BIN=/path/to/pinned-godot bash godot_port/tests/run_asset_free_ci_smoke.sh --extension-free
 ```
+
+`godot_port/tests/run_tone_pixel_ci.sh` additionally checks production-rendered
+pixels for nested mask holes and late MeshWarp layering with Godot 4.7 Mesa
+llvmpipe. It does not establish Android or original-game visual equivalence.
 
 Run the guarded UI matrix with your read-only original installation and native
 codec for the authored `copyAdvScreen` sky-to-train transition. The test proves the

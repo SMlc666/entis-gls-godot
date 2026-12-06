@@ -1,4 +1,6 @@
 extends "res://tests/smoke_test_base.gd"
+const Adv = preload("res://scripts/adv_player.gd")
+const Geometry = preload("res://scripts/native_render_geometry.gd")
 const Layout = preload("res://scripts/native_canvas_layout.gd")
 
 
@@ -25,4 +27,17 @@ func _run() -> void:
 			"Hit-test cursor must invert the exact visual placement: %s" % viewport)
 	expect(Layout.logical_cursor(Vector2.ZERO, Vector2(5, 17)) == Vector2i.ZERO,
 		"A minimized or uninitialized viewport must not divide by zero")
+	var non_finite := Transform2D.IDENTITY
+	non_finite.origin.x = NAN
+	var zero := Transform2D(Vector2.ZERO, Vector2.ZERO, Vector2.ZERO)
+	expect(Layout.fit(Vector2(INF, 100)).is_finite(), "Invalid dimensions cannot publish a non-finite canvas")
+	expect(Layout.logical_cursor(Vector2(800, 600), Vector2(NAN, 0)) == Vector2i.ZERO,
+		"Non-finite pointer coordinates cannot narrow into script coordinates")
+	expect(Geometry.inverse_or_null(non_finite) == null and Geometry.inverse_or_null(zero) == null,
+		"An invalid or singular transform has no inverse")
+	var rect := Rect2(0, 0, 800, 600)
+	expect(not Adv._transformed_rect_covers_rect(non_finite, rect, rect)
+		and not Adv._transformed_rect_covers_rect(zero, rect, rect)
+		and not Adv._transformed_rect_covers_rect(Transform2D.IDENTITY, rect, Rect2()),
+		"Invalid geometry and zero extent never certify background occlusion")
 	finish_success("PASS single native canvas fit, window aspect policy and cursor round trip")

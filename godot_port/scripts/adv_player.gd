@@ -1,6 +1,7 @@
 extends Control
 
 const NativeCanvasLayout = preload("res://scripts/native_canvas_layout.gd")
+const NativeRenderGeometry = preload("res://scripts/native_render_geometry.gd")
 const NativeUiModal = preload("res://scripts/native_ui_modal.gd")
 const NativeRuntimeKernel = preload("res://scripts/native_runtime_kernel.gd")
 const NativeBitmapCompositor = preload("res://scripts/native_bitmap_compositor.gd")
@@ -871,7 +872,8 @@ func _sync_bustup_sprite_views(adv: CsxVMReader.CsxInstance, projected_sprites: 
 		var view: TextureRect = bustup_rects[i]
 		var source: Variant = sprites[i] if sprites is Array and i < sprites.size() else null
 		var needs_fallback := false
-		if source is CsxHostClass.HostSprite and source.is_visible and source.texture != null:
+		if (source is CsxHostClass.HostSprite and source.is_visible and source.texture != null
+			and NativeRenderGeometry.can_project_sprite(source.magnification, source.rotation_degrees)):
 			if projected_sprites is Dictionary:
 				needs_fallback = not projected_sprites.has(source.get_instance_id())
 			else:
@@ -960,6 +962,9 @@ func _sync_adv_temp_sprites(adv: CsxVMReader.CsxInstance, projected_sprites: Var
 		for sprite: CsxHostClass.HostSprite in sprites:
 			var id := sprite.get_instance_id()
 			seen[id] = true
+			if not NativeRenderGeometry.can_project_sprite(sprite.magnification, sprite.rotation_degrees):
+				_release_adv_temp_renderer_entry(id)
+				continue
 			# HostWindow is the sole renderer when the original tree owns this
 			# sprite. Keep this fallback only for sprites outside that tree.
 			if not is_title_mode:
@@ -1046,7 +1051,8 @@ func _sync_adv_cg_sprite(sprite: Variant) -> void:
 	adv_cg_canvas.scale = Vector2.ONE * layout.x.x
 	adv_cg_canvas.position = layout.origin
 	var native_sprite: CsxHostClass.HostSprite = sprite as CsxHostClass.HostSprite
-	var visible_sprite: bool = native_sprite != null and native_sprite.is_visible and native_sprite.texture != null
+	var visible_sprite := (native_sprite != null and native_sprite.is_visible and native_sprite.texture != null
+		and NativeRenderGeometry.can_project_sprite(native_sprite.magnification, native_sprite.rotation_degrees))
 	if is_title_mode or not visible_sprite:
 		adv_cg_layer.visible = false
 		_release_adv_cg_renderer_refs()
@@ -3518,8 +3524,10 @@ func _adv_cg_surface_covers_viewport() -> bool:
 	if not _host_sprite_has_opaque_surface(sprite):
 		return false
 	var viewport_rect := Rect2(Vector2.ZERO, host_window_canvas.size)
-	var canvas_inverse := host_window_canvas.get_global_transform_with_canvas().affine_inverse()
-	var local_to_canvas := canvas_inverse * adv_cg_rect.get_global_transform_with_canvas()
+	var inverse: Variant = _native_canvas_inverse_or_null()
+	if inverse == null:
+		return false
+	var local_to_canvas: Transform2D = inverse * adv_cg_rect.get_global_transform_with_canvas()
 	return _transformed_rect_covers_rect(local_to_canvas, Rect2(Vector2.ZERO, adv_cg_rect.size), viewport_rect)
 
 
@@ -3529,14 +3537,25 @@ func _host_window_has_viewport_surface() -> bool:
 	var window: Variant = vm.data_vars[4].get("value", null)
 	if not window is CsxHostClass.HostWindow:
 		return false
-	var viewport_rect := Rect2(Vector2.ZERO, host_window_canvas.size)
-	if viewport_rect.size.x <= 0.0 or viewport_rect.size.y <= 0.0:
+	var inverse: Variant = _native_canvas_inverse_or_null()
+	if inverse == null:
 		return false
-	var canvas_inverse := host_window_canvas.get_global_transform_with_canvas().affine_inverse()
+	var viewport_rect := Rect2(Vector2.ZERO, host_window_canvas.size)
+	var canvas_inverse: Transform2D = inverse
 	for sprite: CsxHostClass.HostSprite in window.root_sprites:
 		if _host_sprite_covers_viewport(sprite, viewport_rect, canvas_inverse):
 			return true
 	return false
+
+
+func _native_canvas_inverse_or_null() -> Variant:
+	if host_window_canvas == null or not NativeRenderGeometry.has_finite_area(Rect2(Vector2.ZERO, host_window_canvas.size)):
+		return null
+	return NativeRenderGeometry.inverse_or_null(host_window_canvas.get_global_transform_with_canvas())
+
+
+static func _host_sprite_has_group_mask(sprite: CsxHostClass.HostSprite) -> bool:
+	return not sprite.children.is_empty() and sprite.alpha_texture != null and sprite.alpha_range > 0 and sprite.alpha_range < 256
 
 
 func _host_sprite_covers_viewport(
@@ -3550,6 +3569,10 @@ func _host_sprite_covers_viewport(
 	var wrapper_valid := wrapper != null and is_instance_valid(wrapper)
 	var visible_in_tree := parent_visible and sprite.is_visible and wrapper_valid and wrapper.visible
 	var opacity := parent_opacity * (1.0 - clampf(float(sprite.transparency) / 256.0, 0.0, 1.0))
+	# A group can punch holes in even an opaque descendant. Keep checking
+	# the actual projected mask until its retirement has been published.
+	if _host_sprite_has_group_mask(sprite) or (wrapper_valid and wrapper.has_meta(NativeGroupMask.MATERIAL_KEY)):
+		return false
 	if wrapper_valid and wrapper.clip_contents:
 		# No child can cover what its ancestor has already clipped away.
 		var clip_to_canvas := canvas_inverse * wrapper.get_global_transform_with_canvas()
@@ -3640,11 +3663,12 @@ static func _transformed_rect_covers_rect(
 	local_rect: Rect2,
 	target_rect: Rect2
 ) -> bool:
-	if (local_rect.size.x <= 0.0 or local_rect.size.y <= 0.0
-		or target_rect.size.x <= 0.0 or target_rect.size.y <= 0.0
-		or absf(local_to_target.determinant()) <= 0.000001):
+	if not NativeRenderGeometry.has_finite_area(local_rect) or not NativeRenderGeometry.has_finite_area(target_rect):
 		return false
-	var target_to_local := local_to_target.affine_inverse()
+	var inverse: Variant = NativeRenderGeometry.inverse_or_null(local_to_target, 0.000001)
+	if inverse == null:
+		return false
+	var target_to_local: Transform2D = inverse
 	var local_end := local_rect.position + local_rect.size
 	var epsilon := 0.01
 	for target_corner in [
@@ -3654,7 +3678,7 @@ static func _transformed_rect_covers_rect(
 		target_rect.position + Vector2(0.0, target_rect.size.y),
 	]:
 		var local_corner: Vector2 = target_to_local * target_corner
-		if (local_corner.x < local_rect.position.x - epsilon or local_corner.x > local_end.x + epsilon
+		if (not local_corner.is_finite() or local_corner.x < local_rect.position.x - epsilon or local_corner.x > local_end.x + epsilon
 			or local_corner.y < local_rect.position.y - epsilon or local_corner.y > local_end.y + epsilon):
 			return false
 	return true
@@ -3797,6 +3821,10 @@ static func _projection_texture_id(texture: Texture2D) -> int:
 
 
 func _apply_host_sprite_projection(wrapper: Control, sprite: CsxHostClass.HostSprite, _is_root: bool, _filter_title_depth: bool, input_enabled: bool) -> void:
+	if not NativeRenderGeometry.can_project_sprite(sprite.magnification, sprite.rotation_degrees):
+		# Do not publish an invalid transform or an epsilon-sized GUI control.
+		wrapper.hide()
+		return
 	_sync_host_sprite_surface(wrapper, sprite)
 	wrapper.position = Vector2(sprite.position - sprite.rev_center)
 	wrapper.pivot_offset = Vector2(sprite.rev_center)
@@ -3824,7 +3852,7 @@ func _apply_host_sprite_projection(wrapper: Control, sprite: CsxHostClass.HostSp
 		native_back_color.color = NativeBitmapCompositor.packed_rgb(sprite.back_color)
 	wrapper.visible = sprite.is_visible
 	wrapper.modulate.a = NativeBitmapCompositor.opacity_for_transparency(sprite.transparency)
-	var group_mask := not sprite.children.is_empty() and sprite.alpha_texture != null and sprite.alpha_range > 0 and sprite.alpha_range < 256
+	var group_mask := _host_sprite_has_group_mask(sprite)
 	NativeGroupMask.apply(wrapper, sprite.alpha_texture if group_mask else null, wrapper.size, sprite.alpha_range, sprite.blending)
 	var native_button: TextureButton = wrapper.get_node_or_null("NativeButton")
 	if native_button != null:
@@ -3840,6 +3868,8 @@ func _apply_host_sprite_projection(wrapper: Control, sprite: CsxHostClass.HostSp
 				native_mesh = MeshInstance2D.new()
 				native_mesh.name = "NativeMeshWarp"
 				wrapper.add_child(native_mesh)
+				# The mesh replaces the hidden texture, never the text/child layer.
+				wrapper.move_child(native_mesh, native_texture.get_index() + 1)
 			var mesh_state := [int(sprite.fields.get("effect_render_revision", 0)), sprite.blending, sprite.size, sprite.texture.get_instance_id()]
 			if native_mesh.get_meta("mesh_state", []) != mesh_state:
 				native_mesh.mesh = _build_native_mesh_warp(sprite)
@@ -4290,14 +4320,15 @@ func _queue_host_sprite_command(sprite: CsxHostClass.HostSprite, cursor: Vector2
 func _host_sprite_logical_center(sprite: CsxHostClass.HostSprite) -> Vector2i:
 	var wrapper: Control = host_sprite_controls.get(sprite.get_instance_id(), null)
 	if wrapper != null and is_instance_valid(wrapper) and wrapper.is_inside_tree() and host_window_canvas != null:
-		var canvas_transform := host_window_canvas.get_global_transform_with_canvas()
-		var sprite_transform := wrapper.get_global_transform_with_canvas()
-		var canvas_position := canvas_transform.affine_inverse() * (sprite_transform * (wrapper.size * 0.5))
-		return Vector2i(roundi(canvas_position.x), roundi(canvas_position.y))
+		var inverse: Variant = _native_canvas_inverse_or_null()
+		if inverse != null:
+			var sprite_transform := wrapper.get_global_transform_with_canvas()
+			var canvas_position: Vector2 = inverse * (sprite_transform * (wrapper.size * 0.5))
+			return NativeRenderGeometry.rounded_point_or_zero(canvas_position)
 	var render_size := Vector2(sprite.get_render_size())
 	var sprite_to_host := sprite.get_sprite_to_host_transform()
 	var logical_center := sprite_to_host * (render_size * 0.5)
-	return Vector2i(roundi(logical_center.x), roundi(logical_center.y))
+	return NativeRenderGeometry.rounded_point_or_zero(logical_center)
 
 
 func _native_audio_config(channel: String) -> CsxVMReader.CsxInstance:
