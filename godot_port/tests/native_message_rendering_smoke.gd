@@ -59,6 +59,9 @@ func _run() -> void:
 	if not _test_caret_layout(player):
 		quit(1)
 		return
+	if not await _test_retained_run_reconciliation(player):
+		quit(1)
+		return
 	if not _test_fade_uses_host_timeline(player):
 		quit(1)
 		return
@@ -135,6 +138,55 @@ func _test_caret_layout(player: Node) -> bool:
 	sprite.clear_message()
 	player._sync_host_sprite(sprite, player.host_window_canvas, {}, false)
 	return _expect(not wrapper.has_node("NativeTextRuns") and label.position == Vector2.ZERO, "Clearing a page retires all positioned runs")
+
+
+func _test_retained_run_reconciliation(player: Node) -> bool:
+	var sprite := _message_sprite("first")
+	sprite.size = Vector2i(320, 220)
+	var seen := {}
+	sprite.move_message_cursor_pos(5, 0)
+	sprite.output_message("Line 0")
+	player._sync_host_sprite(sprite, player.host_window_canvas, seen, false)
+	var wrapper: Control = player.host_sprite_controls[sprite.get_instance_id()]
+	var retained := wrapper.get_node("NativeTextRuns") as Control
+	var first := retained.get_child(0)
+	for i in range(1, 64):
+		sprite.move_message_cursor_pos(5, i)
+		sprite.output_message("Line %d" % i)
+	player._sync_host_sprite(sprite, player.host_window_canvas, seen, false)
+	if not _expect(retained.get_child_count() == 64 and retained.get_child(0) == first,
+		"Append does not rebuild existing labels"):
+		return false
+	var shared := retained.get_child(24) as RichTextLabel
+	sprite.move_message_cursor_pos(4, 68)
+	sprite.output_message("Append")
+	player._sync_host_sprite(sprite, player.host_window_canvas, seen, false)
+	if not _expect(first.is_queued_for_deletion() and retained.get_child_count() == 64
+		and retained.get_child(0).text == "Line 0" and retained.get_child(23) == shared and shared.text == "Line 23",
+		"Bounded append evicts one label and preserves the order and identity of survivors"):
+		return false
+	sprite.size.x = 420
+	player._sync_host_sprite(sprite, player.host_window_canvas, seen, false)
+	if not _expect(retained.get_child(23) == shared and shared.size.x == 415.0,
+		"Resizing must relayout retained labels without recreating them"):
+		return false
+	var restored := sprite.message_retained_runs.slice(0, 3, 1, true)
+	sprite.message_retained_runs.assign(restored)
+	sprite.message_retained_runs[0] = {"content": "Restored", "origin": Vector2i(7, 12),
+		"style": {"font": {"size": 29}}, "border": true}
+	sprite.message_paint_revision += 1
+	var reused := retained.get_child(0) as RichTextLabel
+	player._sync_host_sprite(sprite, player.host_window_canvas, seen, false)
+	if not _expect(retained.get_child_count() == 3 and retained.get_child(0) == reused and reused.text == "Restored"
+		and reused.position == Vector2(7, 12) and reused.get_theme_font_size("normal_font_size") == 29
+		and reused.get_theme_constant("outline_size") == 2,
+		"Replacing restores retire excess labels and update retained content and style"):
+		return false
+	sprite.clear_message()
+	player._sync_host_sprite(sprite, player.host_window_canvas, seen, false)
+	await process_frame
+	return _expect(not wrapper.has_node("NativeTextRuns") and not is_instance_valid(reused),
+		"Clearing the page releases the retained labels")
 
 
 func _test_fade_uses_host_timeline(player: Node) -> bool:

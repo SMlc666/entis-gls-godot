@@ -1,6 +1,9 @@
 extends "res://tests/native_modal_focus_smoke.gd"
 
 var found := false
+var styled_sprite: WeakRef
+var projected_metrics := false
+var metrics_observed := false
 
 func _run() -> void:
 	Engine.max_fps = 90
@@ -21,12 +24,14 @@ func _run() -> void:
 		for step in range(1250):
 			await process_frame
 			if found:
-				break
-			if step % 6 == 0 and player.host.is_waiting_input:
+				projected_metrics = _check_projected_metrics()
+				if metrics_observed:
+					break
+			if not found and step % 6 == 0 and player.host.is_waiting_input:
 				player._advance_line()
 	await _teardown()
-	if found and before == _original_hashes(game):
-		print("PASS original styled dialogue Font(36) with 38px line height and no visible control bytes")
+	if found and projected_metrics and before == _original_hashes(game):
+		print("PASS original styled dialogue Font(36), 38px authored line height and Host/projected glyph geometry")
 		quit(0)
 	else:
 		printerr("FAIL original styled dialogue not verified")
@@ -36,4 +41,32 @@ func _capture(sprite: Host.HostSprite) -> void:
 	if sprite.text_content.begins_with("\\s;36:\\h;38:"):
 		var style := sprite.display_message_style()
 		found = not sprite.display_text().begins_with("\\s") and style.font.size == 36 and style.arrange.line_height == 38
-		print("font live - raw marker size 36 height 38; styled=", found, " visible chars=", sprite.display_text().length())
+		if found:
+			styled_sprite = weakref(sprite)
+
+
+func _check_projected_metrics() -> bool:
+	var sprite := styled_sprite.get_ref() as Host.HostSprite if styled_sprite != null else null
+	if sprite == null:
+		return false
+	var wrapper: Control = player.host_sprite_controls.get(sprite.get_instance_id())
+	var label := wrapper.get_node_or_null("NativeText") as RichTextLabel if wrapper != null else null
+	if label == null or label.get_parsed_text() != sprite.display_text():
+		return false
+	var last := label.get_line_count() - 1
+	if last < 0 or label.get_theme_font_size("normal_font_size") != 36:
+		return false
+	var font := label.get_theme_font("normal_font")
+	var measured_line_height := label.get_theme_constant("line_separation") + roundi(font.get_height(36))
+	var width := float(label.get_line_width(last))
+	var right_edge := width
+	match label.horizontal_alignment:
+		HORIZONTAL_ALIGNMENT_CENTER: right_edge += floorf((label.size.x - width) * 0.5)
+		HORIZONTAL_ALIGNMENT_RIGHT: right_edge = label.size.x
+	var projected := Vector2i(roundi(right_edge), roundi(label.get_line_offset(last))) + sprite.message_origin
+	var logical := sprite.get_message_cursor_pos()
+	var error := (projected - logical).abs()
+	metrics_observed = true
+	print("FONT_METRICS size=36 line_height=%d chars=%d lines=%d logical=%s projected=%s" %
+		[measured_line_height, sprite.display_text().length(), last + 1, logical, projected])
+	return measured_line_height == 38 and error.x <= 1 and error.y <= 1

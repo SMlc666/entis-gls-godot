@@ -98,6 +98,9 @@ var host_sprite_controls: Dictionary = {}
 var host_texture_opacity_cache: Dictionary = {}
 var host_texture_opacity_cache_sweep_ticks: int = 0
 var last_host_input_was_pointer: bool = false
+var _native_input_suspended := false
+var _native_pointer_commit_canceled := false
+var _native_input_blocked_viewport: WeakRef
 var _native_application_running := false
 var host_window_last_viewport_size: Vector2 = Vector2.ZERO
 var _projected_redraw_window_id: int = 0
@@ -736,6 +739,13 @@ func _can_publish_after_slice(slice_reason: int) -> bool:
 
 
 func _input(event: InputEvent) -> void:
+	if _native_input_suspended or runtime_shutdown:
+		return
+	# Godot 4.7 can emit BaseButton.pressed when a touch is canceled.
+	# Let the Control release its private state but do not commit a command.
+	_native_pointer_commit_canceled = (event is InputEventScreenTouch or event is InputEventMouseButton) and event.is_canceled()
+	if _native_pointer_commit_canceled:
+		_clear_native_pointer_cancel.call_deferred()
 	# Releases must reach the same physical state even when a projected
 	# control now owns the pointer or focus moved during the press.
 	if host != null and (event is InputEventKey or event is InputEventMouseButton) and not event.is_pressed():
@@ -745,7 +755,7 @@ func _input(event: InputEvent) -> void:
 		(event is InputEventKey and event.pressed and not event.echo and event.keycode == KEY_ESCAPE)
 		or (event is InputEventMouseButton and event.pressed and event.button_index == MOUSE_BUTTON_RIGHT)
 	)
-	if event is InputEventMouse:
+	if event is InputEventMouse or event is InputEventScreenTouch or event is InputEventScreenDrag:
 		last_host_input_was_pointer = true
 		if not wants_cancel and event is InputEventMouseButton and event.pressed:
 			_native_cancel_visual_frame = null
@@ -771,6 +781,10 @@ func _input(event: InputEvent) -> void:
 			get_viewport().set_input_as_handled()
 
 
+func _clear_native_pointer_cancel() -> void:
+	_native_pointer_commit_canceled = false
+
+
 func _native_window_ready_for_input(window: CsxHostClass.HostWindow) -> bool:
 	if not window.accepts_command_ingress():
 		return false
@@ -783,6 +797,8 @@ func _native_window_ready_for_input(window: CsxHostClass.HostWindow) -> bool:
 
 
 func _can_deliver_native_sprite_input(sprite: CsxHostClass.HostSprite) -> bool:
+	if _native_input_suspended or runtime_shutdown:
+		return false
 	var owner := sprite.get_root_window() as CsxHostClass.HostWindow
 	if owner != null and not _native_window_ready_for_input(owner):
 		return false
@@ -795,22 +811,62 @@ func _can_deliver_native_sprite_input(sprite: CsxHostClass.HostSprite) -> bool:
 func _gui_input(event: InputEvent) -> void:
 	# Projected buttons and scroll controls get first refusal. For an
 	# unclaimed pointer press, deliver the physical event, not a game ID.
-	if host != null and event is InputEventMouseButton and event.is_pressed() and host.forward_platform_input(event):
+	if not _native_input_suspended and host != null and event is InputEventMouseButton and event.is_pressed() and host.forward_platform_input(event):
 		accept_event()
 
 
 func _unhandled_input(event: InputEvent) -> void:
-	if event is InputEventKey and event.is_pressed() and not event.is_echo() and host != null and host.forward_platform_input(event):
+	if not _native_input_suspended and event is InputEventKey and event.is_pressed() and not event.is_echo() and host != null and host.forward_platform_input(event):
 		get_viewport().set_input_as_handled()
 
 
 func _notification(what: int) -> void:
-	if what == NOTIFICATION_WM_WINDOW_FOCUS_OUT and host != null:
-		host.clear_platform_input()
+	if what == NOTIFICATION_WM_WINDOW_FOCUS_OUT:
+		_clear_native_physical_input()
 	if what == NOTIFICATION_APPLICATION_PAUSED:
+		_suspend_native_input()
 		_suspend_mei_application()
 	elif what == NOTIFICATION_APPLICATION_RESUMED:
+		_resume_native_input()
 		_resume_mei_application()
+
+
+func _clear_native_physical_input() -> void:
+	if host != null:
+		host.clear_platform_input()
+		host.clear_scoped_input_press()
+	_native_cancel_visual_frame = null
+
+
+func _suspend_native_input() -> void:
+	if _native_input_suspended:
+		return
+	_native_input_suspended = true
+	_clear_native_physical_input()
+	var viewport := get_viewport()
+	if viewport != null and not viewport.gui_disable_input:
+		# Godot drops its GUI capture. The host guard above prevents a
+		# synthetic release from committing an authored press.
+		_native_input_blocked_viewport = weakref(viewport)
+		viewport.gui_disable_input = true
+	# Some backends retain Slider's private grab after losing pointer focus.
+	for wrapper: Control in host_sprite_controls.values():
+		if is_instance_valid(wrapper):
+			var slider := wrapper.get_node_or_null("NativeScroll") as Slider
+			if slider != null:
+				NativeScrollView.cancel_drag(slider)
+
+
+func _resume_native_input() -> void:
+	if not _native_input_suspended:
+		return
+	_clear_native_physical_input()
+	if _native_input_blocked_viewport != null:
+		var viewport := _native_input_blocked_viewport.get_ref() as Viewport
+		_native_input_blocked_viewport = null
+		if viewport != null:
+			viewport.gui_disable_input = false
+	_native_input_suspended = false
 
 
 func _suspend_mei_application() -> void:
@@ -3942,21 +3998,55 @@ func _sync_retained_message_runs(wrapper: Control, sprite: CsxHostClass.HostSpri
 		group.mouse_filter = Control.MOUSE_FILTER_IGNORE
 		wrapper.add_child(group)
 		wrapper.move_child(group, current.get_index())
-	else:
-		for retired in group.get_children():
-			group.remove_child(retired)
-			retired.queue_free()
+	# Preserve the overlapping suffix when the Host evicts old immutable
+	# positioned runs. For restored data, reuse labels positionally instead.
+	for i in _retained_run_tail(group, sprite.message_retained_runs):
+		var retired := group.get_child(0)
+		group.remove_child(retired)
+		retired.queue_free()
+	for i in sprite.message_retained_runs.size():
+		var run: Dictionary = sprite.message_retained_runs[i]
+		var label := group.get_child(i) as RichTextLabel if i < group.get_child_count() else null
+		if label == null:
+			label = RichTextLabel.new()
+			label.mouse_filter = Control.MOUSE_FILTER_IGNORE
+			label.scroll_active = false
+			label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+			group.add_child(label)
+		# Identical text and theme overrides need not trigger reshaping.
+		var position := Vector2(run.origin)
+		var available := (wrapper.size - position).max(Vector2.ONE)
+		if label.position != position:
+			label.position = position
+		if label.size != available:
+			label.size = available
+		var text := str(run.content)
+		if label.text != text:
+			label.text = text
+		var style_state := [run.style, run.border]
+		if label.get_meta("native_run_style", []) != style_state:
+			NativeTextStyle.apply(label, run.style, run.border)
+			label.set_meta("native_run_style", [run.style.duplicate(true), run.border])
+		label.set_meta("native_run_source", run)
+	while group.get_child_count() > sprite.message_retained_runs.size():
+		var retired := group.get_child(group.get_child_count() - 1)
+		group.remove_child(retired)
+		retired.queue_free()
 	group.set_meta("layout_key", layout_key)
-	for run: Dictionary in sprite.message_retained_runs:
-		var label := RichTextLabel.new()
-		label.mouse_filter = Control.MOUSE_FILTER_IGNORE
-		label.scroll_active = false
-		label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-		label.position = Vector2(run.origin)
-		label.size = (wrapper.size - label.position).max(Vector2.ONE)
-		NativeTextStyle.apply(label, run.style, run.border)
-		label.text = str(run.content)
-		group.add_child(label)
+
+
+func _retained_run_tail(group: Control, runs: Array[Dictionary]) -> int:
+	var count := group.get_child_count()
+	for offset in count:
+		if not is_same(group.get_child(offset).get_meta("native_run_source", {}), runs[0]):
+			continue
+		if count - offset > runs.size():
+			return 0
+		for i in range(1, count - offset):
+			if not is_same(group.get_child(i + offset).get_meta("native_run_source", {}), runs[i]):
+				return 0
+		return offset
+	return 0
 
 
 
@@ -4136,7 +4226,7 @@ func _on_host_sprite_focus_entered(sprite: CsxHostClass.HostSprite) -> void:
 
 
 func _on_host_sprite_button_pressed(sprite: CsxHostClass.HostSprite) -> void:
-	if not _can_deliver_native_sprite_input(sprite) or sprite.btn_state == "disabled":
+	if _native_pointer_commit_canceled or not _can_deliver_native_sprite_input(sprite) or sprite.btn_state == "disabled":
 		return
 	if host != null and not sprite.btn_id.is_empty():
 		var cursor_position := _host_sprite_logical_center(sprite)
@@ -4261,6 +4351,7 @@ func _shutdown_runtime_session() -> void:
 	# This player owns a terminal runtime session. Stop the scheduler before
 	# releasing the host graph so no queued input or deferred frame can resume it.
 	is_running = false
+	_resume_native_input()
 	if vm != null:
 		vm.is_halted = true
 	if host != null:
