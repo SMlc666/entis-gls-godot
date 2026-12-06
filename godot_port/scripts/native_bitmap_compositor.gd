@@ -44,11 +44,20 @@ class Budget extends RefCounted:
 
 
 static func ordered_for_paint(siblings: Array) -> Array:
+	if siblings.size() <= 1:
+		return siblings
+	var order := paint_indices(siblings)
+	var ordered: Array = []
+	ordered.resize(siblings.size())
+	for index in range(order.size()):
+		ordered[index] = siblings[order[index]]
+	return ordered
+
+
+static func paint_indices(siblings: Array) -> Array[int]:
 	# Original attachments insert *after* siblings at the same depth in the
 	# native front-to-back list (upper_bound), then paint in reverse. Port
 	# arrays retain insertion order; never rely on Godot's unstable tie sort.
-	if siblings.size() <= 1:
-		return siblings
 	var order: Array[int] = []
 	order.resize(siblings.size())
 	for index in range(siblings.size()):
@@ -57,11 +66,7 @@ static func ordered_for_paint(siblings: Array) -> Array:
 		var za: int = siblings[a].z_order
 		var zb: int = siblings[b].z_order
 		return a > b if za == zb else za > zb)
-	var ordered: Array = []
-	ordered.resize(siblings.size())
-	for index in range(order.size()):
-		ordered[index] = siblings[order[index]]
-	return ordered
+	return order
 
 
 static func opacity_for_transparency(transparency: int) -> float:
