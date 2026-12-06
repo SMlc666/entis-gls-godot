@@ -4,6 +4,7 @@ extends "res://tests/native_story_save_cross_process_smoke.gd"
 const CHECKPOINT_WAITS := 210
 const FRAME_LIMIT := 180000
 const ADVANCE_MS := 50
+const RenderProfile = preload("res://tests/render_profile_samples.gd")
 
 var clock_us := 1_000_000
 var waits := 0
@@ -13,6 +14,10 @@ var scenes: Array[String] = []
 var choice_latched := false
 var milestone: Dictionary = {}
 var movie_latched := false
+var profile_route := OS.get_environment("Y2K_RENDER_ROUTE_PROFILE") == "1"
+var runtime_frames := RenderProfile.new()
+var movie_frames := RenderProfile.new()
+var other_frames := RenderProfile.new()
 
 
 func _run_original_story_save_ui() -> void:
@@ -187,7 +192,32 @@ func _tick(player: Node) -> void:
 			player.mei_audio_player.stop()
 	else:
 		movie_latched = false
+	if not profile_route:
+		player.run_runtime_frame(float(ADVANCE_MS) / 1000.0, clock_us)
+		return
+	var started := Time.get_ticks_usec()
 	player.run_runtime_frame(float(ADVANCE_MS) / 1000.0, clock_us)
+	var elapsed := Time.get_ticks_usec() - started
+	runtime_frames.record(elapsed)
+	(movie_frames if movie_latched else other_frames).record(elapsed)
+
+
+func _finish(exit_code: int) -> void:
+	if profile_route:
+		print("ROUTE_FRAME_PROFILE ", JSON.stringify({
+			"schema": 1,
+			"stage": str(OS.get_cmdline_user_args()[0]),
+			"route_exit": exit_code,
+			"clock_step_ms": ADVANCE_MS,
+			"waits": waits,
+			"choices": choices,
+			"scenes": scenes,
+			"display_server": DisplayServer.get_name(),
+			"runtime_cpu_ticks": runtime_frames.summary(),
+			"movie_cpu_ticks": movie_frames.summary(),
+			"other_cpu_ticks": other_frames.summary(),
+		}))
+	await super._finish(exit_code)
 
 
 func _press_named(player: Node, id: String) -> bool:

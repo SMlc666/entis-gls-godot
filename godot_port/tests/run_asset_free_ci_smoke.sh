@@ -69,6 +69,7 @@ case "$mode" in
       vm_safety
       vm_sync_call
       window_detach_lifecycle
+      native_window_script_root_lifetime
     )
     ;;
   --native-codec|--native-codec-sanitized)
