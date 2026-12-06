@@ -29,6 +29,7 @@ jobs:
     outputs:
       run_quick_guards: ${{ steps.select.outputs.run_quick_guards }}
       run_full_regression: ${{ steps.select.outputs.run_full_regression }}
+      run_codec_sanitizers: ${{ steps.select.outputs.run_codec_sanitizers }}
     steps:
       - name: Check out history for changed-file classification
         uses: actions/checkout@v4
@@ -106,7 +107,7 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install --no-install-recommends -y \
-            build-essential binutils cmake curl git python3 unzip \
+            build-essential binutils cmake curl git patch python3 unzip \
             xvfb xauth libgl1-mesa-dri libglx-mesa0 mesa-utils
 
       - name: Restore pinned Godot 4.7 archive cache
@@ -166,10 +167,63 @@ jobs:
       - name: Run production tone and shading pixels on Mesa llvmpipe
         run: ./godot_port/tests/run_tone_pixel_ci.sh
 
+  codec-sanitizers:
+    name: Codec ASan and UBSan (no game resources)
+    needs: [scope, quick-guards]
+    if: needs.scope.outputs.run_codec_sanitizers == 'true' && needs.quick-guards.result == 'success'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      YOSUGA_GAME_DIR: ''
+      YOSUGA_BUILD_JOBS: '2'
+      YOSUGA_CODEC_SANITIZERS: '1'
+    steps:
+      - name: Check out source without persisted credentials
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Install native compiler and sanitizer runtimes
+        run: |
+          sudo apt-get update
+          sudo apt-get install --no-install-recommends -y build-essential binutils cmake curl git patch python3 unzip
+
+      - name: Restore pinned Godot 4.7 archive cache
+        uses: actions/cache@v4
+        with:
+          path: ${{ runner.temp }}/yzk2godot-godot-4.7
+          key: godot-4.7-linux-x86_64-0b1a6c54c2c619c12e169fe9241edda4b81080b519451cec2984bf0d2c6cb73c
+
+      - name: Install and re-verify pinned official Godot 4.7
+        run: ./godot_port/tools/install_ci_godot.sh
+
+      - name: Verify checkout asset isolation before any Godot import
+        run: ./godot_port/tests/asset_free_checkout_guard.sh "$GITHUB_WORKSPACE" "$RUNNER_TEMP"
+
+      - name: Restore public pinned codec dependencies
+        uses: actions/cache@v4
+        with:
+          path: ${{ runner.temp }}/yzk2godot-sanitized-reference/yzk2godot-codec-sources
+          key: codec-sanitizer-sources-v1-${{ hashFiles('godot_port/tools/codec_build_sources.sh') }}
+
+      - name: Build a separate instrumented codec
+        env:
+          YOSUGA_REFERENCE_ROOT: ${{ runner.temp }}/yzk2godot-sanitized-reference
+        run: ./godot_port/tools/build_codec_extension.sh
+
+      - name: Check fixed-width codec arithmetic with UBSan
+        run: |
+          c++ -O2 -std=c++17 -fsanitize=undefined -fno-sanitize-recover=all \
+            godot_port/tests/codec_defined_integer_test.cc -o "$RUNNER_TEMP/yzk-defined-integer-test"
+          timeout --signal=TERM --kill-after=5s 60s "$RUNNER_TEMP/yzk-defined-integer-test"
+
+      - name: Decode generated media using the instrumented extension
+        run: ./godot_port/tests/run_asset_free_ci_smoke.sh --native-codec-sanitized
+
   result:
     name: Runtime CI result
     if: always()
-    needs: [scope, quick-guards, full-regression]
+    needs: [scope, quick-guards, full-regression, codec-sanitizers]
     runs-on: ubuntu-24.04
     steps:
       - name: Require every selected phase to pass
@@ -179,6 +233,8 @@ jobs:
           RUN_FULL_REGRESSION: ${{ needs.scope.outputs.run_full_regression }}
           QUICK_GUARDS_RESULT: ${{ needs.quick-guards.result }}
           FULL_REGRESSION_RESULT: ${{ needs.full-regression.result }}
+          RUN_CODEC_SANITIZERS: ${{ needs.scope.outputs.run_codec_sanitizers }}
+          CODEC_SANITIZERS_RESULT: ${{ needs.codec-sanitizers.result }}
         run: |
           set -euo pipefail
           if [[ "$SCOPE_RESULT" != success ]]; then
@@ -193,10 +249,17 @@ jobs:
             echo "Full runtime regression did not pass: $FULL_REGRESSION_RESULT" >&2
             exit 1
           fi
+          if [[ "$RUN_CODEC_SANITIZERS" == true && "$CODEC_SANITIZERS_RESULT" != success ]]; then
+            echo "Codec ASan and UBSan regression did not pass: $CODEC_SANITIZERS_RESULT" >&2
+            exit 1
+          fi
           if [[ "$RUN_QUICK_GUARDS" != true && "$RUN_FULL_REGRESSION" != true ]]; then
             echo 'Markdown-only change: heavy Runtime CI phases were intentionally skipped.'
           elif [[ "$RUN_FULL_REGRESSION" != true ]]; then
             echo 'Quick safety guards passed; full Runtime CI was not selected.'
           else
             echo 'Quick safety guards and full Runtime CI passed.'
+          fi
+          if [[ "$RUN_CODEC_SANITIZERS" == true ]]; then
+            echo 'Codec ASan and UBSan checks passed.'
           fi

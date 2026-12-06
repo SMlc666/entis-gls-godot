@@ -3,11 +3,13 @@ set -euo pipefail
 
 usage() {
   cat <<'EOF'
-Usage: run_asset_free_ci_smoke.sh --extension-free|--native-codec
+Usage: run_asset_free_ci_smoke.sh --extension-free|--native-codec|--native-codec-sanitized
 
 Runs an explicit, asset-free Godot 4.7 smoke allowlist. No game directory or
 original game resources are accepted. CI logs and Godot user data stay outside
 the checkout.
+--native-codec-sanitized requires Linux GCC, binutils and a codec built with
+YOSUGA_CODEC_SANITIZERS=1. Address/UB checks cover the extension, not Godot.
 EOF
 }
 
@@ -66,7 +68,7 @@ case "$mode" in
       window_detach_lifecycle
     )
     ;;
-  --native-codec)
+  --native-codec|--native-codec-sanitized)
     tests=(native_codec native_shading_filter native_save_writer native_numbered_profile native_profile_merge)
     ;;
   *)
@@ -165,6 +167,27 @@ assert_no_original_game_assets() {
 
 assert_no_original_game_assets
 
+godot_command=("$godot_bin")
+if [[ "$mode" == "--native-codec-sanitized" ]]; then
+  codec_so="$project_dir/tools/bin/linux/libyzk_codec.so"
+  codec_dynamic="$(readelf -d -- "$codec_so")"
+  asan_soname="$(sed -n 's/.*Shared library: \[\(libasan\.so\.[0-9]\+\)\].*/\1/p' <<< "$codec_dynamic")"
+  if [[ -z "$asan_soname" ]] || ! grep -Eq 'Shared library: \[libubsan\.so\.[0-9]+\]' <<< "$codec_dynamic"; then
+    echo 'Sanitizer smoke requires a codec linked with both ASan and UBSan.' >&2
+    exit 2
+  fi
+  asan_runtime="$(c++ -print-file-name="$asan_soname")"
+  if [[ "$asan_runtime" != /* || ! -f "$asan_runtime" ]]; then
+    echo "Cannot locate the sanitizer build's ASan runtime: $asan_soname" >&2
+    exit 2
+  fi
+  cxx_runtime="$(c++ -print-file-name=libstdc++.so.6)"
+  if [[ "$cxx_runtime" != /* || ! -f "$cxx_runtime" ]]; then
+    echo "Cannot locate the sanitizer build's libstdc++ runtime." >&2
+    exit 2
+  fi
+fi
+
 ci_parent="${YOSUGA_CI_TEMP_ROOT:-${RUNNER_TEMP:-${TMPDIR:-/tmp}}/yzk2godot-asset-free}"
 ci_parent="$(realpath -m -- "$ci_parent")"
 case "$ci_parent/" in
@@ -178,6 +201,29 @@ run_root="$ci_parent/${mode#--}-$$"
 mkdir -p "$run_root" "$run_root/reports" "$run_root/tmp" \
   "$run_root/home" "$run_root/xdg-cache" "$run_root/xdg-config" \
   "$run_root/xdg-data" "$run_root/xdg-state"
+
+if [[ "$mode" == "--native-codec-sanitized" ]]; then
+  # The official Linux Godot uses RTLD_DEEPBIND. Put a tiny test-only
+  # interceptor before ASan to strip that flag for the exact codec path;
+  # it verifies that the next call actually enters ASan's dlopen.
+  asan_loader="$run_root/codec_asan_loader.so"
+  cc -std=c11 -O2 -fPIC -shared -Wall -Wextra -Werror -Wl,-z,defs \
+    "$script_dir/codec_asan_loader.c" -ldl -o "$asan_loader"
+  # LD_PRELOAD uses whitespace and colons as separators and cannot escape them.
+  if [[ "$asan_loader$asan_runtime$cxx_runtime" =~ [[:space:]:] ]]; then
+    echo 'Sanitizer loader/runtime paths cannot contain whitespace or colons.' >&2
+    exit 2
+  fi
+  # Scope preloading to Godot. The intentional shim-first order requires
+  # verify_asan_link_order=0; halt-on-error remains enabled for ASan/UBSan.
+  # libstdc++ must already be present when ASan initializes __cxa_throw:
+  # the official Godot executable has no dynamic dependency on libstdc++.
+  # This is not a leak test of the uninstrumented Godot process.
+  godot_command=(env "LD_PRELOAD=$asan_loader:$asan_runtime:$cxx_runtime" \
+    "YZK_TEST_ASAN_CODEC_PATH=$codec_so" \
+    ASAN_OPTIONS=verify_asan_link_order=0:halt_on_error=1:detect_leaks=0 \
+    UBSAN_OPTIONS=halt_on_error=1:print_stacktrace=1 "$godot_bin" --disable-crash-handler)
+fi
 
 export HOME="$run_root/home"
 export TMPDIR="$run_root/tmp"
@@ -208,14 +254,25 @@ test_results=()
 asset_guard_result="PASS"
 status_unchanged="PASS"
 tracked_hashes_unchanged="PASS"
+assert_sanitized_codec_loaded() {
+  local log_path="$1"
+  if [[ "$mode" == "--native-codec-sanitized" ]] &&
+      ! grep -Fxq 'YZK_CODEC_ASAN_LOAD' "$log_path"; then
+    echo "FAIL no instrumented codec load was observed; log: $log_path" >&2
+    cat "$log_path" >&2
+    return 1
+  fi
+}
+
 run_test() {
   local test_name="$1"
   local log_path="$run_root/reports/${test_name}.log"
   local script_path="res://tests/${test_name}_smoke.gd"
   printf 'Running %s\n' "$script_path"
   if timeout --signal=TERM --kill-after=10s 180s \
-    "$godot_bin" --headless --audio-driver Dummy --path "$project_dir" \
+    "${godot_command[@]}" --headless --audio-driver Dummy --path "$project_dir" \
       --script "$script_path" >"$log_path" 2>&1; then
+    assert_sanitized_codec_loaded "$log_path" || return 1
     if ! grep -Eq '(^|[[:space:]])PASS[[:space:]]' "$log_path"; then
       echo "FAIL $script_path exited 0 without a PASS marker; log: $log_path" >&2
       cat "$log_path" >&2
@@ -236,13 +293,18 @@ run_test() {
   fi
 }
 
-if [[ "$mode" == "--native-codec" ]]; then
+if [[ "$mode" == --native-codec* ]]; then
   editor_log="$run_root/reports/editor-import.log"
   echo "Importing Godot project with the built Linux codec extension"
   if timeout --signal=TERM --kill-after=10s 180s \
-    "$godot_bin" --headless --audio-driver Dummy --editor --path "$project_dir" --quit >"$editor_log" 2>&1; then
-    echo "PASS Godot headless editor import"
-    editor_import_result="PASS"
+    "${godot_command[@]}" --headless --audio-driver Dummy --editor --path "$project_dir" --quit >"$editor_log" 2>&1; then
+    if assert_sanitized_codec_loaded "$editor_log"; then
+      echo "PASS Godot headless editor import"
+      editor_import_result="PASS"
+    else
+      editor_import_result="FAIL"
+      suite_status=1
+    fi
   else
     editor_status=$?
     echo "FAIL Godot headless editor import exited $editor_status; log: $editor_log" >&2

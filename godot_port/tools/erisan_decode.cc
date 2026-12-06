@@ -37,7 +37,10 @@ int main(int argc, char **argv) {
         au::dec::entis::common::ErisaNDecoder decoder;
         decoder.set_input(encoded);
         decoder.reset();
-        decoder.decode(decoded.get<au::u8>(), decoded.size());
+        if (decoder.decode_counted(decoded.get<au::u8>(), decoded.size()) != decoded.size()) {
+            std::cerr << "ERISAN stream ended before its declared output size.\n";
+            return 1;
+        }
 
         std::uint8_t checksum[4] = {0, 0, 0, 0};
         for (std::size_t i = 0; i < decoded.size(); ++i)
