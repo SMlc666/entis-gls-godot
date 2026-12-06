@@ -4,6 +4,7 @@ class_name CsxHost
 const NativeTextStyle = preload("res://scripts/native_text_style.gd")
 const NativeWindowTextReadback = preload("res://scripts/native_window_text_readback.gd")
 const NativeBitmapCompositor = preload("res://scripts/native_bitmap_compositor.gd")
+const NativeRenderGeometry = preload("res://scripts/native_render_geometry.gd")
 
 const AUDIO_PLAY_TYPE_DEVICE := -2147483648
 const AUDIO_PLAY_TYPE_NONE := -1
@@ -2475,10 +2476,11 @@ class HostSprite extends RefCounted:
 		if render_size.x <= 0 or render_size.y <= 0:
 			return false
 		var local_to_host := get_sprite_to_host_transform()
-		if absf(local_to_host.determinant()) <= 0.000001:
+		var inverse: Variant = NativeRenderGeometry.inverse_or_null(local_to_host, 0.000001)
+		if inverse == null:
 			return false
-		var local_point := local_to_host.affine_inverse() * Vector2(x, y)
-		return Rect2(Vector2.ZERO, Vector2(render_size)).has_point(local_point)
+		var local_point: Vector2 = inverse * Vector2(x, y)
+		return local_point.is_finite() and Rect2(Vector2.ZERO, Vector2(render_size)).has_point(local_point)
 
 	func accepts_projected_button_pointer(point: Vector2, bounds: Vector2) -> bool:
 		if not Rect2(Vector2.ZERO, bounds).has_point(point):
@@ -2800,7 +2802,8 @@ class HostSprite extends RefCounted:
 
 	func draw_image(src: Variant, param: Variant = null, frame: int = 0, clip: Variant = null) -> int:
 		var src_img: Image = null
-		if image == null:
+		var readback_omissions := window_readback_omissions
+		if image == null or not NativeBitmapCompositor.surface_extent_allowed(image.get_size()):
 			return 0
 		if src is HostSprite:
 			var flags: Variant = param.get_field("nFlags") if param != null and param.has_method("get_field") else null
@@ -2813,7 +2816,7 @@ class HostSprite extends RefCounted:
 			# Failed or over-budget reads leave the destination unchanged.
 			if snapshot.status != NativeBitmapCompositor.Status.OK or snapshot.image == null:
 				return 0
-			window_readback_omissions = snapshot.omitted_features
+			readback_omissions = snapshot.omitted_features
 			src_img = snapshot.image
 		elif src is HostResource:
 			if not src.image_frames.is_empty() and frame >= 0 and frame < src.image_frames.size():
@@ -2830,10 +2833,16 @@ class HostSprite extends RefCounted:
 			if param != null and param.has_method("get_field"):
 				var pt = param.get_field("ptDstPos")
 				if pt != null and pt.has_method("get_field"):
-					dst_pos = Vector2i(int(pt.get_field("x")), int(pt.get_field("y")))
+					var checked_position: Variant = NativeRenderGeometry.script_point_or_null(pt.get_field("x"), pt.get_field("y"))
+					if checked_position == null:
+						return 0
+					dst_pos = checked_position
 				var pivot = param.get_field("ptRevCenter")
 				if pivot != null and pivot.has_method("get_field"):
-					center = Vector2i(int(pivot.get_field("x")), int(pivot.get_field("y")))
+					var checked_pivot: Variant = NativeRenderGeometry.script_point_or_null(pivot.get_field("x"), pivot.get_field("y"))
+					if checked_pivot == null:
+						return 0
+					center = checked_pivot
 				var horz = param.get_field("rHorzUnit")
 				var vert = param.get_field("rVertUnit")
 				if horz != null: scale.x = float(horz)
@@ -2846,20 +2855,47 @@ class HostSprite extends RefCounted:
 				if crossing != null: crossing_degrees = float(crossing)
 			var src_rect := Rect2i(Vector2i.ZERO, src_img.get_size())
 			if clip != null and clip.has_method("get_field"):
-				var left := int(clip.get_field("left"))
-				var top := int(clip.get_field("top"))
-				var right := int(clip.get_field("right"))
-				var bottom := int(clip.get_field("bottom"))
-				src_rect = Rect2i(left, top, maxi(0, right - left), maxi(0, bottom - top)).intersection(src_rect)
+				var first: Variant = NativeRenderGeometry.script_point_or_null(clip.get_field("left"), clip.get_field("top"))
+				var last: Variant = NativeRenderGeometry.script_point_or_null(clip.get_field("right"), clip.get_field("bottom"))
+				if first == null or last == null:
+					return 0
+				# Clip signed coordinates before subtracting to keep Rect2i extents safe.
+				var corner: Vector2i = first
+				var end: Vector2i = last
+				corner = corner.clamp(Vector2i.ZERO, src_rect.size)
+				end = end.clamp(Vector2i.ZERO, src_rect.size)
+				src_rect = Rect2i(corner, (end - corner).max(Vector2i.ZERO))
+			if not scale.is_finite() or not is_finite(angle_degrees) or not is_finite(crossing_degrees):
+				return 0
 			if is_zero_approx(scale.x) or is_zero_approx(scale.y) or src_rect.size.x <= 0 or src_rect.size.y <= 0 or draw_transparency >= 256:
+				window_readback_omissions = readback_omissions
 				return 1
-			var source_view := src_img.get_region(src_rect)
+			if not NativeBitmapCompositor.surface_extent_allowed(src_rect.size):
+				return 0
 			if not is_zero_approx(fposmod(angle_degrees, 360.0)) or not is_equal_approx(crossing_degrees, 90.0):
 				var placement := NativeBitmapCompositor.sprite_transform(dst_pos, center, scale, angle_degrees, crossing_degrees)
-				NativeBitmapCompositor.draw_affine_bitmap(image, source_view, placement, draw_transparency)
+				if not placement.is_finite() or not is_finite(placement.determinant()):
+					return 0
+				var status := NativeBitmapCompositor.draw_affine_bitmap(image, src_img.get_region(src_rect), placement, draw_transparency)
+				if status != NativeBitmapCompositor.Status.OK:
+					return 0
+				window_readback_omissions = readback_omissions
 				texture = ImageTexture.create_from_image(image)
 				return 1
-			var scaled_size := Vector2i(maxi(1, roundi(src_rect.size.x * absf(scale.x))), maxi(1, roundi(src_rect.size.y * absf(scale.y))))
+			var scaled_size := NativeBitmapCompositor.checked_scaled_extent(src_rect.size, scale)
+			if scaled_size == Vector2i.ZERO:
+				return 0
+			var pivot_offset := Vector2(center) * scale
+			if not NativeRenderGeometry.fits_int32(pivot_offset.x) or not NativeRenderGeometry.fits_int32(pivot_offset.y):
+				return 0
+			# Preserve truncation and flip offsets, but accumulate in wide integers.
+			var x := int(dst_pos.x) - int(pivot_offset.x) - (scaled_size.x if scale.x < 0.0 else 0)
+			var y := int(dst_pos.y) - int(pivot_offset.y) - (scaled_size.y if scale.y < 0.0 else 0)
+			window_readback_omissions = readback_omissions
+			if x >= image.get_width() or y >= image.get_height() or x <= -scaled_size.x or y <= -scaled_size.y:
+				return 1
+			var draw_origin := Vector2i(x, y)
+			var source_view := src_img.get_region(src_rect)
 			if scaled_size != src_rect.size:
 				source_view.resize(scaled_size.x, scaled_size.y, Image.INTERPOLATE_BILINEAR)
 			if scale.x < 0.0: source_view.flip_x()
@@ -2870,9 +2906,6 @@ class HostSprite extends RefCounted:
 				for offset in range(3, pixels.size(), 4):
 					pixels[offset] = (int(pixels[offset]) * (256 - draw_transparency) + 128) >> 8
 				source_view.set_data(scaled_size.x, scaled_size.y, false, Image.FORMAT_RGBA8, pixels)
-			var draw_origin := dst_pos - Vector2i(Vector2(center) * scale)
-			if scale.x < 0.0: draw_origin.x -= scaled_size.x
-			if scale.y < 0.0: draw_origin.y -= scaled_size.y
 			image.blend_rect(source_view, Rect2i(Vector2i.ZERO, scaled_size), draw_origin)
 			texture = ImageTexture.create_from_image(image)
 			return 1

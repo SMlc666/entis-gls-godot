@@ -1,10 +1,12 @@
 extends SceneTree
 const Host = preload("res://scripts/csx_host.gd")
+const VM = preload("res://scripts/csx_vm.gd")
 const Bitmap = preload("res://scripts/native_bitmap_compositor.gd")
 var failed := false
 
 func _initialize() -> void:
 	_test_visible_dialogue()
+	_test_draw_image_bounds()
 	var host := Host.new()
 	var window := Host.HostWindow.new(host)
 	window.viewport_size = Vector2i(6, 4)
@@ -112,4 +114,80 @@ func _test_visible_dialogue() -> void:
 			"sprite-local DrawImage subtree contract is unaltered")
 	win.detach_sprite(label)
 	win.detach_sprite(bg)
+	host.shutdown_runtime()
+
+
+func _test_draw_image_bounds() -> void:
+	var host := Host.new()
+	var source := _sprite(host, Vector2i(2, 1), Color.RED)
+	source.image.set_pixel(1, 0, Color.BLUE)
+	var dest := _sprite(host, Vector2i(5, 2), Color.TRANSPARENT)
+	var params := VM.CsxInstance.new("SpriteParam")
+	params.set_field("rHorzUnit", 2.0)
+	var reference: Image = source.image.duplicate()
+	reference.resize(4, 1, Image.INTERPOLATE_BILINEAR)
+	var expected: Image = dest.image.duplicate()
+	expected.blend_rect(reference, Rect2i(0, 0, 4, 1), Vector2i.ZERO)
+	_expect(dest.draw_image(source, params) == 1 and dest.image.get_data() == expected.get_data(),
+		"Bounded DrawImage keeps the exact bilinear/blend result")
+	var flip_dest := _sprite(host, Vector2i(5, 2), Color.TRANSPARENT)
+	var initial: Image = flip_dest.image.duplicate()
+	var point := VM.CsxInstance.new("Point")
+	point.set_field("x", 3)
+	point.set_field("y", 1)
+	var pivot := VM.CsxInstance.new("Point")
+	pivot.set_field("x", 1)
+	pivot.set_field("y", 0)
+	params.set_field("rHorzUnit", -2.0)
+	params.set_field("ptDstPos", point)
+	params.set_field("ptRevCenter", pivot)
+	params.set_field("nTransparency", 128)
+	reference.flip_x()
+	var faded := reference.get_data()
+	for offset in range(3, faded.size(), 4):
+		faded[offset] = (int(faded[offset]) * 128 + 128) >> 8
+	reference.set_data(4, 1, false, Image.FORMAT_RGBA8, faded)
+	initial.blend_rect(reference, Rect2i(0, 0, 4, 1), Vector2i(1, 1))
+	_expect(flip_dest.draw_image(source, params) == 1 and flip_dest.image.get_data() == initial.get_data(),
+		"Negative scale preserves bilinear output, pivot, flip and opacity")
+	var flip_before := flip_dest.image.get_data()
+	var flip_texture := flip_dest.texture
+	point.set_field("x", -20)
+	_expect(flip_dest.draw_image(source, params) == 1 and flip_dest.image.get_data() == flip_before and flip_dest.texture == flip_texture,
+		"An offscreen bounded draw skips the temporary and texture upload")
+	var before := dest.image.get_data()
+	var previous_texture := dest.texture
+	params.set_field("rHorzUnit", INF)
+	_expect(dest.draw_image(source, params) == 0 and dest.image.get_data() == before and dest.texture == previous_texture,
+		"A non-finite scale fails without mutating image or texture")
+	params.set_field("rHorzUnit", 1.0)
+	params.set_field("rRevAngle", NAN)
+	_expect(dest.draw_image(source, params) == 0 and dest.image.get_data() == before and dest.texture == previous_texture,
+		"A non-finite angle fails without mutating image or texture")
+	params.set_field("rRevAngle", 0.0)
+	point.set_field("x", NAN)
+	_expect(dest.draw_image(source, params) == 0 and dest.image.get_data() == before and dest.texture == previous_texture,
+		"A non-finite anchor fails before integer conversion")
+	point.set_field("x", 3.75)
+	pivot.set_field("y", INF)
+	_expect(dest.draw_image(source, params) == 0 and dest.image.get_data() == before and dest.texture == previous_texture,
+		"A non-finite pivot fails before integer conversion")
+	pivot.set_field("y", 0)
+	var clip := VM.CsxInstance.new("Rectangle")
+	clip.set_field("left", -2147483648)
+	clip.set_field("top", 0)
+	clip.set_field("right", 2147483647)
+	clip.set_field("bottom", 1)
+	var clipped_dest := _sprite(host, Vector2i(5, 2), Color.TRANSPARENT)
+	_expect(clipped_dest.draw_image(source, params, 0, clip) == 1 and clipped_dest.image.get_pixel(2, 1).r > 0.99
+		and clipped_dest.image.get_pixel(3, 1).b > 0.99 and clipped_dest.image.get_pixel(4, 1).a == 0.0,
+		"Signed clip spans reach the source; fractional anchor truncation and centering remain exact")
+	_expect(Bitmap.checked_scaled_extent(Vector2i(800, 600), Vector2(4, 4)) == Vector2i(3200, 2400),
+		"7.68-million-pixel resize fits the configured policy")
+	_expect(Bitmap.checked_scaled_extent(Vector2i(800, 600), Vector2(5, 5)) == Vector2i.ZERO,
+		"Product budget applies independently of the dimension bound")
+	_expect(Bitmap.checked_scaled_extent(Vector2i.ONE, Vector2(Bitmap.MAX_SURFACE_EDGE + 1.0, 1)) == Vector2i.ZERO,
+		"Few pixels do not exempt a surface from the edge limit")
+	_expect(Bitmap.checked_scaled_extent(Vector2i(3, 2), Vector2(-1.5, 1.25)) == Vector2i(5, 3),
+		"Dimension rounding and flip semantics stay unchanged")
 	host.shutdown_runtime()

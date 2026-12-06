@@ -118,6 +118,19 @@ func _test_plain_affine() -> void:
 	var second := dest.get_pixel(3, 2)
 	_expect(first.r > 0.99 and second.b > 0.99 and absf(first.a - 0.5) < 0.02 and dest.get_pixel(4, 2).a < 0.01,
 		"Plain rotated DrawImage retains its existing nearest sample and requested alpha")
+	var before := dest.get_data()
+	var invalid := Transform2D.IDENTITY
+	invalid.origin.x = INF
+	_expect(BitmapCompositor.draw_affine_bitmap(dest, bitmap, invalid, 0) == BitmapCompositor.Status.INVALID_TRANSFORM
+		and dest.get_data() == before, "Rejected affine DrawImage is atomic")
+	var offscreen := Transform2D.IDENTITY
+	offscreen.origin = Vector2(1000000000, 1000000000)
+	_expect(BitmapCompositor.draw_affine_bitmap(dest, bitmap, offscreen, 0) == BitmapCompositor.Status.OK
+		and dest.get_data() == before, "Far-offscreen affine draw is clipped before coordinate narrowing")
+	var oversized := BitmapCompositor.Layer.new()
+	oversized.extent = Vector2i(BitmapCompositor.MAX_SURFACE_EDGE + 1, 1)
+	_expect_status(BitmapCompositor.compose(oversized), BitmapCompositor.Status.SURFACE_LIMIT, "Readback edge limit applies to narrow surfaces")
+
 
 
 func _bitmap(extent: Vector2i, color: Color, position: Vector2i, depth: int) -> BitmapCompositor.Layer:
