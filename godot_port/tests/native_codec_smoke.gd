@@ -32,7 +32,7 @@ func _initialize() -> void:
 	if not _exercise_valid_media(codec):
 		quit(1)
 		return
-	print("PASS GDExtension generated ERI pixels, MIO chunk PCM and MEI I/P/B frames")
+	print("PASS GDExtension generated ERI pixels, MIO chunk PCM and MEI I/P/B and filter propagation")
 	quit(0)
 
 
@@ -86,6 +86,60 @@ func _exercise_valid_media(codec: Object) -> bool:
 	if not frame_b.get("ok", false) or frame_b["rgba"] != _rgba(MOVIE_WIDTH, MOVIE_HEIGHT, 44):
 		printerr("FAIL generated MEI B-frame: ", frame_b.get("error", "rounded blend mismatch"))
 		return false
+	# Exercise a nonflat predictor with valid zero-residual MEI. The legacy
+	# 4:2:1 filter rounds upward, unlike the game's separate shading effect.
+	var impulse := _rgba(MOVIE_WIDTH, MOVIE_HEIGHT, 0)
+	impulse.encode_u32((7 * MOVIE_WIDTH + 7) * 4, 0xffffffff)
+	var filtered: Dictionary = codec.call("decode_mei_p_frame", movie, 2, impulse, 0x0800)
+	var expected := _rgba(MOVIE_WIDTH, MOVIE_HEIGHT, 0)
+	var spread := [16, 32, 16, 32, 64, 32, 16, 32, 16]
+	for y in range(3):
+		for x in range(3):
+			expected.encode_u32(((y + 6) * MOVIE_WIDTH + x + 6) * 4,
+				0xff000000 | spread[y * 3 + x] * 0x00010101)
+	if not filtered.get("ok", false) or filtered["rgba"] != expected or filtered["reference_rgba"] != impulse:
+		printerr("FAIL generated MEI filter: ", filtered.get("error", "rounded display or reference mismatch"))
+		return false
+	for flags: int in [0x0400, 0x0c00]:
+		var unfiltered: Dictionary = codec.call("decode_mei_p_frame", movie, 2, impulse, flags)
+		if not unfiltered.get("ok", false) or unfiltered["rgba"] != impulse or unfiltered["reference_rgba"] != impulse:
+			printerr("FAIL generated MEI filter precedence: ", unfiltered.get("error", "display or reference mismatch"))
+			return false
+	return _exercise_mei_local_filter(codec, sound, chunk)
+
+
+func _exercise_mei_local_filter(codec: Object, sound: PackedByteArray, chunk: PackedByteArray) -> bool:
+	# Both macroblocks on the authored-local P-frame specify intra (no
+	# motion) prediction. The first carries a Y DC value, the second is
+	# black, giving the local filter a nonflat edge to operate on. The
+	# following P-frame reuses their output with zero residual.
+	var width := MOVIE_WIDTH * 2
+	var movie := _container("Moving Entis Image",
+		_section("FileHdr", _words([0x00020100, 0, 0, 3, 120])) +
+		_section("ImageInf", _image_info(width, MOVIE_HEIGHT, true)) + sound,
+		_section("ImageFrm", _movie_frame(0, 0, 2)) +
+		_section("DiffeFrm", _movie_frame(0x09, 0, 2, true)) +
+		_section("DiffeFrm", _movie_frame(1, 1, 2)) + chunk + chunk)
+	var black := _rgba(width, MOVIE_HEIGHT, 0)
+	var local: Dictionary = codec.call("decode_mei_p_frame", movie, 1, black)
+	var raw: Dictionary = codec.call("decode_mei_p_frame", movie, 1, black, 0x0400)
+	var forced: Dictionary = codec.call("decode_mei_p_frame", movie, 1, black, 0x0800)
+	var disabled: Dictionary = codec.call("decode_mei_p_frame", movie, 1, black, 0x0c00)
+	for frame: Dictionary in [local, raw, forced, disabled]:
+		if not frame.get("ok", false):
+			printerr("FAIL generated MEI local-filter movie: ", frame.get("error", "decode failure"))
+			return false
+	if raw["rgba"] == black or local["rgba"] == raw["rgba"] or local["reference_rgba"] != local["rgba"]:
+		printerr("FAIL authored local MEI filter must propagate the changed pixels into the reference")
+		return false
+	if forced["rgba"] != local["rgba"] or forced["reference_rgba"] != raw["rgba"] \
+		or disabled["rgba"] != raw["rgba"] or disabled["reference_rgba"] != raw["rgba"]:
+		printerr("FAIL authored local MEI filter did not respect forced/disabled precedence")
+		return false
+	var following: Dictionary = codec.call("decode_mei_p_frame", movie, 2, local["reference_rgba"])
+	if not following.get("ok", false) or following["rgba"] != local["rgba"]:
+		printerr("FAIL next P-frame must reuse the authored-local prediction reference")
+		return false
 	return true
 
 
@@ -113,23 +167,29 @@ func _words(words: Array[int]) -> PackedByteArray:
 func _image_info(width: int, height: int, movie: bool) -> PackedByteArray:
 	# ERI: lossless RunLengthGamma, Gray8, 2x2 block. MEI: 4:1:1 DCT.
 	if movie:
-		return _words([0x00020200, 1, 0xfffffffc, 1, width, height, 24, 0, 0x00040101,
+		return _words([0x00020200, 1, 0xffffffff, 1, width, -height, 32, 0, 0x00040101,
 			0, 0, 0, 0, 3, 0, 0, 0])
 	return _words([0x00020100, 0x03020000, 0xffffffff, 2, width, height, 8, 0, 0,
 		0, 0, 0, 0, 1, 0, 0, 0])
 
 
-func _movie_frame(flags: int, mode: int) -> PackedByteArray:
-	# One 16x16 macroblock: constant quantization and a zero residual.
-	# Differential frames declare a previous/bidirectional reference and
-	# four zero motion-vector components.
+func _movie_frame(flags: int, mode: int, macroblocks := 1, first_dc := false) -> PackedByteArray:
+	# Each 16x16 macroblock has two zero operation words and, on
+	# differential frames, one motion mode and four zero motion vectors.
 	# The first Huffman repeat uses branch 0. Its increased weight moves it
 	# past the escape leaf, so the remaining repeats use branch 1.
-	var bits := "0" + "00000001" + "0" + "1".repeat(126) + "0" + _gamma(2)
+	var bits := "0" + "00000001" + "0" + "1".repeat(126) + "0" + _gamma(2 * macroblocks)
 	if flags & 1:
-		bits += "1" + _gamma(1) + "0" + _gamma(mode)
-		bits += "0" + _gamma(4)
-	bits += "00000000" + _gamma(384)
+		if mode == 0:
+			bits += "0" + _gamma(macroblocks)
+		else:
+			bits += "1" + _gamma(macroblocks) + ("0" + _gamma(mode)).repeat(macroblocks)
+		bits += "0" + _gamma(4 * macroblocks)
+	if first_dc:
+		# Initial Y0 DC=16, then the new zero token via the escape leaf.
+		bits += "00010000" + "1" + "00000000" + _gamma(384 * macroblocks - 1)
+	else:
+		bits += "00000000" + _gamma(384 * macroblocks)
 	return PackedByteArray([0x28, flags, 1, 8]) + _bit_bytes(bits)
 
 

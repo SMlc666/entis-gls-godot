@@ -75,6 +75,9 @@ jobs:
       - name: Test bounded Story lifecycle profiling with synthetic child processes
         run: python3 -B ./godot_port/tests/profile_story_lifecycle_test.py
 
+      - name: Test codec golden readers and evidence guards without original assets
+        run: python3 -B -m unittest discover -s godot_port/tests/codec_golden -v
+
       - name: Test first-divergence reporting and incomplete capture rejection
         run: python3 -B ./godot_port/tests/runtime_observations_smoke.py
 

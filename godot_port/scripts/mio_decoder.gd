@@ -44,11 +44,14 @@ static func decode(data: PackedByteArray) -> Dictionary:
 				elif not pcm is PackedByteArray or pcm.is_empty() or pcm.size() > MAX_OUTPUT_SIZE or pcm.size() % frame_bytes != 0:
 					return {"ok": false, "error": "原生 MIO 解码器返回了长度错误的 PCM 数据。"}
 				else:
+					var wav_data := pcm_for_wav(pcm, bits, str(native_result.get("pcm_encoding", "")))
+					if wav_data.is_empty():
+						return {"ok": false, "error": "原生 MIO 输出未声明 8 位 PCM 的符号格式。"}
 					var stream := AudioStreamWAV.new()
 					stream.format = AudioStreamWAV.FORMAT_8_BITS if bits == 8 else AudioStreamWAV.FORMAT_16_BITS
 					stream.mix_rate = rate
 					stream.stereo = channels == 2
-					stream.data = pcm
+					stream.data = wav_data
 					return {"ok": true, "stream": stream}
 			if native_result is Dictionary and not native_result.get("ok", false):
 				native_error = str(native_result.get("error", "原生 MIO 解码失败。"))
@@ -56,3 +59,16 @@ static func decode(data: PackedByteArray) -> Dictionary:
 		"ok": false,
 		"error": native_error if not native_error.is_empty() else "未加载进程内 MIO 解码扩展。"
 	}
+
+
+static func pcm_for_wav(pcm: PackedByteArray, bits: int, encoding: String) -> PackedByteArray:
+	if bits != 8 or encoding == "pcm_s8":
+		return pcm
+	if encoding != "pcm_u8":
+		return PackedByteArray()
+	# The native API preserves the original unsigned PCM8 bytes. Godot's
+	# AudioStreamWAV.data expects signed PCM8 centered at zero.
+	var signed_pcm := pcm.duplicate()
+	for i: int in range(signed_pcm.size()):
+		signed_pcm[i] = signed_pcm[i] ^ 0x80
+	return signed_pcm
