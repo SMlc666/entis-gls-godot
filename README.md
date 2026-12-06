@@ -5,7 +5,7 @@ An experimental Godot compatibility runtime for Cotopha / EntisGLS game content.
 ## Status
 
 - Linux is the current development target. The project includes NOA/VFS loading, a CSX virtual machine, native `HostWindow`/`HostSprite` composition, and ERISAN/ERI/MIO/MEI support under active development.
-- Android export is scaffolding only. Native codec builds, APK export, device installation, and a complete playthrough have not been verified.
+- Android ARM64 export produces an app without the game itself. Use Android’s system folder picker to import your own unmodified resources and launch the authored title menu. See the [Android verification checklist](godot_port/docs/android-porting.md) for current scope.
 - This is a prototype, not a stable release. A passing smoke test covers only the specific path named by that test.
 
 ## Run

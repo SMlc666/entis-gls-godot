@@ -127,17 +127,26 @@ func _check_live(game: String, full: bool, force_no_skip := false) -> Dictionary
 	var seek_pcm_streamed := false
 	var consumed_samples_at_terminal := stream.sink.consumed_until if stream != null else -1
 	var playback_underruns := stream.sink.underruns if stream != null else -1
+	var movie_pause_count := 0
 	if stream != null and not full:
-		player.notification(Node.NOTIFICATION_APPLICATION_PAUSED)
-		var at_pause: int = stream.sink.consumed_until
-		var frame_at_pause: int = player.mei_movie_displayed_index
-		await create_timer(0.22).timeout
-		_check(stream.sink.consumed_until == at_pause and player.mei_movie_displayed_index == frame_at_pause, "app suspend freezes the selected image and source-sample clock")
-		player.notification(Node.NOTIFICATION_APPLICATION_RESUMED)
-		deadline = Time.get_ticks_usec() + 2000000
-		while stream.sink.consumed_until <= at_pause and Time.get_ticks_usec() < deadline:
-			await process_frame
-		_check(stream.sink.consumed_until > at_pause, "resume continues the same PCM epoch")
+		var playback_id := stream.sink._playback.get_instance_id()
+		for background_time: float in [0.22, 0.18]:
+			player.notification(Node.NOTIFICATION_APPLICATION_PAUSED)
+			var at_pause: int = stream.sink.consumed_until
+			var frame_at_pause: int = player.mei_movie_displayed_index
+			var held_image: PackedByteArray = player.mei_movie_image.get_data()
+			await create_timer(background_time).timeout
+			_check(stream.sink.consumed_until == at_pause and player.mei_movie_displayed_index == frame_at_pause
+				and player.mei_movie_image.get_data() == held_image and player.mei_audio_player.stream_paused,
+				"Each app suspend freezes the selected real image and source-sample clock")
+			player.notification(Node.NOTIFICATION_APPLICATION_RESUMED)
+			deadline = Time.get_ticks_usec() + 2000000
+			while (stream.sink.consumed_until <= at_pause or player.mei_movie_displayed_index <= frame_at_pause) and Time.get_ticks_usec() < deadline:
+				await process_frame
+			if stream.sink.consumed_until > at_pause and player.mei_movie_displayed_index > frame_at_pause \
+				and stream == player._mei_stream_audio and stream.sink._playback.get_instance_id() == playback_id:
+				movie_pause_count += 1
+		_check(movie_pause_count == 2, "Both resumes continue pictures on the same exact PCM transport and mixer epoch")
 		# These authored resources don't call SeekFrame during the opening.
 		# Exercise the actual member/continuation without editing the game script.
 		var owner: Host.HostSprite = player.host.movie_owner_ref.get_ref()
@@ -207,7 +216,7 @@ func _check_live(game: String, full: bool, force_no_skip := false) -> Dictionary
 		"source_av_lag_max_ms": lag_samples.back() if not lag_samples.is_empty() else 0.0,
 		"consumed_samples": consumed_samples_at_terminal, "ring_underruns": playback_underruns,
 		"late_seek_dispatch_us": seek_dispatch_us, "late_seek_poll_us": retired_seek_us, "late_seek_max_tick_us": seek_max_tick_us,
-		"late_seek_pcm_streamed": seek_pcm_streamed
+		"late_seek_pcm_streamed": seek_pcm_streamed, "same_pcm_picture_resumes": movie_pause_count
 	}
 	print(JSON.stringify(stats))
 	player.set_process(false)

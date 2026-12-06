@@ -124,6 +124,7 @@ var yield_for_sprite_activation: bool = false
 # Only set by NativeRuntimeKernel during a slice; direct tooling and
 # initialization outside the frame retain the normal monotonic clock.
 var runtime_slice_now_usec := -1
+var runtime_monotonic_provider: Callable
 var message_reveal_revision: int = 0
 var is_movie_playing: bool = false
 # Visible picture (legacy Host API) and selected native packet are distinct.
@@ -4123,7 +4124,9 @@ func push_command(
 
 
 func runtime_monotonic_usec() -> int:
-	return runtime_slice_now_usec if runtime_slice_now_usec >= 0 else Time.get_ticks_usec()
+	if runtime_slice_now_usec >= 0:
+		return runtime_slice_now_usec
+	return int(runtime_monotonic_provider.call()) if runtime_monotonic_provider.is_valid() else Time.get_ticks_usec()
 
 
 func set_command_cursor_override(position: Variant) -> void:

@@ -1,6 +1,9 @@
 extends Control
 
 const NativeCanvasLayout = preload("res://scripts/native_canvas_layout.gd")
+const NativeApplicationLifecycle = preload("res://scripts/native_application_lifecycle.gd")
+const NativeAndroidInsets = preload("res://scripts/native_android_insets.gd")
+signal android_safe_area_changed
 const NativeRenderGeometry = preload("res://scripts/native_render_geometry.gd")
 const NativeAffineControl = preload("res://scripts/native_affine_control.gd")
 const NativeUiModal = preload("res://scripts/native_ui_modal.gd")
@@ -111,7 +114,10 @@ var _native_application_running := false
 var _presentation_held := false
 var _pending_tone_filter: Variant = null
 var _presented_activations: Dictionary[int, int] = {}
-var host_window_last_viewport_size: Vector2 = Vector2.ZERO
+var host_window_last_layout_bounds := Rect2()
+var _android_gesture_insets := Vector4i.ZERO
+var _android_layout_bounds := Rect2()
+var _android_insets_viewport := Rect2()
 var _projected_redraw_window_id: int = 0
 var _modal_focus_window_id := -1
 var _modal_focus_stack: Array[Dictionary] = []
@@ -213,7 +219,6 @@ class MeiPcmTransport extends RefCounted:
 	var owner := -1
 	var path := ""
 	var deadline := 0
-	var paused_at := -1
 	var cursor := 0
 	var loop_first := 0
 	var loop_last := 0
@@ -279,7 +284,7 @@ var mei_pcm_loop_buffered_restarts := 0
 var _mei_stream_source := false
 var _mei_stream_extra_bytes := 0
 var mei_adaptive_tiles_enabled := bool(ProjectSettings.get_setting("entis/experimental/mei_adaptive_macroblocks", false))
-var _mei_application_suspended := false
+var _application_lifecycle := NativeApplicationLifecycle.new()
 # Older native builds and deterministic tick tests can use the same scalar
 # fallback path. OpenMovie and explicit SeekFrame retain their sync contracts.
 var mei_movie_background_decode_enabled := true
@@ -330,11 +335,79 @@ const MEI_GROUP_END_OF_STREAM := MeiGroupDecoder.END_OF_STREAM
 const MEI_GROUP_READY := MeiGroupDecoder.READY
 
 
+const AndroidGameImport = preload("res://scripts/android_game_import.gd")
+const AndroidImportScreen = preload("res://scripts/android_import_screen.gd")
+var _android_import_screen: AndroidImportScreen
+
+
 func _ready() -> void:
 	_parse_arguments()
 	_build_ui()
 	_setup_audio()
-	call_deferred("_start_engine")
+	if _uses_android_app_shell():
+		call_deferred("_android_boot")
+	else:
+		call_deferred("_start_engine")
+
+
+func _uses_android_app_shell() -> bool:
+	return OS.has_feature("android")
+
+
+func _android_boot() -> void:
+	if runtime_shutdown or not is_inside_tree():
+		return
+	# Preserve existing private installs while preferring a completed import.
+	var installed := AndroidGameImport.installed_root()
+	if not game_dir.is_empty():
+		var explicit_root := _normalize_game_root(game_dir)
+		if AndroidGameImport.is_usable_root(explicit_root):
+			installed = explicit_root
+	if installed.is_empty() and AndroidGameImport.is_usable_root("user://game"):
+		installed = "user://game"
+	if installed.is_empty():
+		_show_android_import()
+		return
+	_launch_android_main(installed)
+
+
+func _show_android_import(status: String = "") -> void:
+	message_label.hide()
+	if _android_import_screen == null:
+		_android_import_screen = AndroidImportScreen.new()
+		_android_import_screen.name = "AndroidImport"
+		_android_import_screen.imported.connect(_launch_android_main)
+		add_child(_android_import_screen)
+		android_safe_area_changed.connect(_layout_android_import)
+	_layout_android_import()
+	_android_import_screen.show_status(status)
+
+
+func _layout_android_import() -> void:
+	if _android_import_screen != null:
+		var safe := _native_canvas_safe_rect()
+		_android_import_screen.position = safe.position
+		_android_import_screen.size = safe.size
+
+
+func _launch_android_main(imported_root: String) -> void:
+	if runtime_shutdown or not is_inside_tree():
+		return
+	if host != null or vm != null:
+		# A previous boot failed after opening the old runtime. Restart the
+		# scene with the newly committed slot rather than reusing VM state.
+		get_tree().reload_current_scene()
+		return
+	game_dir = imported_root
+	start_in_title = true
+	_start_engine()
+	if not is_initialized:
+		_show_android_import("原版主菜单未能启动。请确认源目录与游戏版本后重新导入。")
+		return
+	if _android_import_screen != null:
+		android_safe_area_changed.disconnect(_layout_android_import)
+		_android_import_screen.queue_free()
+		_android_import_screen = null
 
 
 func _parse_arguments() -> void:
@@ -559,6 +632,7 @@ func _start_engine() -> void:
 	print("[AdvPlayer] Using game resources from: %s" % game_dir)
 
 	host = CsxHostClass.new(game_dir)
+	host.runtime_monotonic_provider = _foreground_usec
 	host.platform_input_events = true
 	host.cursor_position_provider = Callable(self, "_get_host_cursor_position")
 	if not save_dir_override.is_empty():
@@ -645,9 +719,16 @@ func _process(delta: float) -> void:
 ## Godot supplies ticks in production. Headless replay can supply the same
 ## sequence of frame instants without changing script or asset data.
 func run_runtime_frame(delta: float, now_usec: int, work_usec: int = 0) -> void:
-	_run_runtime_frame(delta, now_usec, work_usec)
+	if runtime_shutdown or _application_lifecycle.is_suspended():
+		return
+	_run_runtime_frame(_application_lifecycle.frame_delta(delta, now_usec),
+		_application_lifecycle.foreground_usec(now_usec), work_usec)
 	if not _presentation_held:
 		_sync_native_cursor_visibility()
+
+
+func _foreground_usec() -> int:
+	return _application_lifecycle.foreground_usec(Time.get_ticks_usec())
 
 
 func _run_runtime_frame(delta: float, now_usec: int, work_usec: int) -> void:
@@ -748,47 +829,189 @@ func _can_publish_after_slice(slice_reason: int) -> bool:
 	return true
 
 
+# Godot emits exactly one emulated mouse stream ahead of its raw touch
+# events. Keep the normal GUI capture so native forms get first refusal, but
+# deliver a bare game-canvas touch only after a valid release.
+const NATIVE_TOUCH_TAP_SLOP_DP := 12.0
+var _native_touch_down := false
+var _native_touch_body := false
+var _native_touch_moved := false
+var _native_touch_start := Vector2.ZERO
+var _native_touch_scope := -1
+var _native_touch_window := -1
+var _native_touch_modal := -1
+var _native_touch_filter := -1
+var _native_back_frame := -1
+
+
+func _native_input_identity(object: Object) -> int:
+	return object.get_instance_id() if object != null else -1
+
+
+func _native_touch_tap_slop() -> Vector2:
+	# Screen pixels and the viewport's input coordinates differ under the
+	# Android stretch transform. Do not use authored 800×600 units as dp.
+	var pixels := NATIVE_TOUCH_TAP_SLOP_DP
+	if OS.get_name() == "Android":
+		var dpi := DisplayServer.screen_get_dpi()
+		if dpi > 0:
+			pixels *= float(dpi) / 160.0
+	var screen_scale := get_viewport().get_screen_transform().get_scale().abs()
+	return Vector2(pixels / maxf(screen_scale.x, 0.001), pixels / maxf(screen_scale.y, 0.001))
+
+
+func _clear_native_touch() -> void:
+	_native_touch_down = false
+	_native_touch_body = false
+	_native_touch_moved = false
+	_native_touch_scope = -1
+	_native_touch_window = -1
+	_native_touch_modal = -1
+	_native_touch_filter = -1
+
+
+func _native_touch_context_current() -> bool:
+	return (host != null and vm != null
+		and host.current_command_scope() == _native_touch_scope
+		and _native_input_identity(vm.native_ui_host_window()) == _native_touch_window
+		and _native_input_identity(vm.front_native_modal_frame()) == _native_touch_modal)
+
+
+func _handle_native_touch_pointer(event: InputEventMouse) -> void:
+	if event is InputEventMouseMotion:
+		# Sliders have captured the emulated mouse. Do not let a motion
+		# cross to a different authored window or command scope.
+		if _native_touch_down and (host.current_command_scope() != _native_touch_scope
+				or _native_input_identity(vm.native_ui_host_window()) != _native_touch_window):
+			_abort_native_touch_capture()
+		if not _native_touch_down:
+			get_viewport().set_input_as_handled()
+		elif not _native_touch_moved:
+			var from_start := event.position - _native_touch_start
+			_native_touch_moved = (from_start / _native_touch_tap_slop()).length_squared() > 1.0
+		return
+	if not event is InputEventMouseButton or event.button_index != MOUSE_BUTTON_LEFT:
+		return
+	if event.pressed:
+		_clear_native_touch()
+		if not _native_pointer_inside_canvas(event.position) or _presentation_held:
+			get_viewport().set_input_as_handled()
+			return
+		_native_touch_down = true
+		_native_touch_start = event.position
+		_native_touch_scope = host.current_command_scope() if host != null else -1
+		_native_touch_window = _native_input_identity(vm.native_ui_host_window()) if vm != null else -1
+		_native_touch_modal = _native_input_identity(vm.front_native_modal_frame()) if vm != null else -1
+		return
+	# Let Controls receive the release and clear private grabs. The guard
+	# suppresses BaseButton.pressed from canceled/stale releases.
+	if not _native_touch_down or not _native_touch_context_current() or _presentation_held or not _native_pointer_inside_canvas(event.position):
+		_native_pointer_commit_canceled = true
+		_clear_native_pointer_cancel.call_deferred()
+	elif _native_touch_body and not event.is_canceled() and not _native_touch_moved:
+		var from_start := event.position - _native_touch_start
+		var filter := host.platform_input_filter()
+		if (from_start / _native_touch_tap_slop()).length_squared() <= 1.0 and _native_input_identity(filter) == _native_touch_filter:
+			var edge := event.duplicate() as InputEventMouseButton
+			edge.pressed = true
+			host.forward_platform_input(edge)
+			host.forward_platform_input(event)
+	_clear_native_touch()
+
+
 func _input(event: InputEvent) -> void:
 	if _native_input_suspended or runtime_shutdown:
 		return
-	# Godot 4.7 can emit BaseButton.pressed when a touch is canceled.
-	# Let the Control release its private state but do not commit a command.
+	if event is InputEventKey and (event.keycode == KEY_BACK or event.physical_keycode == KEY_BACK):
+		if event.pressed and not event.echo:
+			_dispatch_native_system_back()
+		get_viewport().set_input_as_handled()
+		return
+	if _android_import_screen != null:
+		return
+	# Godot can emit BaseButton.pressed for canceled mouse emulation. The
+	# control may reset its visual state, but cannot commit a command.
 	_native_pointer_commit_canceled = (event is InputEventScreenTouch or event is InputEventMouseButton) and event.is_canceled()
 	if _native_pointer_commit_canceled:
 		_clear_native_pointer_cancel.call_deferred()
+	if event is InputEventMouse and event.device == InputEvent.DEVICE_ID_EMULATION:
+		last_host_input_was_pointer = true
+		if event is InputEventMouseButton and event.pressed:
+			_native_cancel_visual_frame = null
+		if host != null and vm != null:
+			_handle_native_touch_pointer(event)
+		return
 	# Releases must reach the same physical state even when a projected
 	# control now owns the pointer or focus moved during the press.
 	if host != null and (event is InputEventKey or event is InputEventMouseButton) and not event.is_pressed():
 		host.forward_platform_input(event)
 	# Cancel is not keyboard focus navigation and must not choose new art.
 	var wants_cancel: bool = (
-		(event is InputEventKey and event.pressed and not event.echo and event.keycode == KEY_ESCAPE)
+		(event is InputEventKey and event.pressed and not event.echo and (event.keycode == KEY_ESCAPE or event.physical_keycode == KEY_ESCAPE))
 		or (event is InputEventMouseButton and event.pressed and event.button_index == MOUSE_BUTTON_RIGHT)
 	)
 	if event is InputEventMouse or event is InputEventScreenTouch or event is InputEventScreenDrag:
 		last_host_input_was_pointer = true
 		if not wants_cancel and event is InputEventMouseButton and event.pressed:
 			_native_cancel_visual_frame = null
-	elif (event is InputEventKey and event.pressed and event.keycode != KEY_ESCAPE) or (event is InputEventJoypadButton and event.pressed):
+	elif (event is InputEventKey and event.pressed and not wants_cancel) or (event is InputEventJoypadButton and event.pressed):
 		last_host_input_was_pointer = false
 		_native_cancel_visual_frame = null
 
 	# Capture a quick cancel tap before the focused Godot Control can eat it.
-	if not wants_cancel or host == null or vm == null:
-		return
+	if wants_cancel and _deliver_front_modal_cancel(event):
+		get_viewport().set_input_as_handled()
+
+
+func _deliver_front_modal_cancel(event: InputEvent, consume_unbound := false) -> bool:
+	if host == null or vm == null:
+		return false
 	var modal = vm.front_native_modal_frame()
 	var window := vm.native_ui_host_window() as CsxHostClass.HostWindow
-	if modal == null or window == null:
-		return
-	# The original script sometimes polls a loaded filter without OpenFilter.
-	# Use the exact instance this continuation queried, not a global guess.
+	if modal == null:
+		return false
+	if window == null:
+		return consume_unbound
+	# Original script may poll a loaded filter without OpenFilter. Bind to
+	# the exact instance queried by this continuation, never a lower form.
 	var filter := modal.authored_input_filter_ref.get_ref() as CsxHostClass.HostInputFilter if modal.authored_input_filter_ref != null else null
 	if filter != null:
 		var index := filter.authored_button_index_for_press(event)
 		if index >= 0:
 			_native_cancel_visual_frame = weakref(modal)
 			runtime_kernel.submit_modal_cancel(host, window, modal, filter, index)
-			get_viewport().set_input_as_handled()
+			return true
+	return consume_unbound
+
+
+func _dispatch_native_system_back() -> void:
+	if _native_input_suspended or runtime_shutdown:
+		return
+	# A backend delivering both a Back key and a window notification must
+	# not close a child and then accidentally cancel its parent.
+	var frame := Engine.get_process_frames()
+	if frame == _native_back_frame:
+		return
+	_native_back_frame = frame
+	if _android_import_screen != null:
+		# The system picker is a separate activity; an idle importer stays
+		# visible, while a running copy has its own transactional cancel.
+		_android_import_screen.request_cancel()
+		return
+	if host == null or vm == null:
+		return
+	_abort_native_touch_capture()
+	var escape := InputEventKey.new()
+	escape.keycode = KEY_ESCAPE
+	escape.pressed = true
+	if _deliver_front_modal_cancel(escape, true):
+		return
+	# Without a modal, only an authored input.xml binding may act on Back.
+	# Never synthesize title/quit/settings commands in the mobile shell.
+	host.forward_platform_input(escape)
+	var release := escape.duplicate() as InputEventKey
+	release.pressed = false
+	host.forward_platform_input(release)
 
 
 func _clear_native_pointer_cancel() -> void:
@@ -821,27 +1044,52 @@ func _can_deliver_native_sprite_input(sprite: CsxHostClass.HostSprite) -> bool:
 func _gui_input(event: InputEvent) -> void:
 	# Projected buttons and scroll controls get first refusal. For an
 	# unclaimed pointer press, deliver the physical event, not a game ID.
-	if not _native_input_suspended and host != null and event is InputEventMouseButton and event.is_pressed() and host.forward_platform_input(event):
+	if _native_input_suspended or _android_import_screen != null or host == null or not event is InputEventMouseButton or not event.is_pressed():
+		return
+	if event.device == InputEvent.DEVICE_ID_EMULATION:
+		if _native_touch_down and event.button_index == MOUSE_BUTTON_LEFT:
+			var filter := host.platform_input_filter()
+			# A bare touch cannot leak from an authored modal to the Story
+			# or select a control that appeared during the gesture.
+			var modal := vm.front_native_modal_frame() if vm != null else null
+			if _native_touch_modal != -1 and (modal == null or modal.authored_input_filter_ref == null
+					or modal.authored_input_filter_ref.get_ref() != filter):
+				return
+			_native_touch_body = filter != null
+			_native_touch_filter = _native_input_identity(filter)
+			accept_event()
+		return
+	if host.forward_platform_input(event):
 		accept_event()
 
 
 func _unhandled_input(event: InputEvent) -> void:
-	if not _native_input_suspended and event is InputEventKey and event.is_pressed() and not event.is_echo() and host != null and host.forward_platform_input(event):
+	if not _native_input_suspended and _android_import_screen == null and event is InputEventKey and event.is_pressed() and not event.is_echo() and host != null and host.forward_platform_input(event):
 		get_viewport().set_input_as_handled()
 
 
 func _notification(what: int) -> void:
+	if what == NOTIFICATION_WM_GO_BACK_REQUEST:
+		_dispatch_native_system_back()
 	if what == NOTIFICATION_WM_WINDOW_FOCUS_OUT:
 		_clear_native_physical_input()
 	if what == NOTIFICATION_APPLICATION_PAUSED:
-		_suspend_native_input()
-		_suspend_mei_application()
+		_suspend_runtime_application()
 	elif what == NOTIFICATION_APPLICATION_RESUMED:
-		_resume_native_input()
-		_resume_mei_application()
+		_resume_runtime_application()
+
+
+func _abort_native_touch_capture() -> void:
+	_clear_native_touch()
+	for wrapper: Control in host_sprite_controls.values():
+		if is_instance_valid(wrapper):
+			var slider := wrapper.get_node_or_null("NativeScroll") as Slider
+			if slider != null:
+				NativeScrollView.cancel_drag(slider)
 
 
 func _clear_native_physical_input() -> void:
+	_abort_native_touch_capture()
 	if host != null:
 		host.clear_platform_input()
 		host.clear_scoped_input_press()
@@ -859,12 +1107,6 @@ func _suspend_native_input() -> void:
 		# synthetic release from committing an authored press.
 		_native_input_blocked_viewport = weakref(viewport)
 		viewport.gui_disable_input = true
-	# Some backends retain Slider's private grab after losing pointer focus.
-	for wrapper: Control in host_sprite_controls.values():
-		if is_instance_valid(wrapper):
-			var slider := wrapper.get_node_or_null("NativeScroll") as Slider
-			if slider != null:
-				NativeScrollView.cancel_drag(slider)
 
 
 func _resume_native_input() -> void:
@@ -879,12 +1121,18 @@ func _resume_native_input() -> void:
 	_native_input_suspended = false
 
 
-func _suspend_mei_application() -> void:
-	if _mei_application_suspended:
+func _suspend_runtime_application() -> void:
+	if runtime_shutdown:
 		return
-	_mei_application_suspended = true
-	if _mei_pcm_transport != null:
-		_mei_pcm_transport.paused_at = Time.get_ticks_usec()
+	var players: Array[AudioStreamPlayer] = [bgm_player, system_player, env_se_player, se_player, voice_player]
+	for player: AudioStreamPlayer in audio_right_players.values():
+		players.append(player)
+	if not _application_lifecycle.suspend(Time.get_ticks_usec(), players):
+		return
+	_suspend_native_input()
+	# Discard only in-flight pictures; a committed frame and the exact PCM
+	# ring/clock survive. Pending original seek/loop ownership requeues its
+	# decode when the next foreground frame runs.
 	var rewind := _mei_background_rewind
 	_cancel_mei_background()
 	_mei_background_rewind = rewind
@@ -893,16 +1141,14 @@ func _suspend_mei_application() -> void:
 		_observe_mei_pcm(MeiPresentedSampleClock.Flow.PAUSED)
 
 
-func _resume_mei_application() -> void:
-	if not _mei_application_suspended:
+func _resume_runtime_application() -> void:
+	if runtime_shutdown or not _application_lifecycle.resume(Time.get_ticks_usec()):
 		return
-	_mei_application_suspended = false
-	if _mei_pcm_transport != null and _mei_pcm_transport.paused_at >= 0:
-		_mei_pcm_transport.deadline += Time.get_ticks_usec() - _mei_pcm_transport.paused_at
-		_mei_pcm_transport.paused_at = -1
-	if _mei_stream_audio != null:
-		if _mei_authored_seek_ticket == null and _mei_pcm_transport == null:
-			_mei_stream_audio.resume_application()
+	# Playback frozen by an existing transport must remain under its
+	# transaction's ownership; only that owner can resume/replace its sink.
+	if _mei_stream_audio != null and _mei_authored_seek_ticket == null and _mei_pcm_transport == null:
+		_mei_stream_audio.resume_application()
+	_resume_native_input()
 
 
 func _advance_line() -> void:
@@ -978,7 +1224,7 @@ func _sync_bustup_sprite_views(adv: CsxVMReader.CsxInstance, projected_sprites: 
 
 
 func _sync_bustup_container_transform(base_sprite: Variant) -> void:
-	var layout := NativeCanvasLayout.fit(get_viewport_rect().size)
+	var layout := _native_canvas_layout()
 	var placement := layout
 	var scale := Vector2.ONE * layout.x.x
 	var pivot := Vector2.ZERO
@@ -1030,8 +1276,7 @@ func _sync_adv_temp_sprites(adv: CsxVMReader.CsxInstance, projected_sprites: Var
 		if not adv_temp_controls.is_empty() or not adv_temp_materials.is_empty():
 			_release_adv_temp_renderer_refs()
 		return
-	var viewport_size := get_viewport_rect().size
-	var layout := NativeCanvasLayout.fit(viewport_size)
+	var layout := _native_canvas_layout()
 	adv_temp_canvas.scale = Vector2.ONE * layout.x.x
 	adv_temp_canvas.position = layout.origin
 	var seen: Dictionary = {}
@@ -1136,7 +1381,7 @@ func _sync_adv_cg_sprite(sprite: Variant, projected_sprites: Variant = null) -> 
 			adv_cg_layer.hide()
 			_release_adv_cg_renderer_refs()
 		return
-	var layout := NativeCanvasLayout.fit(get_viewport_rect().size)
+	var layout := _native_canvas_layout()
 	adv_cg_canvas.scale = Vector2.ONE * layout.x.x
 	adv_cg_canvas.position = layout.origin
 	var render_size: Vector2i = native_sprite.get_render_size()
@@ -1351,7 +1596,7 @@ func _advance_background_movie_open() -> void:
 	if _mei_open_ticket.cancelled or host == null or host.movie_open_pending_owner != _mei_open_ticket.owner_id:
 		_cancel_background_movie_open()
 		return
-	if _mei_open_ticket.resolved or _mei_retiring_codec != null or _mei_retiring_stream != null or _mei_retiring_transport_pcm != null or _mei_retiring_packed_read != null or _mei_application_suspended:
+	if _mei_open_ticket.resolved or _mei_retiring_codec != null or _mei_retiring_stream != null or _mei_retiring_transport_pcm != null or _mei_retiring_packed_read != null or _application_lifecycle.is_suspended():
 		return
 	if _mei_open_paths.is_empty():
 		_mei_open_ticket.resolved = true
@@ -1375,7 +1620,7 @@ func _advance_background_movie_open() -> void:
 			_mei_stream_extra_bytes += audio.decoder_reserved_bytes + audio.sink.accounted_ring_bytes()
 			_mei_open_ticket.succeeded = true
 			_mei_open_ticket.resolved = true
-		elif _mei_open_prime_deadline >= 0 and Time.get_ticks_usec() >= _mei_open_prime_deadline:
+		elif _mei_open_prime_deadline >= 0 and _foreground_usec() >= _mei_open_prime_deadline:
 			_fail_streaming_mei_open(path, "bounded PCM prime expired")
 		return
 	if not _mei_open_audio_decoded.is_empty():
@@ -1405,7 +1650,7 @@ func _advance_background_movie_open() -> void:
 		if _mei_open_generation < 0:
 			_fail_background_movie_open(path, "could not schedule decoder")
 		elif _mei_open_generation == 0:
-			if _mei_open_busy_expired(Time.get_ticks_usec(), MEI_STREAM_ADMISSION_TIMEOUT_USEC):
+			if _mei_open_busy_expired(_foreground_usec(), MEI_STREAM_ADMISSION_TIMEOUT_USEC):
 				_fail_background_movie_open(path, "media admission remained busy")
 		else:
 			_mei_open_packed_bytes = PackedByteArray()
@@ -1435,7 +1680,7 @@ func _advance_background_movie_open() -> void:
 func _try_prepare_background_movie_pcm() -> void:
 	var prepared: Dictionary = _mei_open_codec.call("create_prepared_pcm_reader")
 	if prepared.get("busy", false):
-		if _mei_open_busy_expired(Time.get_ticks_usec(), MEI_STREAM_ADMISSION_TIMEOUT_USEC):
+		if _mei_open_busy_expired(_foreground_usec(), MEI_STREAM_ADMISSION_TIMEOUT_USEC):
 			_fail_streaming_mei_open(str(_mei_open_paths.front()), "bounded PCM admission expired")
 		return
 	_mei_open_busy_since = -1
@@ -1445,7 +1690,7 @@ func _try_prepare_background_movie_pcm() -> void:
 		_fail_streaming_mei_open(str(_mei_open_paths.front()), "could not create the native PCM reader")
 		return
 	_mei_stream_extra_bytes = -int(prepared["shared_encoded_bytes"])
-	_mei_open_prime_deadline = Time.get_ticks_usec() + MEI_STREAM_PRIME_TIMEOUT_USEC
+	_mei_open_prime_deadline = _foreground_usec() + MEI_STREAM_PRIME_TIMEOUT_USEC
 
 
 func _reap_mei_stream() -> void:
@@ -1737,7 +1982,7 @@ func _has_mei_audio_clock() -> bool:
 
 
 func _process_mei_movie(delta: float) -> void:
-	if _mei_application_suspended or not mei_movie_active or _mei_authored_seek_ticket != null \
+	if _application_lifecycle.is_suspended() or not mei_movie_active or _mei_authored_seek_ticket != null \
 			or _mei_retiring_stream != null or _mei_pcm_transport != null:
 		return
 	if _mei_stream_audio != null:
@@ -2049,9 +2294,7 @@ func _begin_mei_pcm_transport(job: MeiPcmTransport) -> bool:
 	job.path = mei_movie_open_path
 	job.old_audio = _mei_stream_audio
 	job.previous_rewind = _mei_background_rewind
-	var now := Time.get_ticks_usec()
-	job.deadline = now + MEI_PCM_TRANSPORT_TIMEOUT_USEC
-	job.paused_at = now if _mei_application_suspended else -1
+	job.deadline = _foreground_usec() + MEI_PCM_TRANSPORT_TIMEOUT_USEC
 	job.sample_end = _mei_pcm_sample_at_picture(job.loop_last, count, rate, samples)
 	job.sample_first = mini(job.sample_end, _mei_pcm_sample_at_picture(job.cursor, count, rate, samples))
 	if job.kind != MeiPcmTransport.Kind.RANGE:
@@ -2129,7 +2372,7 @@ func _cancel_mei_pcm_transport(restore: bool) -> void:
 	_resolve_pcm_transport(job, 1)
 	if restore and host != null and host.movie_owner_instance_id == job.owner and job.decoder == mei_movie_codec and job.path == mei_movie_open_path and job.old_audio == _mei_stream_audio:
 		_mei_background_rewind = job.previous_rewind
-		if job.old_audio != null and not _mei_application_suspended:
+		if job.old_audio != null and not _application_lifecycle.is_suspended():
 			job.old_audio.resume_application()
 		if mei_movie_active and _mei_background_rewind < 0:
 			_queue_mei_background()
@@ -2150,9 +2393,9 @@ func _advance_mei_pcm_transport() -> void:
 	if host == null or job.owner != host.movie_owner_instance_id or job.old_scope != host.current_command_scope() or job.decoder != mei_movie_codec or job.path != mei_movie_open_path or job.old_audio != _mei_stream_audio or (job.control != null and job.control.cancelled) or (job.authored_seek != null and job.authored_seek.cancelled):
 		_cancel_mei_pcm_transport(true)
 		return
-	if _mei_application_suspended:
+	if _application_lifecycle.is_suspended():
 		return
-	if Time.get_ticks_usec() >= job.deadline:
+	if _foreground_usec() >= job.deadline:
 		_fail_pcm_transport(job, "bounded decode or media-budget wait expired")
 		return
 	if _mei_retiring_stream != null or _mei_retiring_transport_pcm != null:
@@ -2348,7 +2591,7 @@ func _new_mei_pcm_loop_splice(current: MeiPcmController) -> MeiPcmLoopSplice:
 	job.first_sample = first
 	job.end_sample = end
 	job.audible_index = current.sink.queued_loop_index + 1
-	job.deadline = Time.get_ticks_usec() + MEI_PCM_TRANSPORT_TIMEOUT_USEC
+	job.deadline = _foreground_usec() + MEI_PCM_TRANSPORT_TIMEOUT_USEC
 	var original_flags := int(mei_movie_frames[0].get("operation_flags", 0)) & MEI_FRAME_LOOP_FILTER_MASK
 	var suppress := (mei_movie_decode_flags & MEI_PLAY_FLAG_NO_LOOP_FILTER) != 0
 	var force := (mei_movie_decode_flags & MEI_PLAY_FLAG_USE_LOOP_FILTER) != 0
@@ -2366,7 +2609,7 @@ func _new_mei_pcm_loop_splice(current: MeiPcmController) -> MeiPcmLoopSplice:
 
 
 func _advance_mei_pcm_loop_splice() -> void:
-	if _mei_pcm_transport != null or _mei_authored_seek_ticket != null or _mei_application_suspended or _mei_retiring_stream != null or _mei_retiring_transport_pcm != null:
+	if _mei_pcm_transport != null or _mei_authored_seek_ticket != null or _application_lifecycle.is_suspended() or _mei_retiring_stream != null or _mei_retiring_transport_pcm != null:
 		return
 	var current := _mei_stream_audio
 	if current != null and current.sink._short_loop_period > 0:
@@ -2385,7 +2628,7 @@ func _advance_mei_pcm_loop_splice() -> void:
 		return
 	if job.uploaded:
 		return
-	if job.scope != host.current_command_scope() or current != job.old_audio or Time.get_ticks_usec() >= job.deadline:
+	if job.scope != host.current_command_scope() or current != job.old_audio or _foreground_usec() >= job.deadline:
 		_cancel_mei_pcm_loop_splice()
 		return
 	if job.next_audio == null:
@@ -2590,7 +2833,7 @@ func _advance_authored_movie_seek() -> void:
 	if ticket.cancelled or host == null or ticket.owner_id != host.movie_owner_instance_id or ticket.scope != host.current_command_scope() or _mei_authored_seek_codec != mei_movie_codec:
 		_cancel_authored_movie_seek()
 		return
-	if _mei_application_suspended:
+	if _application_lifecycle.is_suspended():
 		return
 	var seek := _new_mei_seek(ticket.requested_frame)
 	if seek == null:
@@ -2632,7 +2875,7 @@ func _unpack_detached_mei_seek(seek: MeiSeekDecoder, result: Dictionary) -> bool
 func _mei_background_available() -> bool:
 	return (
 		mei_movie_background_decode_enabled
-		and not _mei_application_suspended
+		and not _application_lifecycle.is_suspended()
 		and _mei_retiring_codec == null
 		and mei_movie_codec != null
 		and mei_movie_codec.has_method("queue_mei_background")
@@ -3135,13 +3378,7 @@ func _sync_host_window_canvas() -> bool:
 		_sync_current_adv_surfaces({})
 		_sync_story_background_visibility()
 		return false
-	var viewport_size := get_viewport_rect().size
-	if viewport_size != host_window_last_viewport_size:
-		host_window_last_viewport_size = viewport_size
-		var layout := NativeCanvasLayout.fit(viewport_size)
-		host_window_canvas.scale = Vector2.ONE * layout.x.x
-		host_window_canvas.position = layout.origin
-		host_window_canvas.size = NativeCanvasLayout.LOGICAL_SIZE
+	_update_host_window_layout()
 	var window_value: Variant = vm.data_vars[4].get("value", null)
 	if not (window_value is CsxHostClass.HostWindow):
 		_set_story_window_compositor_active(false)
@@ -3853,7 +4090,7 @@ func _sync_native_cursor_visibility() -> void:
 
 
 func _get_host_cursor_position() -> Vector2i:
-	return NativeCanvasLayout.logical_cursor(get_viewport_rect().size, get_global_mouse_position())
+	return NativeCanvasLayout.cursor_from_fit(_native_canvas_layout(), get_global_mouse_position())
 
 
 const NativeSpritePaintCache = preload("res://scripts/native_sprite_paint_cache.gd")
@@ -4223,6 +4460,8 @@ func _sync_host_sprite_surface(wrapper: Control, sprite: CsxHostClass.HostSprite
 		&"scroll_horz", &"scroll_vert":
 			var scroll: Slider = VSlider.new() if kind == &"scroll_vert" else HSlider.new()
 			scroll.name = "NativeScroll"
+			# The authored rail direction is not localized by Android.
+			scroll.layout_direction = Control.LAYOUT_DIRECTION_LTR
 			scroll.step = 1.0
 			scroll.focus_mode = Control.FOCUS_ALL
 			scroll.mouse_filter = Control.MOUSE_FILTER_STOP
@@ -4235,6 +4474,7 @@ func _sync_host_sprite_surface(wrapper: Control, sprite: CsxHostClass.HostSprite
 			scroll_art.name = "NativeScrollArt"
 			scroll_art.mouse_filter = Control.MOUSE_FILTER_IGNORE
 			scroll_art.apply_input_skin(scroll)
+			scroll.gui_input.connect(scroll_art.handle_touch_input.bind(scroll))
 			wrapper.add_child(scroll_art)
 			wrapper.move_child(scroll_art, 1)
 			surface = scroll
@@ -4539,6 +4779,7 @@ func _shutdown_runtime_session() -> void:
 	# releasing the host graph so no queued input or deferred frame can resume it.
 	is_running = false
 	_resume_native_input()
+	_application_lifecycle.discard_audio_holds()
 	if vm != null:
 		vm.is_halted = true
 	if host != null:
@@ -4557,6 +4798,7 @@ func _shutdown_runtime_session() -> void:
 	_reap_packed_mei_reads(true)
 	if host != null:
 		host.cursor_position_provider = Callable()
+		host.runtime_monotonic_provider = Callable()
 		host.movie_background_open_provider = Callable()
 		host.movie_background_seek_provider = Callable()
 		host.movie_background_transport_provider = Callable()
@@ -4794,3 +5036,80 @@ func _is_valid_save_document(path: String) -> bool:
 # ==============================================================================
 # Appreciation / Gallery & Jukebox Methods
 # ==============================================================================
+
+
+func _enter_tree() -> void:
+	if not OS.has_feature("android"):
+		return
+	get_tree().quit_on_go_back = false
+	var refresh := Timer.new()
+	refresh.name = "AndroidInsetsRefresh"
+	refresh.process_mode = Node.PROCESS_MODE_ALWAYS
+	refresh.wait_time = 0.5
+	refresh.autostart = true
+	refresh.timeout.connect(_poll_android_safe_area)
+	add_child(refresh)
+	# Defer until the Android surface and the gameplay layers exist.
+	_poll_android_safe_area.call_deferred()
+	get_viewport().size_changed.connect(_queue_android_safe_area_refresh)
+
+
+func _queue_android_safe_area_refresh() -> void:
+	_apply_android_insets.call_deferred(_android_gesture_insets)
+
+
+func _poll_android_safe_area() -> void:
+	_apply_android_insets(_android_gesture_insets)
+	NativeAndroidInsets.request_gesture_insets(_apply_android_insets)
+
+
+func _apply_android_insets(gestures: Vector4i) -> void:
+	if not is_inside_tree():
+		return
+	_android_gesture_insets = gestures
+	var viewport_rect := get_viewport_rect()
+	var bounds := NativeCanvasLayout.safe_rect(viewport_rect, get_viewport().get_final_transform(),
+		DisplayServer.window_get_size(), DisplayServer.get_display_safe_area(), _android_gesture_insets)
+	_android_insets_viewport = viewport_rect
+	if bounds.is_equal_approx(_android_layout_bounds):
+		return
+	_android_layout_bounds = bounds
+	_update_host_window_layout()
+	if is_instance_valid(mei_video_rect):
+		# Video keeps its own aspect ratio inside the same safe display area.
+		mei_video_rect.set_anchors_and_offsets_preset(Control.PRESET_TOP_LEFT)
+		mei_video_rect.position = bounds.position
+		mei_video_rect.size = bounds.size
+	android_safe_area_changed.emit()
+
+
+func _native_canvas_safe_rect() -> Rect2:
+	var viewport_rect := get_viewport_rect()
+	if OS.has_feature("android") and _android_insets_viewport == viewport_rect and _android_layout_bounds.has_area():
+		return _android_layout_bounds
+	return viewport_rect
+
+
+func _native_canvas_layout() -> Transform2D:
+	return NativeCanvasLayout.fit_rect(_native_canvas_safe_rect())
+
+
+func _update_host_window_layout() -> void:
+	if not is_instance_valid(host_window_canvas):
+		return
+	var bounds := _native_canvas_safe_rect()
+	if bounds.is_equal_approx(host_window_last_layout_bounds):
+		return
+	host_window_last_layout_bounds = bounds
+	var layout := NativeCanvasLayout.fit_rect(bounds)
+	host_window_canvas.scale = Vector2.ONE * layout.x.x
+	host_window_canvas.position = layout.origin
+	host_window_canvas.size = NativeCanvasLayout.LOGICAL_SIZE
+
+
+func _native_pointer_inside_canvas(viewport_point: Vector2) -> bool:
+	if not OS.has_feature("android"):
+		return true
+	var layout := _native_canvas_layout()
+	var canvas := Rect2(layout.origin, NativeCanvasLayout.LOGICAL_SIZE * layout.x.x)
+	return canvas.has_point(viewport_point)

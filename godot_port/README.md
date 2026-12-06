@@ -5,8 +5,8 @@ Godot 上的 Cotopha/EntisGLS 兼容性移植原型。当前开发重点是 Linu
 ## 当前状态
 
 - **Linux**：已实现 NOA/VFS 读取、进程内 ERISAN/ERI/MIO 解码、CSX VM 与 ADV 播放器。原生扩展缺失或不支持输入时，Linux helper 提供有限回退。标题、设置、存档和鉴赏仍以 smoke test 覆盖的行为为准，不代表所有游戏流程已经完整复现。
-- **Android**：工程包含 Android 导出预设、资源打包脚本和 ERISAN/ERI/MIO GDExtension 构建脚本。当前没有经过 Android 原生库构建、APK 导出、设备安装或完整剧情验证；Android 播放链仍未闭合。
-- **资源格式**：游戏资源不会被改写。给 APK 暂存资源会复制原文件并验证复制前后的 SHA-256。
+- **Android**：ARM64 预设生成不含游戏资源的 APK；在设备上通过系统文件选择器导入自己的游戏，完成后进入原版主菜单。发布验收以当前 APK 的真机测试为准。
+- **资源格式**：游戏资源不会被改写。桌面暂存与 Android 导入都只写入副本。
 
 ## Linux 启动
 
@@ -39,7 +39,7 @@ YOSUGA_GAME_DIR="/path/to/YosugaGame" godot --path godot_port
 ./play.sh --inspector
 ```
 
-## 将原始资源放进 Android 项目
+## 桌面调试：暂存本地原版资源
 
 将游戏文件无损复制到 `assets/`：
 
@@ -56,13 +56,11 @@ cd godot_port
 sha256sum --check assets/STAGED_GAME_ASSETS.sha256
 ```
 
-资源暂存会复制约 2 GiB 文件（实际大小取决于游戏发行版）。请先确认 APK 体积和设备存储预算；原版归档不会自动进入仓库，暂存后的 `assets/` 由使用者自行管理。
+资源暂存会复制约 2 GiB 文件（实际大小取决于游戏发行版）。原版归档不进入仓库，也不进入 Android APK；暂存后的 `assets/` 由使用者自行管理。
 
-## Android 导出脚手架
+## Android 安装及导出
 
-工程带有 [Android ARM64 导出预设](export_presets.cfg)。需要在 Godot Editor Settings 配置 Java SDK 与 Android SDK，并安装匹配的 Godot 导出模板。当前预设只启用 ARM64，并将 `.noa`、`.csx` 和 CP932 `.tbl` 文件加入导出。
-
-**该预设不等于 Android 已支持。** 当前工作区没有 Android 原生 codec 库；本机只有 Android `platform-tools/adb`，没有用于扩展构建和 APK 导出的完整 SDK/NDK 工具链、Java SDK 或 Godot 导出模板。因此这里尚不能导出可运行 APK。codec 和真机状态以 [Android 状态文档](docs/android-porting.md) 为准。
+请选择 [Android ARM64 预设](export_presets.cfg)。APK 不含原作；手机端选择已解压的目录，应用在私有目录完成导入，再进原版主菜单。请见 [Android 使用与验收说明](docs/android-porting.md)。
 
 ## 原生 Codec 构建
 
