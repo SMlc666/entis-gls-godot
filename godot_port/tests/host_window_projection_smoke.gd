@@ -42,6 +42,7 @@ func _run() -> void:
 	_exercise_modal_parent_and_skin(player, host, window)
 	_exercise_form_checked_choices(player, host, window)
 	_exercise_original_modal_focus_stack(player, host, window)
+	_exercise_cached_sibling_order_and_effect_retirement(player, host, vm, window)
 
 	var sprite := _sprite(host)
 	var child := _sprite(host)
@@ -195,6 +196,9 @@ func _run() -> void:
 	player.is_title_mode = true
 	player._sync_host_window_canvas()
 	_expect(wrapper.visible, "An authored visible root is not hidden by a title depth threshold")
+	player.applied_sprite_count = 0
+	player._sync_host_window_canvas()
+	_expect(player.applied_sprite_count == 0, "Unchanged plain Title sprites must skip local view writes")
 	sprite.is_visible = false
 	player._sync_host_window_canvas()
 	_expect(not wrapper.visible, "An authored hidden root remains hidden regardless of name and depth")
@@ -203,6 +207,9 @@ func _run() -> void:
 	player.native_appreciation_mode = true
 	player._sync_host_window_canvas()
 	_expect(wrapper.visible, "The renderer must not substitute a gallery-specific visibility rule")
+	player.applied_sprite_count = 0
+	player._sync_host_window_canvas()
+	_expect(player.applied_sprite_count == 0, "Unchanged plain Gallery sprites must skip local view writes")
 	player.native_appreciation_mode = false
 	vm.image = _sleeping_title()
 	vm.ip = 0
@@ -263,6 +270,9 @@ func _exercise_idle_projection_mutations(
 	sprite.flush_message()
 	player._sync_host_window_canvas()
 	_expect(label.visible_characters == 6, "Flushing a message must update the projected reveal state")
+	sprite.message_origin = Vector2i(11, 12)
+	player._sync_host_window_canvas()
+	_expect(label.position == Vector2(11, 12), "Direct message origin changes cannot reuse the old projection")
 	sprite.is_message_sprite = false
 	sprite.text_content = ""
 	sprite.message_style = {}
@@ -291,6 +301,56 @@ func _exercise_idle_projection_mutations(
 	_expect(child_wrapper.get_parent() == player.host_sprite_controls[alternate_parent.get_instance_id()] and child_wrapper.position == Vector2(8, 12), "Reparented wrapper must apply local coordinates even when sprite state is unchanged")
 	sprite.add_sprite(2, child)
 	window.detach_sprite(alternate_parent)
+	player._sync_host_window_canvas()
+
+
+func _exercise_cached_sibling_order_and_effect_retirement(player: ProbePlayer, host: Host, vm: VM, restore_window: Host.HostWindow) -> void:
+	var window := Host.HostWindow.new(host)
+	vm.data_vars[4]["value"] = window
+	var parent := _sprite(host)
+	var first := _sprite(host)
+	var second := _sprite(host)
+	window.add_sprite(10, parent)
+	parent.add_sprite(3, first)
+	parent.add_sprite(3, second)
+	# A common depth and different attachment indices disambiguate stable ties.
+	first.z_order = 3
+	second.z_order = 3
+	var im := Image.create(2, 2, false, Image.FORMAT_RGBA8)
+	im.fill(Color.WHITE)
+	second.image = im
+	second.texture = ImageTexture.create_from_image(im)
+	player._sync_host_window_canvas()
+	var first_view := player.host_sprite_controls[first.get_instance_id()] as Control
+	var second_view := player.host_sprite_controls[second.get_instance_id()] as Control
+	_expect(second_view.get_index() < first_view.get_index(), "Equal-depth paint order reverses attachment order")
+	player._sync_host_window_canvas()
+	_expect(second_view.get_index() < first_view.get_index(), "Cached paint order must preserve ties")
+	first.z_order = 4
+	player._sync_host_window_canvas()
+	_expect(first_view.get_index() < second_view.get_index(), "A direct depth write invalidates existing sibling order")
+	first.z_order = 3
+	player._sync_host_window_canvas()
+	_expect(second_view.get_index() < first_view.get_index(), "Restoring the tie uses source attachment order again")
+	parent.children.assign([second, first])
+	player._sync_host_window_canvas()
+	_expect(first_view.get_index() < second_view.get_index(), "Reorder in place at identical size/depth must invalidate indices")
+
+	var frames: Array = [0, 0, 2, 0, 0, 2, 2, 2, 0, 0, 2, 0, 0, 2, 2, 2]
+	var result: Variant = vm._dispatch_sprite_method(second, "SetMeshWarpEffect", [frames, 2, 1, 1])
+	_expect(result == 0, "Authored MeshWarp method accepts two valid frames")
+	player._sync_host_window_canvas()
+	var mesh := second_view.get_node_or_null("NativeMeshWarp") as MeshInstance2D
+	_expect(mesh != null and mesh.mesh != null and mesh.texture == second.texture and mesh.visible,
+		"Active MeshWarp binds mesh and source texture")
+	second.fields.erase("effect_type")
+	player._sync_host_window_canvas()
+	_expect(mesh != null and not mesh.visible and mesh.mesh == null and mesh.texture == null,
+		"Inactive MeshWarp retains neither mesh nor source texture")
+	vm._dispatch_sprite_method(second, "SetMeshWarpEffect", [frames, 2, 1, 1])
+	player._sync_host_window_canvas()
+	_expect(mesh != null and mesh.mesh != null and mesh.visible, "Re-enabled MeshWarp rebuilds released refs")
+	vm.data_vars[4]["value"] = restore_window
 	player._sync_host_window_canvas()
 
 

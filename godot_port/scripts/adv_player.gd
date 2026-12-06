@@ -3719,15 +3719,30 @@ func _get_host_cursor_position() -> Vector2i:
 	return NativeCanvasLayout.logical_cursor(get_viewport_rect().size, get_global_mouse_position())
 
 
+const NativeSpritePaintCache = preload("res://scripts/native_sprite_paint_cache.gd")
+
+
 func _sync_host_sprite_children(sprites: Array, parent: Control, seen: Dictionary, filter_title_depth: bool, ancestors_enabled: bool = true, modal_surfaces: Array[CsxHostClass.HostSprite] = [], inside_modal: bool = false, native_surface_has_input: bool = true, front_window_modal: Variant = null) -> void:
 	# Keep painting and mouse hit order consistent with the source depth.
-	var ordered := NativeBitmapCompositor.ordered_for_paint(sprites)
+	var count := sprites.size()
+	var indices: Array[int] = []
+	if count > 1:
+		var paint_order := parent.get_meta("native_paint_order") as NativeSpritePaintCache if parent.has_meta("native_paint_order") else null
+		if paint_order == null:
+			paint_order = NativeSpritePaintCache.new()
+			parent.set_meta("native_paint_order", paint_order)
+		indices = paint_order.indices_for(sprites)
+	elif parent.has_meta("native_paint_order"):
+		parent.remove_meta("native_paint_order")
+	if count == 0:
+		return
 	var next_index := parent.get_child_count()
 	for child in parent.get_children():
 		if child.has_meta("native_sprite_id"):
 			next_index = child.get_index()
 			break
-	for sprite: CsxHostClass.HostSprite in ordered:
+	for index in count:
+		var sprite: CsxHostClass.HostSprite = sprites[indices[index] if count > 1 else index]
 		_sync_host_sprite(sprite, parent, seen, filter_title_depth, ancestors_enabled, modal_surfaces, inside_modal, native_surface_has_input)
 		var wrapper: Control = host_sprite_controls[sprite.get_instance_id()]
 		if wrapper.get_index() != next_index:
@@ -3775,19 +3790,22 @@ func _sync_host_sprite(sprite: CsxHostClass.HostSprite, parent: Control, seen: D
 	elif wrapper.get_parent() != parent:
 		wrapper.reparent(parent)
 		wrapper.remove_meta("native_simple_projection")
-	if not _simple_story_projection_unchanged(wrapper, sprite, filter_title_depth, input_enabled):
+	if not _simple_sprite_projection_unchanged(wrapper, sprite, filter_title_depth, input_enabled):
 		_apply_host_sprite_projection(wrapper, sprite, parent == host_window_canvas, filter_title_depth, input_enabled)
 	# Topology/order and picked-surface ownership must still be reconciled when
 	# a local view is unchanged: source arrays can mutate in place during a load.
 	if not sprite.children.is_empty():
 		_sync_host_sprite_children(sprite.children, wrapper, seen, filter_title_depth, tree_enabled, modal_surfaces, modal_allows, native_surface_has_input)
+	elif wrapper.has_meta("native_paint_order"):
+		wrapper.remove_meta("native_paint_order")
 
 
-func _simple_story_projection_unchanged(wrapper: Control, sprite: CsxHostClass.HostSprite, filter_title_depth: bool, input_enabled: bool) -> bool:
+func _simple_sprite_projection_unchanged(wrapper: Control, sprite: CsxHostClass.HostSprite, filter_title_depth: bool, input_enabled: bool) -> bool:
 	# These paths can depend on nested mutable shader/skin metadata, global
-	# tone, active animation, or Story/Title stack context. Keep them live.
+	# tone or active animation. Keep them live. Native Title and Gallery
+	# use the same simple projection and input contract as Story.
 	if (wrapper.has_meta(NativeGroupMask.MATERIAL_KEY)
-		or is_title_mode or native_appreciation_mode or filter_title_depth
+		or filter_title_depth
 		or not str(sprite.fields.get("effect_type", "")).is_empty()
 		or sprite.alpha_texture != null
 		or (sprite.message_pending and sprite.message_fade_ms > 0)
@@ -3805,7 +3823,7 @@ func _simple_story_projection_unchanged(wrapper: Control, sprite: CsxHostClass.H
 		sprite.is_button,
 	]
 	if sprite.is_message_sprite:
-		key.append_array([sprite.message_visible_count, sprite.message_paint_revision])
+		key.append_array([sprite.message_visible_count, sprite.message_paint_revision, sprite.message_origin])
 	if sprite.is_button:
 		key.append_array([
 			input_enabled, sprite.btn_state, sprite.has_window_focus, sprite.is_button_checked(), last_host_input_was_pointer,
@@ -3814,7 +3832,7 @@ func _simple_story_projection_unchanged(wrapper: Control, sprite: CsxHostClass.H
 			_projection_texture_id(sprite.button_extra_textures.get("pushed_focus")),
 			_projection_texture_id(sprite.button_extra_textures.get("push_disabled")),
 			_projection_texture_id(sprite.button_extra_textures.get("active_pushed")),
-			sprite.is_enabled,
+			sprite.is_enabled, bool(sprite.fields.get("form_button_backplate", false)),
 		])
 	var previous: Array = wrapper.get_meta("native_simple_projection", [])
 	if previous.size() == 2 and previous[0] == key and previous[1] == sprite.message_style:
@@ -3885,8 +3903,11 @@ func _apply_host_sprite_projection(wrapper: Control, sprite: CsxHostClass.HostSp
 			native_mesh.visible = native_mesh.mesh != null
 			var warp_degree := clampf(float(sprite.blending) / 256.0, 0.0, 1.0)
 			native_mesh.modulate.a = 1.0 - warp_degree * warp_degree if bool(sprite.fields.get("effect_transition", false)) else 1.0
-		elif native_mesh != null:
-			native_mesh.visible = false
+		elif native_mesh != null and native_mesh.has_meta("mesh_state"):
+			# Keep the stable view slot, but retire GPU/mesh references at
+			# deactivation, not only when the containing sprite detaches.
+			_release_host_sprite_renderer_refs(native_mesh)
+			native_mesh.remove_meta("mesh_state")
 		var effect_type := str(sprite.fields.get("effect_type", ""))
 		var effect_mode: int = int({"TileImage": 1, "FilterWhite": 2, "FilterLight": 3, "FilterBlack": 4, "FilterDark": 5, "RasterScroll": 6, "WaveCircle": 7, "ShadingOff": 8, "ShadingLight": 9}.get(effect_type, 0))
 		var alpha_mask_active := not group_mask and sprite.alpha_texture != null and sprite.alpha_range > 0 and sprite.alpha_range < 256 and sprite.texture != null
