@@ -3,6 +3,7 @@ extends RefCounted
 ## media caches and user-facing errors are separate from this index.
 
 const NoaArchiveReader = preload("res://scripts/noa_archive.gd")
+const GameResourcePath = preload("res://scripts/game_resource_path.gd")
 
 var archives: Dictionary = {} # Case-sensitive physical path -> open index
 var vfs_index: Dictionary = {} # Normalized name -> ordered candidate Array
@@ -23,26 +24,31 @@ func mount(game_dir: String, archive_filename: String) -> NoaArchiveReader:
 	var normalized_request := archive_filename.replace("\\", "/")
 	var archive_file := normalized_request.get_file()
 	var candidate_paths: Array[String] = []
-	# An explicitly supplied path is authoritative. Searching the standard
-	# basename fallbacks first can silently open a different archive with the
-	# same filename (for example game_dir/system/foo.noa instead of game_dir/foo.noa).
-	if normalized_request.is_absolute_path() or normalized_request.begins_with("res://") or normalized_request.begins_with("user://"):
-		candidate_paths.append(normalized_request)
-	candidate_paths.append_array([
-		game_dir.path_join("system").path_join(archive_file),
-		game_dir.path_join(archive_file),
-		"res://assets/system/".path_join(archive_file),
-		"res://assets/".path_join(archive_file),
-		"user://game/system/".path_join(archive_file),
-		"user://game/".path_join(archive_file),
-		"user://assets/system/".path_join(archive_file),
-		"user://assets/".path_join(archive_file)
-	])
-	if not candidate_paths.has(normalized_request):
-		candidate_paths.append(normalized_request)
+	if GameResourcePath.is_saf(game_dir):
+		# The selected tree is the only game resource root for this session.
+		candidate_paths.assign([
+			GameResourcePath.child(game_dir, "system/" + archive_file),
+			GameResourcePath.child(game_dir, archive_file),
+		])
+	else:
+		# An explicitly supplied filesystem path is authoritative on desktop.
+		if normalized_request.is_absolute_path() or normalized_request.begins_with("res://") or normalized_request.begins_with("user://"):
+			candidate_paths.append(normalized_request)
+		candidate_paths.append_array([
+			game_dir.path_join("system").path_join(archive_file),
+			game_dir.path_join(archive_file),
+			"res://assets/system/".path_join(archive_file),
+			"res://assets/".path_join(archive_file),
+			"user://game/system/".path_join(archive_file),
+			"user://game/".path_join(archive_file),
+			"user://assets/system/".path_join(archive_file),
+			"user://assets/".path_join(archive_file)
+		])
+		if not candidate_paths.has(normalized_request):
+			candidate_paths.append(normalized_request)
 	var found_path := ""
 	for path in candidate_paths:
-		if FileAccess.file_exists(path):
+		if not path.is_empty() and FileAccess.file_exists(path):
 			found_path = path
 			break
 
@@ -51,7 +57,7 @@ func mount(game_dir: String, archive_filename: String) -> NoaArchiveReader:
 		return null
 	# Keep filesystem identity case-sensitive. Virtual entry names are normalized
 	# separately; lowercasing a physical archive path aliases distinct Linux files.
-	var canonical_path := ProjectSettings.globalize_path(found_path).simplify_path()
+	var canonical_path := GameResourcePath.canonical(found_path)
 	if archives.has(canonical_path):
 		return archives[canonical_path]
 
@@ -121,6 +127,14 @@ static func candidate_key(entry: Dictionary) -> String:
 
 
 func _archive_matches_hint(archive_path: String, archive_hint: String) -> bool:
+	if GameResourcePath.is_saf(archive_path):
+		if GameResourcePath.is_saf(archive_hint):
+			return archive_path == archive_hint
+		var member := archive_path.get_slice("#", 1).uri_decode().to_lower()
+		var hint := archive_hint.replace("\\", "/").simplify_path().to_lower()
+		return member == hint or (not hint.contains("/") and member.get_file() == hint)
+	if GameResourcePath.is_saf(archive_hint):
+		return false
 	var normalized_hint := archive_hint.replace("\\", "/").simplify_path()
 	if normalized_hint.is_empty():
 		return false

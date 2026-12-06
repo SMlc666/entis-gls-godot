@@ -1,8 +1,9 @@
 extends Control
-## Android device setup only; this screen never creates game controls.
+## Android directory selection only; game UI remains original.
 
 signal imported(path: String)
 const Importer = preload("res://scripts/android_game_import.gd")
+const SourcePath = preload("res://scripts/game_resource_path.gd")
 const ICON_PATH := "res://platform/android/art/entis_icon.svg"
 const PAPER := Color("#f9eddf")
 const SECONDARY := Color("#d9cecc")
@@ -11,13 +12,8 @@ const ACCENT := Color("#ffcdab")
 var _scroll: ScrollContainer
 var _card: PanelContainer
 var _status: Label
-var _progress: ProgressBar
 var _choose: Button
-var _cancel: Button
 var _picker_active := false
-var _runner: Importer
-var _copy_thread: Thread
-var _refresh_elapsed := 0.0
 
 
 func _ready() -> void:
@@ -74,30 +70,17 @@ func _ready() -> void:
 	brand.add_theme_constant_override("separation", 1)
 	masthead.add_child(brand)
 	brand.add_child(_label("ENTIS / ANDROID", 14, ACCENT, false))
-	brand.add_child(_label("导入原版游戏", 29, PAPER))
+	brand.add_child(_label("选择原版游戏目录", 29, PAPER))
 
 	stack.add_child(_label("请选择解压后的游戏目录，里面应有 data1.noa 和 system 文件夹。", 18, PAPER))
-	stack.add_child(_label("应用会复制所需资源，原文件不变。完成后进入原版主菜单。", 16, SECONDARY))
+	stack.add_child(_label("从选中的文件夹直接读取，不会复制或修改原件。验证后进入原版主菜单。", 16, SECONDARY))
 
 	_status = _label("", 16, ACCENT)
 	_status.hide()
 	stack.add_child(_status)
-	_progress = ProgressBar.new()
-	_progress.max_value = 1.0
-	_progress.show_percentage = false
-	_progress.custom_minimum_size.y = 8.0
-	_progress.add_theme_stylebox_override("background", _style(Color("#131d2c"), Color("#131d2c"), 4, 0, 0))
-	_progress.add_theme_stylebox_override("fill", _style(Color("#ebb798"), Color("#ebb798"), 4, 0, 0))
-	_progress.hide()
-	stack.add_child(_progress)
-
 	_choose = _button("选择游戏目录", true)
 	_choose.pressed.connect(_pick_directory)
 	stack.add_child(_choose)
-	_cancel = _button("取消导入", false)
-	_cancel.pressed.connect(request_cancel)
-	_cancel.hide()
-	stack.add_child(_cancel)
 	stack.add_child(_label("无需联网 · 不会删除已有存档", 14, SECONDARY))
 	resized.connect(_fit_card)
 	_fit_card()
@@ -162,7 +145,7 @@ func show_status(message: String) -> void:
 
 
 func _pick_directory() -> void:
-	if _copy_thread != null or _picker_active:
+	if _picker_active:
 		return
 	if not DisplayServer.has_feature(DisplayServer.FEATURE_NATIVE_DIALOG_FILE):
 		show_status("此设备未提供系统文件选择器。请在支持 Android 文件选择器的设备上重试。")
@@ -185,77 +168,15 @@ func _directory_selected(accepted: bool, paths: PackedStringArray, _filter_index
 	if not accepted or paths.is_empty():
 		show_status("")
 		return
-	if paths.size() != 1 or not Importer.accepts_tree_uri(paths[0]):
+	if paths.size() != 1 or not SourcePath.is_tree(paths[0]):
 		show_status("系统未返回可读目录。请从本机存储中选择解压后的文件夹。")
 		return
-	_start_copy(paths[0])
-
-
-func _start_copy(tree_uri: String) -> void:
-	_runner = Importer.new()
-	_copy_thread = Thread.new()
-	var status := _copy_thread.start(_runner.run.bind(tree_uri))
-	if status != OK:
-		_copy_thread = null
-		_runner = null
-		show_status("无法开始导入，请重试。")
+	var uri := paths[0]
+	var error := Importer.validate_root(uri)
+	if error.is_empty():
+		error = Importer.remember_tree(uri)
+	if not error.is_empty():
+		show_status(error)
 		return
-	_choose.hide()
-	_cancel.disabled = false
-	_cancel.show()
-	_progress.value = 0.0
-	_progress.show()
-	_refresh_elapsed = 0.0
-	show_status("正在检查原版资源…")
-	set_process(true)
-
-
-func request_cancel() -> bool:
-	if _runner == null:
-		return false
-	_runner.cancel()
-	_cancel.disabled = true
-	show_status("正在取消导入…")
-	return true
-
-
-func _unhandled_key_input(event: InputEvent) -> void:
-	if event.is_action_pressed("ui_cancel") and request_cancel():
-		get_viewport().set_input_as_handled()
-
-
-func _process(delta: float) -> void:
-	if _copy_thread == null:
-		return
-	if not _copy_thread.is_alive():
-		var result: Dictionary = _copy_thread.wait_to_finish()
-		_copy_thread = null
-		_runner = null
-		_choose.show()
-		_cancel.hide()
-		_progress.hide()
-		set_process(false)
-		if result.get("ok", false):
-			show_status("导入完成，正在启动原版主菜单…")
-			imported.emit(str(result["root"]))
-		else:
-			show_status(str(result.get("reason", "导入未完成，请重试。")))
-		return
-	_refresh_elapsed += delta
-	if _refresh_elapsed < 0.1:
-		return
-	_refresh_elapsed = 0.0
-	var update := _runner.progress()
-	if not update["cancelled"] and update["total"] > 0:
-		_progress.value = float(update["completed"]) / float(update["total"])
-		show_status("正在导入 %s · %d%%" % [update["file"], roundi(100.0 * _progress.value)])
-
-
-func _exit_tree() -> void:
-	# Never destroy a Godot Thread before joining; cancellation is observed at
-	# the next chunk boundary and the next launch ignores any partial slot.
-	if _copy_thread != null:
-		_runner.cancel()
-		_copy_thread.wait_to_finish()
-		_copy_thread = null
-		_runner = null
+	show_status("目录已就绪，正在启动原版主菜单…")
+	imported.emit(uri)

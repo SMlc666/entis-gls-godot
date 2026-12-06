@@ -336,6 +336,7 @@ const MEI_GROUP_READY := MeiGroupDecoder.READY
 
 
 const AndroidGameImport = preload("res://scripts/android_game_import.gd")
+const GameResourcePath = preload("res://scripts/game_resource_path.gd")
 const AndroidImportScreen = preload("res://scripts/android_import_screen.gd")
 var _android_import_screen: AndroidImportScreen
 
@@ -357,18 +358,23 @@ func _uses_android_app_shell() -> bool:
 func _android_boot() -> void:
 	if runtime_shutdown or not is_inside_tree():
 		return
-	# Preserve existing private installs while preferring a completed import.
-	var installed := AndroidGameImport.installed_root()
+	# An explicit test fixture is separate from Android's remembered grant.
 	if not game_dir.is_empty():
 		var explicit_root := _normalize_game_root(game_dir)
-		if AndroidGameImport.is_usable_root(explicit_root):
-			installed = explicit_root
-	if installed.is_empty() and AndroidGameImport.is_usable_root("user://game"):
-		installed = "user://game"
-	if installed.is_empty():
+		if not GameResourcePath.is_saf(explicit_root) and AndroidGameImport.is_usable_root(explicit_root):
+			_launch_android_main(explicit_root)
+			return
+	var selected := AndroidGameImport.selected_root()
+	if selected.is_empty():
 		_show_android_import()
-		return
-	_launch_android_main(installed)
+	elif not AndroidGameImport.has_read_grant(selected):
+		_show_android_import("系统目录权限已失效，请重新选择原版目录。")
+	else:
+		var reason := AndroidGameImport.validate_root(selected)
+		if reason.is_empty():
+			_launch_android_main(selected)
+		else:
+			_show_android_import(reason)
 
 
 func _show_android_import(status: String = "") -> void:
@@ -402,7 +408,7 @@ func _launch_android_main(imported_root: String) -> void:
 	start_in_title = true
 	_start_engine()
 	if not is_initialized:
-		_show_android_import("原版主菜单未能启动。请确认源目录与游戏版本后重新导入。")
+		_show_android_import("原版主菜单未能启动。请确认游戏版本并重新选择原版目录。")
 		return
 	if _android_import_screen != null:
 		android_safe_area_changed.disconnect(_layout_android_import)
@@ -435,6 +441,8 @@ func _parse_arguments() -> void:
 
 
 func _normalize_game_root(path: String) -> String:
+	if GameResourcePath.is_saf(path):
+		return path if GameResourcePath.is_tree(path) else ""
 	var root := path.strip_edges().replace("\\", "/").simplify_path()
 	if root.get_extension().to_lower() == "csx":
 		root = root.get_base_dir()
@@ -447,11 +455,14 @@ func _resolve_game_script() -> Dictionary:
 	var roots: Array[String] = []
 	if not game_dir.strip_edges().is_empty():
 		roots.append(_normalize_game_root(game_dir))
-	var environment_dir := OS.get_environment("YOSUGA_GAME_DIR").strip_edges()
-	if not environment_dir.is_empty():
-		roots.append(_normalize_game_root(environment_dir))
-	roots.append("res://assets")
-	roots.append("user://game")
+	# A chosen SAF folder is authoritative. Do not fall back to staged
+	# assets or a stale private copy if access disappears mid-launch.
+	if not GameResourcePath.is_saf(game_dir):
+		var environment_dir := OS.get_environment("YOSUGA_GAME_DIR").strip_edges()
+		if not environment_dir.is_empty():
+			roots.append(_normalize_game_root(environment_dir))
+		roots.append("res://assets")
+		roots.append("user://game")
 
 	var attempted_paths: Array[String] = []
 	var visited: Dictionary = {}
@@ -460,7 +471,7 @@ func _resolve_game_script() -> Dictionary:
 			continue
 		visited[root_path] = true
 		for relative_path in ["system/yosuga.csx", "yosuga.csx"]:
-			var candidate := root_path.path_join(relative_path)
+			var candidate := GameResourcePath.child(root_path, relative_path)
 			attempted_paths.append(candidate)
 			if FileAccess.file_exists(candidate):
 				return {"game_dir": root_path, "script_path": candidate, "attempted_paths": attempted_paths}
@@ -1017,9 +1028,8 @@ func _dispatch_native_system_back() -> void:
 		return
 	_native_back_accepted_usec = now
 	if _android_import_screen != null:
-		# The system picker is a separate activity; an idle importer stays
-		# visible, while a running copy has its own transactional cancel.
-		_android_import_screen.request_cancel()
+		# The OS owns Back while its picker is open. Stay on the chooser
+		# if the game has not started.
 		return
 	if host == null or vm == null:
 		return
@@ -1498,8 +1508,8 @@ func _on_movie_open_requested(movie_file: String) -> void:
 
 func _movie_candidate_paths(movie_file: String) -> Array[String]:
 	var base_name := movie_file.get_file().get_basename()
-	return [game_dir.path_join(movie_file), game_dir.path_join(base_name + ".mei"),
-		game_dir.path_join("movie").path_join(base_name + ".mei")]
+	return [GameResourcePath.child(game_dir, movie_file), GameResourcePath.child(game_dir, base_name + ".mei"),
+		GameResourcePath.child(game_dir, "movie/" + base_name + ".mei")]
 
 
 func _native_mei_can_open_path(path: String) -> bool:

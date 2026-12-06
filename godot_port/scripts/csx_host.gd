@@ -34,6 +34,7 @@ const FormImageDecodeBatch = preload("res://scripts/form_image_decode_batch.gd")
 const EriDecoder = preload("res://scripts/eri_decoder.gd")
 const MioDecoder = preload("res://scripts/mio_decoder.gd")
 const Cp932Decoder = preload("res://scripts/cp932_decoder.gd")
+const GameResourcePath = preload("res://scripts/game_resource_path.gd")
 const BoundedFileReader = preload("res://scripts/bounded_file_reader.gd")
 const NativeSaveContext = preload("res://scripts/native_save_context.gd")
 const SaveThumbnailPng = preload("res://scripts/save_thumbnail_png.gd")
@@ -577,8 +578,8 @@ class HostInputFilter extends RefCounted:
 		if host == null:
 			return 0
 		var input_bytes := PackedByteArray()
-		var path := host.game_dir.path_join("system").path_join(filename)
-		if FileAccess.file_exists(path):
+		var path := host.find_loose_game_resource(filename)
+		if not path.is_empty():
 			var file_result: Dictionary = BoundedFileReader.read(path, MAX_INPUT_CONFIG_BYTES)
 			if not file_result.get("ok", false):
 				host.last_error = str(file_result.get("error", "无法读取输入过滤器。"))
@@ -957,8 +958,8 @@ class HostToneFilter extends RefCounted:
 		if host == null or filename.is_empty():
 			return 1
 		var data := PackedByteArray()
-		var local_path := host.game_dir.path_join("system").path_join(filename)
-		if FileAccess.file_exists(local_path):
+		var local_path := host.find_loose_game_resource(filename)
+		if not local_path.is_empty():
 			var file_result: Dictionary = BoundedFileReader.read(local_path, MAX_TONE_FILTER_BYTES)
 			if not file_result.get("ok", false):
 				host.last_error = str(file_result.get("error", "无法读取 tone filter。"))
@@ -4156,6 +4157,16 @@ func set_tone_filter(type_name: String) -> void:
 	emit_signal("tone_filter_updated", current_tone_filter)
 
 
+func find_loose_game_resource(filename: String) -> String:
+	var directory_file := GameResourcePath.child(game_dir, "system/" + filename)
+	if not directory_file.is_empty() and FileAccess.file_exists(directory_file):
+		return directory_file
+	var root_file := GameResourcePath.child(game_dir, filename)
+	if not root_file.is_empty() and FileAccess.file_exists(root_file):
+		return root_file
+	return ""
+
+
 func _init(p_game_dir: String = "") -> void:
 	game_dir = p_game_dir
 	if not game_dir.is_empty():
@@ -4422,7 +4433,7 @@ func is_file_existing(filename: String) -> bool:
 		return not read_save_snapshot(sp).is_empty()
 	if FileAccess.file_exists(sp) or (FileAccess.file_exists(sp + ".bak") and not read_save_snapshot(sp).is_empty()):
 		return true
-	if FileAccess.file_exists(game_dir.path_join(filename)) or FileAccess.file_exists(game_dir.path_join("system").path_join(filename)) or FileAccess.file_exists("user://".path_join(filename)):
+	if not find_loose_game_resource(filename).is_empty() or FileAccess.file_exists("user://".path_join(filename)):
 		return true
 	# File::IsExisting is routinely used for optional resources. A normal VFS
 	# miss is a false predicate, not a host failure; preserve any earlier error
@@ -5681,7 +5692,7 @@ func write_save_atomically(save_path: String, content: String) -> bool:
 func load_object_file(filename: String, target_obj: Variant, vm: RefCounted = null) -> bool:
 	var sp := get_save_path(filename)
 	var candidate_paths: Array[String] = [sp, sp + ".bak"]
-	if not FileAccess.file_exists(sp) and not FileAccess.file_exists(sp + ".bak"):
+	if not GameResourcePath.is_saf(game_dir) and not FileAccess.file_exists(sp) and not FileAccess.file_exists(sp + ".bak"):
 		for directory in [game_dir, game_dir.path_join("system")]:
 			if not game_dir.is_empty():
 				candidate_paths.append(directory.path_join(filename))

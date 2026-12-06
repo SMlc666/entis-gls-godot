@@ -5,8 +5,8 @@ Godot 上的 Cotopha/EntisGLS 兼容性移植原型。当前开发重点是 Linu
 ## 当前状态
 
 - **Linux**：已实现 NOA/VFS 读取、进程内 ERISAN/ERI/MIO 解码、CSX VM 与 ADV 播放器。原生扩展缺失或不支持输入时，Linux helper 提供有限回退。标题、设置、存档和鉴赏仍以 smoke test 覆盖的行为为准，不代表所有游戏流程已经完整复现。
-- **Android**：ARM64 预设生成不含游戏资源的 APK；在设备上通过系统文件选择器导入自己的游戏，完成后进入原版主菜单。发布验收以当前 APK 的真机测试为准。
-- **资源格式**：游戏资源不会被改写。桌面暂存与 Android 导入都只写入副本。
+- **Android**：ARM64 预设生成不含游戏资源的 APK；在设备上通过系统文件选择器授权，直接读取自己的原版目录并进入原版主菜单。发布验收以当前 APK 的真机测试为准。
+- **资源格式**：游戏资源不会被改写。桌面暂存只写入副本；Android 就地只读，不生成游戏副本。
 
 ## Linux 启动
 
@@ -60,7 +60,7 @@ sha256sum --check assets/STAGED_GAME_ASSETS.sha256
 
 ## Android 安装及导出
 
-请选择 [Android ARM64 预设](export_presets.cfg)。APK 不含原作；手机端选择已解压的目录，应用在私有目录完成导入，再进原版主菜单。请见 [Android 使用与验收说明](docs/android-porting.md)。
+请选择 [Android ARM64 预设](export_presets.cfg)。APK 不含原作；手机端选择已解压的目录，应用记住只读授权，从原目录启动原版主菜单。请见 [Android 使用与验收说明](docs/android-porting.md)。
 
 ## 原生 Codec 构建
 
