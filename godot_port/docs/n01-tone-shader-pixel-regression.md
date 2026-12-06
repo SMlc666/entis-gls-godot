@@ -2,9 +2,27 @@
 
 ## Implementation and evidence scope
 
-`godot_port/scripts/adv_player.gd`'s `TONE_SHADER_CODE` copies vertex-stage `COLOR` into a varying and assigns `tone(raw_texture) * canvas_color`. This keeps vertex tint and accumulated CanvasItem/self/ancestor modulation, including alpha, without multiplying the sampled texture twice. The separate dynamic effect shader still multiplies by fragment `COLOR`; task-127 established the extra-texture-factor concern but not enough evidence to change it.
+`godot_port/shaders/native_tone.gdshader` copies vertex-stage `COLOR` into a varying and assigns `tone(raw_texture) * canvas_color`. This keeps vertex tint and accumulated CanvasItem/self/ancestor modulation, including alpha, without multiplying the sampled texture twice. The separate `native_sprite_effect.gdshader` also applies vertex-stage modulation exactly once; earlier results below may refer to the pre-fix shader.
 
-`godot_port/tests/tone_shader_pixel_smoke.gd` renders only synthetic textures and samples actual SubViewport pixels. It covers tone with vertex/parent/child/self modulation, Tone+Alpha Mask, TileImage selection/scroll, parent-alpha fade, the production `HostToneFilter`-generated LUT through `TONE_SHADER_CODE`, and native `HostSprite` ShadingOff/ShadingLight through `_sync_host_sprite` and the production effect material. Shading additionally calls the in-process codec with a synthetic uniform 3×3 RGBA image and requires five preserved levels. These are project self-runtime regressions, not official EntisGLS parity. The test requires readable pixels and exits nonzero on null readback or mismatch. Cleanup clears test-held LUT and shading texture uniforms/references, drops generated sprite texture references, queues test Nodes for deletion, and drains three process frames on both success and failure before exit.
+`godot_port/tests/tone_shader_pixel_smoke.gd` renders only synthetic textures and samples actual SubViewport pixels. It covers tone with vertex/parent/child/self modulation, Tone+Alpha Mask, TileImage selection/scroll, parent-alpha fade, the production `HostToneFilter`-generated LUT through the shared Tone shader, and native `HostSprite` ShadingOff/ShadingLight through `_sync_host_sprite` and the production effect material. Shading additionally calls the in-process codec with a synthetic uniform 3×3 RGBA image and requires five preserved levels. These are project self-runtime regressions, not official EntisGLS parity. The test requires readable pixels and exits nonzero on null readback or mismatch. Cleanup clears test-held LUT and shading texture uniforms/references, drops generated sprite texture references, queues test Nodes for deletion, and drains three process frames on both success and failure before exit.
+
+## Production CG composition and cache regression
+
+The projection shares immutable Tone, sprite-effect and group-mask `Shader` resources. Each effectful surface still has its own `ShaderMaterial` and uniforms. This does not give the CPU readback renderer new shader capabilities.
+
+| Case | Verified contract |
+| --- | --- |
+| Active CG Tone + leaf Alpha Mask | HostWindow and the separate CG path use the same shader and sampling setup. Leaf alpha multiplies the post-Tone alpha. |
+| Active CG TileImage + Tone + leaf Alpha Mask | A one-pixel tile offset changes the source texel before the tone lookup. The mask uses surface UV, not tiled UV. |
+| Leaf mask removed | The tiled, toned texture is unchanged; stale mask alpha no longer applies. |
+| FilterLight, with a second FilterDark surface | The first surface retains the prior effect-only pixel value. Both surfaces use the same shader but independent uniform values and materials. |
+| ShadingOff/Light, then update the same ImageTexture | The generated levels change with the uploaded pixels. The old levels and reservation are retired immediately, and the next projection binds new levels. |
+
+The Linux pixel fixture uses a real RGBA8 framebuffer and separately bounds alpha and color error. It preserves the project’s existing separate-CG ordering when ownership moves to HostWindow. It does **not** prove original-game order for combinations with FilterWhite/Light/Black/Dark, RasterScroll, WaveCircle, Shading, MeshWarp, nor Android GPU parity. Those combinations are unchanged; require an original same-frame witness before changing their order. Group masking still composites the complete subtree in a separate pass. Native Shading budget retry remains per source; repeated same-ID uploads do not restart a pending refusal.
+
+### MeshWarp interpolation audit
+
+`sprite_effect_smoke.gd` checks the current port geometry for four poses at degrees 0, 42, 85, 86, 170, 171, 255, and 256, with UV and endpoints preserved. Integer keyframe selection and truncated 85-step intervals yield test expectations for the existing port, not evidence that the original uses those weights. A read-only exact-string census (ASCII and UTF-16LE) of the reference Windows executable (SHA-256 `dcfda53443f02fead45a1bee1ae6998e75c2f499cc046f76548dc85614bf4aaf`) and main CSX (`157be9eb39cdc2d3cb654096340ca686f4ef48ac7fd7a6255673ba5f0c79afb6`) found no `MeshWarp` or `SetMeshWarpEffect`, while finding `SetEffectParameter` and `TileImage` in both. The lack of same-name strings does not exclude a differently named native entry or dynamic input. The interpolation formula is unchanged; do not smooth it without a native witness.
 
 ## Expected values, geometry, and tolerances
 

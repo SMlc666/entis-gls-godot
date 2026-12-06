@@ -1,5 +1,6 @@
 extends SceneTree
 
+const Adv = preload("res://scripts/adv_player.gd")
 const CsxHostClass = preload("res://scripts/csx_host.gd")
 const CsxVMClass = preload("res://scripts/csx_vm.gd")
 
@@ -78,8 +79,48 @@ func _initialize() -> void:
 	if vm._dispatch_sprite_method(sprite, "SetMeshWarpEffect", [[], 0, 0, 0]) != 1:
 		_fail("SetMeshWarpEffect must report invalid dimensions as Entis Error 1")
 		return
-	print("PASS WaveCircle and TileImage native parameters and animeEffect timing")
+	if not _mesh_warp_interpolation(vm, sprite):
+		return
+	print("PASS WaveCircle, TileImage and MeshWarp port interpolation contract")
 	quit(0)
+
+
+# The authored original executable/CSX do not expose a MeshWarp witness.
+# Record the current renderer at both endpoints, multiple interior values
+# and the 3-interval integer boundaries without claiming original equivalence.
+func _mesh_warp_interpolation(vm: CsxVMClass, sprite: CsxHostClass.HostSprite) -> bool:
+	var player := Adv.new()
+	var image := Image.create(8, 8, false, Image.FORMAT_RGBA8)
+	sprite.texture = ImageTexture.create_from_image(image)
+	sprite.size = Vector2i(8, 8)
+	var frames: Array = []
+	for offset in [0, 16, 32, 48]:
+		frames.append_array([offset, 0, offset + 8, 0, offset, 8, offset + 8, 8])
+	var samples := {
+		0: 0.0, 42: 16.0 * 42.0 / 85.0,
+		85: 16.0, 86: 16.0 + 16.0 / 85.0,
+		170: 32.0, 171: 32.0 + 16.0 / 85.0,
+		255: 48.0, 256: 48.0,
+	}
+	var passed: bool = vm._dispatch_sprite_method(sprite, "SetMeshWarpEffect", [frames, 4, 1, 1]) == 0
+	if passed:
+		for degree: int in samples:
+			sprite.blending = degree
+			var mesh: ArrayMesh = player._build_native_mesh_warp(sprite)
+			if mesh == null or mesh.get_surface_count() != 1:
+				passed = false
+				break
+			var mesh_data: Array = mesh.surface_get_arrays(0)
+			var vertices: PackedVector3Array = mesh_data[Mesh.ARRAY_VERTEX]
+			var uv: PackedVector2Array = mesh_data[Mesh.ARRAY_TEX_UV]
+			if vertices.size() != 4 or uv.size() != 4 or not is_equal_approx(vertices[0].x, float(samples[degree])) or not uv[3].is_equal_approx(Vector2.ONE):
+				printerr("MeshWarp interpolation differs at degree ", degree, ": ", vertices, " / ", uv)
+				passed = false
+				break
+	player.free()
+	if not passed:
+		_fail("MeshWarp must preserve the witnessed port endpoints and integer interval behavior")
+	return passed
 
 
 func _fail(message: String) -> void:
