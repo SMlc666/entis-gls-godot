@@ -2555,10 +2555,7 @@ class HostSprite extends RefCounted:
 					child.host.flush_sprite_commands(child.get_instance_id())
 				child.parent_sprite.children.erase(child)
 			if child.root_window != null:
-				if child.host != null:
-					child.host.flush_sprite_commands(child.get_instance_id())
-				child.root_window.root_sprites.erase(child)
-				child.root_window = null
+				child.root_window.detach_sprite(child)
 			child.z_order = z
 			var item_id: String = child.btn_id if not child.btn_id.is_empty() else str(child.fields.get("form_item_id", ""))
 			var enabled_items: Dictionary = fields.get("item_enabled_status", {})
@@ -3178,9 +3175,20 @@ class HostWindow extends RefCounted:
 	var redraw_revision: int = 0
 	# Original Window keeps one visibility bit, separate from pointer input.
 	var cursor_visible: bool = false
-	var root_sprites: Array[HostSprite] = []
+	# CSX-owned sprites detach when the last script reference is released.
+	# Window attachment and focus are not additional CSX owners. Host-created
+	# internal roots without a CSX owner can explicitly be retained.
+	var _root_entries: Dictionary[int, Variant] = {}
+	var root_sprites: Array[HostSprite]:
+		get:
+			return _live_window_roots()
 	var fields: Dictionary = {}
-	var focused_sprite: HostSprite = null
+	var _focused_sprite_ref: WeakRef
+	var focused_sprite: HostSprite:
+		get:
+			return _focused_sprite_ref.get_ref() as HostSprite if _focused_sprite_ref != null else null
+		set(value):
+			_focused_sprite_ref = weakref(value) if value != null else null
 	var focused_path: String = ""
 
 	func _init(p_host: CsxHost) -> void:
@@ -3230,18 +3238,34 @@ class HostWindow extends RefCounted:
 			layer.omitted_features &= ~NativeBitmapCompositor.Omission.TEXT
 		return layer
 
-	func add_sprite(z: int, spr: Variant) -> void:
+	func _live_window_roots() -> Array[HostSprite]:
+		var result: Array[HostSprite] = []
+		var retired: Array[int] = []
+		for id: int in _root_entries:
+			var entry: Variant = _root_entries[id]
+			var sprite := (entry.get_ref() if entry is WeakRef else entry) as HostSprite
+			if sprite != null:
+				result.append(sprite)
+			else:
+				retired.append(id)
+		for id: int in retired:
+			_root_entries.erase(id)
+			if host != null:
+				host.flush_sprite_commands(id)
+		return result
+
+	func has_sprite_attachment(spr: HostSprite) -> bool:
+		return spr != null and _root_entries.has(spr.get_instance_id()) and spr.root_window == self
+
+	func add_sprite(z: int, spr: Variant, retain: bool = true) -> void:
 		if spr is HostSprite:
-			if spr.root_window != null and spr.root_window != self and spr.host != null:
-				spr.host.flush_sprite_commands(spr.get_instance_id())
 			if spr.parent_sprite != null:
-				spr.parent_sprite.children.erase(spr)
-				spr.parent_sprite = null
+				spr.parent_sprite.detach_sprite(spr)
 			if spr.root_window != null and spr.root_window != self:
-				spr.root_window.root_sprites.erase(spr)
+				spr.root_window.detach_sprite(spr)
 			spr.z_order = z
-			if not root_sprites.has(spr):
-				root_sprites.append(spr)
+			# Assigning an existing Dictionary key preserves attachment order.
+			_root_entries[spr.get_instance_id()] = spr if retain else weakref(spr)
 			spr.root_window = self
 
 	func detach_sprite(spr: Variant) -> void:
@@ -3250,7 +3274,7 @@ class HostWindow extends RefCounted:
 				host.flush_sprite_commands(spr.get_instance_id())
 			if _contains_focused_sprite(spr):
 				set_focus("")
-			root_sprites.erase(spr)
+			_root_entries.erase(spr.get_instance_id())
 			if spr.root_window == self:
 				spr.root_window = null
 
@@ -3268,7 +3292,7 @@ class HostWindow extends RefCounted:
 		for sprite: HostSprite in root_sprites:
 			if sprite.root_window == self:
 				sprite.root_window = null
-		root_sprites.clear()
+		_root_entries.clear()
 		set_focus("")
 
 	func set_focus(path: String) -> int:
@@ -3305,6 +3329,8 @@ class HostWindow extends RefCounted:
 			target.has_window_focus = true
 
 	func get_focus() -> String:
+		if focused_sprite == null:
+			focused_path = ""
 		return focused_path
 
 	func focus_sprite(sprite: HostSprite) -> void:

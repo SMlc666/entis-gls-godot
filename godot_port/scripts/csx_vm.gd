@@ -432,7 +432,7 @@ func _detach_runtime_value(value: Variant, visited: Array[Variant]) -> void:
 		_detach_runtime_value(window.fields, visited)
 		_detach_runtime_value(window.root_sprites, visited)
 		window.fields.clear()
-		window.root_sprites.clear()
+		window.detach_all_sprites()
 		window.focused_sprite = null
 		window.host = null
 	elif value is CsxHostClass.HostResourceManager:
@@ -2959,7 +2959,7 @@ func _defer_window_detach(window: CsxHostClass.HostWindow, value: Variant) -> bo
 	var sprite := value as CsxHostClass.HostSprite if value is CsxHostClass.HostSprite else null
 	var frame := call_stack.back() as StackFrame
 	if (
-		sprite == null or sprite.root_window != window or not window.root_sprites.has(sprite)
+		sprite == null or sprite.root_window != window or not window.has_sprite_attachment(sprite)
 		or not _allows_deferred_window_detach(frame, sprite)
 		or not _has_live_activation(sprite) or sprite.activation_action_type != 0
 		or not sprite.activation_fade_enabled or sprite.activation_end_alpha != 256
@@ -3041,7 +3041,7 @@ func _dispatch_window_method(win: CsxHostClass.HostWindow, method: String, args:
 			return win.set_focus("")
 		"AddSprite":
 			if args.size() >= 2:
-				win.add_sprite(_to_int(args[0]), args[1])
+				win.add_sprite(_to_int(args[0]), args[1], false)
 			return 0
 		"DetachSprite":
 			if args.size() > 0 and not _defer_window_detach(win, args[0]):

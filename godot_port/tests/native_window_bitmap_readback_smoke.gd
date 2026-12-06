@@ -24,7 +24,7 @@ func _initialize() -> void:
 	hidden.transparency = 256
 	window.add_sprite(-100, hidden)
 	var stale := _sprite(host, Vector2i(6, 4), Color.LIME)
-	window.root_sprites.append(stale) # stale, no longer actually owned
+	window._root_entries[stale.get_instance_id()] = weakref(stale) # stale, no longer actually owned
 	var readback := window.readback_bitmap()
 	_expect(readback.status == Bitmap.Status.OK and readback.image != null, "window surface captured")
 	if readback.image != null:
@@ -45,7 +45,7 @@ func _initialize() -> void:
 	window.detach_sprite(red)
 	window.detach_sprite(text)
 	window.detach_sprite(hidden)
-	window.root_sprites.clear()
+	window.detach_all_sprites()
 	host.shutdown_runtime()
 	if not failed:
 		print("PASS native Window DrawImage surface, transforms, omissions, limits")

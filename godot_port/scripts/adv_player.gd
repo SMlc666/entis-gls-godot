@@ -4097,8 +4097,8 @@ func _sync_host_sprite_surface(wrapper: Control, sprite: CsxHostClass.HostSprite
 			button.stretch_mode = TextureButton.STRETCH_SCALE
 			button.focus_mode = Control.FOCUS_ALL
 			button.mouse_default_cursor_shape = Control.CURSOR_POINTING_HAND
-			button.pressed.connect(_on_host_sprite_button_pressed.bind(sprite))
-			button.focus_entered.connect(_on_host_sprite_focus_entered.bind(sprite))
+			button.pressed.connect(_on_host_sprite_button_ref_pressed.bind(button.sprite_ref))
+			button.focus_entered.connect(_on_host_sprite_focus_ref_entered.bind(button.sprite_ref))
 			surface = button
 		&"scroll_horz", &"scroll_vert":
 			var scroll: Slider = VSlider.new() if kind == &"scroll_vert" else HSlider.new()
@@ -4106,8 +4106,9 @@ func _sync_host_sprite_surface(wrapper: Control, sprite: CsxHostClass.HostSprite
 			scroll.step = 1.0
 			scroll.focus_mode = Control.FOCUS_ALL
 			scroll.mouse_filter = Control.MOUSE_FILTER_STOP
-			scroll.value_changed.connect(_on_native_scroll_changed.bind(sprite))
-			scroll.focus_entered.connect(_on_host_sprite_focus_entered.bind(sprite))
+			var sprite_ref: WeakRef = weakref(sprite)
+			scroll.value_changed.connect(_on_native_scroll_ref_changed.bind(sprite_ref))
+			scroll.focus_entered.connect(_on_host_sprite_focus_ref_entered.bind(sprite_ref))
 			scroll.drag_started.connect(func(): scroll.set_meta("native_drag_active", true))
 			scroll.drag_ended.connect(func(_changed: bool): scroll.set_meta("native_drag_active", false))
 			var scroll_art := NativeScrollView.new()
@@ -4211,6 +4212,26 @@ func _build_native_mesh_warp(sprite: CsxHostClass.HostSprite) -> ArrayMesh:
 	var mesh := ArrayMesh.new()
 	mesh.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, arrays)
 	return mesh
+
+
+# Display controls observe a source owned by CSX or by an authored host
+# surface. Their signal connections must not keep a retired sprite alive.
+func _on_native_scroll_ref_changed(value: float, sprite_ref: WeakRef) -> void:
+	var sprite := sprite_ref.get_ref() as CsxHostClass.HostSprite
+	if sprite != null:
+		_on_native_scroll_changed(value, sprite)
+
+
+func _on_host_sprite_focus_ref_entered(sprite_ref: WeakRef) -> void:
+	var sprite := sprite_ref.get_ref() as CsxHostClass.HostSprite
+	if sprite != null:
+		_on_host_sprite_focus_entered(sprite)
+
+
+func _on_host_sprite_button_ref_pressed(sprite_ref: WeakRef) -> void:
+	var sprite := sprite_ref.get_ref() as CsxHostClass.HostSprite
+	if sprite != null:
+		_on_host_sprite_button_pressed(sprite)
 
 
 func _on_native_scroll_changed(value: float, sprite: CsxHostClass.HostSprite) -> void:

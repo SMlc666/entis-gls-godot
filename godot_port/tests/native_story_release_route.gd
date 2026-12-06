@@ -4,6 +4,7 @@ extends "res://tests/native_story_save_cross_process_smoke.gd"
 const CHECKPOINT_WAITS := 210
 const FRAME_LIMIT := 180000
 const ADVANCE_MS := 50
+const RenderProfile = preload("res://tests/render_profile_samples.gd")
 
 var clock_us := 1_000_000
 var waits := 0
@@ -13,6 +14,10 @@ var scenes: Array[String] = []
 var choice_latched := false
 var milestone: Dictionary = {}
 var movie_latched := false
+var profile_route := OS.get_environment("Y2K_RENDER_ROUTE_PROFILE") == "1"
+var runtime_frames := RenderProfile.new()
+var movie_frames := RenderProfile.new()
+var other_frames := RenderProfile.new()
 
 
 func _run_original_story_save_ui() -> void:
@@ -106,8 +111,13 @@ func _drive(player: Node, stop_for_save: bool) -> Dictionary:
 	var start_waits := waits
 	var seen_story := not bool(player.is_title_mode)
 	for frame in range(FRAME_LIMIT):
+		var movie_was_active: bool = player.mei_movie_active
 		_tick(player)
-		if frame % 16 == 0:
+		if movie_was_active or player.mei_movie_active:
+			# Native-only MEI uses consumed PCM as its clock. The Dummy
+			# driver still needs wall time to consume registered samples.
+			await create_timer(0.01, true, false, true).timeout
+		elif frame % 16 == 0:
 			await process_frame
 		if frame % 2000 == 0:
 			print("ROUTE_TICK frames=%d waits=%d choices=%d ip=0x%X waiting=%s stack=%s" % [frame, waits, choices, player.vm.ip, player.host.is_waiting_input, _stack(player.vm.call_stack)])
@@ -176,18 +186,40 @@ func _drive(player: Node, stop_for_save: bool) -> Dictionary:
 
 func _tick(player: Node) -> void:
 	clock_us += ADVANCE_MS * 1000
-	# For isolation the route gate uses the video frame clock in a Dummy
-	# audio run, not realtime speaker playback. Every movie still advances
-	# via the ordinary decoder and natural end condition.
+	# Do not stop the production PCM player. Dummy is the output driver,
+	# not a substitute clock; the ordinary mixer/decoder must reach EOF.
 	if player.mei_movie_active:
 		if not movie_latched:
-			print("ROUTE_MOVIE exact_frame_decode=true dummy_audio_clock=true")
+			print("ROUTE_MOVIE exact_frame_decode=true consumed_pcm_clock=dummy_driver")
 		movie_latched = true
-		if player.mei_audio_player != null and player.mei_audio_player.playing:
-			player.mei_audio_player.stop()
 	else:
 		movie_latched = false
+	if not profile_route:
+		player.run_runtime_frame(float(ADVANCE_MS) / 1000.0, clock_us)
+		return
+	var started := Time.get_ticks_usec()
 	player.run_runtime_frame(float(ADVANCE_MS) / 1000.0, clock_us)
+	var elapsed := Time.get_ticks_usec() - started
+	runtime_frames.record(elapsed)
+	(movie_frames if movie_latched else other_frames).record(elapsed)
+
+
+func _finish(exit_code: int) -> void:
+	if profile_route:
+		print("ROUTE_FRAME_PROFILE ", JSON.stringify({
+			"schema": 1,
+			"stage": str(OS.get_cmdline_user_args()[0]),
+			"route_exit": exit_code,
+			"clock_step_ms": ADVANCE_MS,
+			"waits": waits,
+			"choices": choices,
+			"scenes": scenes,
+			"display_server": DisplayServer.get_name(),
+			"runtime_cpu_ticks": runtime_frames.summary(),
+			"movie_cpu_ticks": movie_frames.summary(),
+			"other_cpu_ticks": other_frames.summary(),
+		}))
+	await super._finish(exit_code)
 
 
 func _press_named(player: Node, id: String) -> bool:
