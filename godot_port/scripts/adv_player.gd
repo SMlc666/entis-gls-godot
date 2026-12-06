@@ -2,6 +2,7 @@ extends Control
 
 const NativeCanvasLayout = preload("res://scripts/native_canvas_layout.gd")
 const NativeRenderGeometry = preload("res://scripts/native_render_geometry.gd")
+const NativeAffineControl = preload("res://scripts/native_affine_control.gd")
 const NativeUiModal = preload("res://scripts/native_ui_modal.gd")
 const NativeRuntimeKernel = preload("res://scripts/native_runtime_kernel.gd")
 const NativeBitmapCompositor = preload("res://scripts/native_bitmap_compositor.gd")
@@ -13,6 +14,10 @@ const NativeScrollView = preload("res://scripts/native_scroll_view.gd")
 const NativeGroupMask = preload("res://scripts/native_group_mask.gd")
 const NATIVE_TONE_SHADER: Shader = preload("res://shaders/native_tone.gdshader")
 const NATIVE_SPRITE_EFFECT_SHADER: Shader = preload("res://shaders/native_sprite_effect.gdshader")
+const NATIVE_SPRITE_EFFECTS := {
+	"TileImage": 1, "FilterWhite": 2, "FilterLight": 3, "FilterBlack": 4, "FilterDark": 5,
+	"RasterScroll": 6, "WaveCircle": 7, "ShadingOff": 8, "ShadingLight": 9,
+}
 const NativeButtonView = preload("res://scripts/native_button_view.gd")
 const NativeTextStyle = preload("res://scripts/native_text_style.gd")
 const NativeMessageFadeEffect = preload("res://scripts/native_message_fade_effect.gd")
@@ -109,11 +114,16 @@ var _modal_focus_stack: Array[Dictionary] = []
 var _last_projected_native_focus: WeakRef
 var _projected_redraw_window_revision: int = -1
 var _projected_redraw_host_revision: int = -1
+# null outside synchronous projection, 0 when that projection has no CG.
+# Snapshot only identity; do not pin a CSX-authored sprite across frames.
+var _projecting_cg_identity: Variant = null
 
 # Temporary nil reference for the independently retired Save/Load overlay.
 
 # Tone Filter Shader
 var tone_material: ShaderMaterial
+var _cg_coverage_lut: WeakRef
+var _cg_coverage_preserves_opaque := false
 
 # Video Player
 # FileAccess owns virtual/PCK overlay semantics. One detached task holds
@@ -907,19 +917,26 @@ func _update_bustups(project_sprite_views: bool = true) -> void:
 	if not (adv is CsxVMReader.CsxInstance):
 		return
 	var base_sprite: Variant = adv.get_field("sprAdvBase")
-	_sync_adv_cg_sprite(adv.get_field("sprCg"))
 	# Adv/HostWindow share tone data. Synchronize this before HostWindow
 	# draws so the exact owner still receives the current material parameters.
 	var active_tone_filter: CsxHostClass.HostToneFilter = base_sprite.tone_filter if base_sprite is CsxHostClass.HostSprite else null
 	if tone_material != null and active_tone_filter != null:
-		tone_material.set_shader_parameter("tone_lut", active_tone_filter.get_tone_texture())
+		var lut := active_tone_filter.get_tone_texture()
+		if _cg_coverage_lut == null or _cg_coverage_lut.get_ref() != lut:
+			_cg_coverage_lut = weakref(lut)
+		_cg_coverage_preserves_opaque = active_tone_filter.tone_texture_opaque_endpoint
+		tone_material.set_shader_parameter("tone_lut", lut)
 		tone_material.set_shader_parameter("tone_flags", active_tone_filter.tone_flags)
 		tone_material.set_shader_parameter("use_tone_lut", true)
 	elif tone_material != null:
+		_cg_coverage_lut = null
 		tone_material.set_shader_parameter("use_tone_lut", false)
 		tone_material.set_shader_parameter("tone_lut", null)
 	if project_sprite_views:
+		_sync_adv_cg_sprite(adv.get_field("sprCg"))
 		_sync_bustup_sprite_views(adv)
+	# The runtime's pre-VM call only prepares tone inputs. The authored window
+	# and all fallback views publish together from the completed VM batch.
 
 
 func _sync_bustup_sprite_views(adv: CsxVMReader.CsxInstance, projected_sprites: Variant = null) -> void:
@@ -930,8 +947,7 @@ func _sync_bustup_sprite_views(adv: CsxVMReader.CsxInstance, projected_sprites: 
 		var view: TextureRect = bustup_rects[i]
 		var source: Variant = sprites[i] if sprites is Array and i < sprites.size() else null
 		var needs_fallback := false
-		if (source is CsxHostClass.HostSprite and source.is_visible and source.texture != null
-			and NativeRenderGeometry.can_project_sprite(source.magnification, source.rotation_degrees)):
+		if source is CsxHostClass.HostSprite and source.is_visible and source.texture != null:
 			if projected_sprites is Dictionary:
 				needs_fallback = not projected_sprites.has(source.get_instance_id())
 			else:
@@ -945,35 +961,43 @@ func _sync_bustup_sprite_views(adv: CsxVMReader.CsxInstance, projected_sprites: 
 		if not viewport_applied:
 			_sync_bustup_container_transform(adv.get_field("sprAdvBase"))
 			viewport_applied = true
+		var tex_w: int = source.texture.get_width()
+		var tex_h: int = source.texture.get_height()
+		var legacy_offset := Vector2.ZERO
+		if source.rev_center == Vector2i.ZERO and NativeRenderGeometry.normalized_crossing(source.get_crossing_angle()) == 90.0:
+			legacy_offset = Vector2(-float(tex_w) / 2.0, -float(tex_h))
+		if not _apply_affine_sprite_control(view, source, legacy_offset):
+			view.hide()
+			view.texture = null
+			continue
 		view.show()
 		if view.texture != source.texture:
 			view.texture = source.texture
-		var tex_w: int = source.texture.get_width()
-		var tex_h: int = source.texture.get_height()
 		view.size = Vector2(tex_w, tex_h)
-		var origin_x: float = source.rev_center.x if source.rev_center != Vector2i.ZERO else tex_w / 2.0
-		var origin_y: float = source.rev_center.y if source.rev_center != Vector2i.ZERO else float(tex_h)
-		view.position = Vector2(source.position.x - origin_x, source.position.y - origin_y)
-		view.pivot_offset = Vector2(source.rev_center)
-		view.scale = source.magnification
-		view.rotation_degrees = source.rotation_degrees
 		view.modulate.a = 1.0 - (float(source.transparency) / 256.0)
 
 
 func _sync_bustup_container_transform(base_sprite: Variant) -> void:
-	var viewport_size := get_viewport_rect().size
-	var layout := NativeCanvasLayout.fit(viewport_size)
-	var logical_scale := layout.x.x
-	bustup_container.position = layout.origin
-	bustup_container.scale = Vector2.ONE * logical_scale
+	var layout := NativeCanvasLayout.fit(get_viewport_rect().size)
+	var placement := layout
+	var scale := Vector2.ONE * layout.x.x
+	var pivot := Vector2.ZERO
+	var crossing := 90.0
+	var rotation := 0.0
+	bustup_container.modulate.a = 1.0
 	if base_sprite is CsxHostClass.HostSprite:
-		bustup_container.position += Vector2(base_sprite.position - base_sprite.rev_center) * logical_scale
-		bustup_container.pivot_offset = Vector2(base_sprite.rev_center)
-		bustup_container.scale *= base_sprite.magnification
+		crossing = base_sprite.get_crossing_angle()
+		pivot = Vector2(base_sprite.rev_center)
+		scale *= base_sprite.magnification
+		if NativeRenderGeometry.normalized_crossing(crossing) == 90.0:
+			# Retain the pre-existing orthogonal detached-bustup placement.
+			placement = layout * NativeRenderGeometry.sprite_transform(base_sprite.position,
+				base_sprite.rev_center, base_sprite.magnification, rotation, crossing)
+		else:
+			rotation = base_sprite.rotation_degrees
+			placement = layout * base_sprite.get_sprite_local_transform()
 		bustup_container.modulate.a = 1.0 - clampf(float(base_sprite.transparency) / 256.0, 0.0, 1.0)
-	else:
-		bustup_container.pivot_offset = Vector2.ZERO
-		bustup_container.modulate.a = 1.0
+	bustup_container.visible = NativeAffineControl.apply(bustup_container, placement, rotation, scale, pivot, crossing)
 
 
 func _host_window_contains_sprite(target: CsxHostClass.HostSprite) -> bool:
@@ -1020,9 +1044,6 @@ func _sync_adv_temp_sprites(adv: CsxVMReader.CsxInstance, projected_sprites: Var
 		for sprite: CsxHostClass.HostSprite in sprites:
 			var id := sprite.get_instance_id()
 			seen[id] = true
-			if not NativeRenderGeometry.can_project_sprite(sprite.magnification, sprite.rotation_degrees):
-				_release_adv_temp_renderer_entry(id)
-				continue
 			# HostWindow is the sole renderer when the original tree owns this
 			# sprite. Keep this fallback only for sprites outside that tree.
 			if not is_title_mode:
@@ -1039,14 +1060,13 @@ func _sync_adv_temp_sprites(adv: CsxVMReader.CsxInstance, projected_sprites: Var
 				node.mouse_filter = Control.MOUSE_FILTER_IGNORE
 				adv_temp_canvas.add_child(node)
 				adv_temp_controls[id] = node
+			if not _apply_affine_sprite_control(node, sprite):
+				_release_adv_temp_renderer_entry(id)
+				continue
 			node.texture = sprite.texture
 			node.visible = sprite.is_visible and sprite.texture != null
 			var render_size := sprite.get_render_size()
 			node.size = Vector2(render_size) if render_size.x > 0 and render_size.y > 0 else Vector2(sprite.size)
-			node.position = Vector2(sprite.position - sprite.rev_center)
-			node.pivot_offset = Vector2(sprite.rev_center)
-			node.scale = sprite.magnification
-			node.rotation_degrees = sprite.rotation_degrees
 			node.modulate.a = 1.0 - clampf(float(sprite.transparency) / 256.0, 0.0, 1.0)
 			node.z_index = clampi(sprite.z_order, RenderingServer.CANVAS_ITEM_Z_MIN, RenderingServer.CANVAS_ITEM_Z_MAX)
 			var material: ShaderMaterial = adv_temp_materials.get(id, null)
@@ -1082,11 +1102,12 @@ func _release_adv_temp_renderer_node(node_value: Variant) -> void:
 	node.visible = false
 	node.texture = null
 	node.material = null
-	var parent := node.get_parent()
+	var outer := NativeAffineControl.carrier(node)
+	var parent := outer.get_parent()
 	if parent != null:
-		parent.remove_child(node)
-	if not node.is_queued_for_deletion():
-		node.queue_free()
+		parent.remove_child(outer)
+	if not outer.is_queued_for_deletion():
+		outer.queue_free()
 
 
 func _release_adv_temp_renderer_material(material_value: Variant) -> void:
@@ -1101,46 +1122,46 @@ func _release_adv_temp_renderer_material(material_value: Variant) -> void:
 	material.set_shader_parameter("sprite_scroll_uv", Vector2.ZERO)
 
 
-func _sync_adv_cg_sprite(sprite: Variant) -> void:
+func _sync_adv_cg_sprite(sprite: Variant, projected_sprites: Variant = null) -> void:
 	if adv_cg_layer == null or adv_cg_canvas == null or adv_cg_rect == null:
 		return
-	var viewport_size := get_viewport_rect().size
-	var layout := NativeCanvasLayout.fit(viewport_size)
+	var native_sprite: CsxHostClass.HostSprite = sprite as CsxHostClass.HostSprite
+	var visible_sprite := native_sprite != null and native_sprite.is_visible and native_sprite.texture != null
+	var effect_type := str(native_sprite.fields.get("effect_type", "")) if native_sprite != null else ""
+	var raster_width := maxi(0, int(native_sprite.fields.get("effect_shaking_width", 0))) if effect_type == "RasterScroll" else 0
+	if (is_title_mode or not visible_sprite or _host_window_wrapper_renders_sprite(native_sprite, projected_sprites)
+		or not _apply_affine_sprite_control(adv_cg_rect, native_sprite, Vector2(-raster_width, 0))):
+		# HostWindow is authoritative; never update an inactive fallback.
+		if adv_cg_layer.visible or adv_cg_rect.texture != null or adv_cg_rect.material != null or adv_cg_material != null:
+			adv_cg_layer.hide()
+			_release_adv_cg_renderer_refs()
+		return
+	var layout := NativeCanvasLayout.fit(get_viewport_rect().size)
 	adv_cg_canvas.scale = Vector2.ONE * layout.x.x
 	adv_cg_canvas.position = layout.origin
-	var native_sprite: CsxHostClass.HostSprite = sprite as CsxHostClass.HostSprite
-	var visible_sprite := (native_sprite != null and native_sprite.is_visible and native_sprite.texture != null
-		and NativeRenderGeometry.can_project_sprite(native_sprite.magnification, native_sprite.rotation_degrees))
-	if is_title_mode or not visible_sprite:
-		adv_cg_layer.visible = false
-		_release_adv_cg_renderer_refs()
-		return
 	var render_size: Vector2i = native_sprite.get_render_size()
 	adv_cg_rect.size = Vector2(render_size) if render_size.x > 0 and render_size.y > 0 else Vector2(native_sprite.size)
-	adv_cg_rect.position = Vector2(native_sprite.position - native_sprite.rev_center)
-	adv_cg_rect.pivot_offset = Vector2(native_sprite.rev_center)
-	adv_cg_rect.scale = native_sprite.magnification
-	adv_cg_rect.rotation_degrees = native_sprite.rotation_degrees
 	adv_cg_rect.modulate.a = 1.0 - clampf(float(native_sprite.transparency) / 256.0, 0.0, 1.0)
-	if _host_window_wrapper_renders_sprite(native_sprite):
-		# The active HostWindow wrapper owns this exact sprite. The Adv CG surface is
-		# only a fallback for states that are not projected through that tree.
-		adv_cg_layer.visible = false
-		_release_adv_cg_renderer_refs()
-		return
 	adv_cg_layer.visible = true
 	adv_cg_rect.texture = native_sprite.texture
-	if adv_cg_material == null:
-		adv_cg_material = ShaderMaterial.new()
-		adv_cg_material.shader = tone_material.shader if tone_material != null else null
-	adv_cg_rect.material = adv_cg_material
-	if tone_material != null:
-		for parameter: String in ["filter_mode", "intensity", "use_tone_lut", "tone_flags"]:
-			adv_cg_material.set_shader_parameter(parameter, tone_material.get_shader_parameter(parameter))
-		var tone_lut: Variant = tone_material.get_shader_parameter("tone_lut") if (tone_material.get_shader_parameter("use_tone_lut") == true) else null
-		adv_cg_material.set_shader_parameter("tone_lut", tone_lut)
 	var active_mask: bool = native_sprite.alpha_texture != null and native_sprite.alpha_range > 0 and native_sprite.alpha_range < 256
-	_sync_cg_tone_sampling(adv_cg_material, native_sprite, active_mask)
+	var effect_mode := int(NATIVE_SPRITE_EFFECTS.get(effect_type, 0))
+	if effect_mode > 1:
+		# Use the same offset in the same coordinate space as HostWindow.
+		if raster_width > 0:
+			adv_cg_rect.size.x += raster_width * 2
+		if adv_cg_material != null and adv_cg_material.shader == NATIVE_TONE_SHADER:
+			_clear_shader_material_texture_refs(adv_cg_material)
+		adv_cg_material = _sync_native_sprite_effect(adv_cg_rect, native_sprite, effect_mode,
+			active_mask, _has_cg_tone())
+	else:
+		_clear_host_native_effect_material_cache(adv_cg_rect)
+		if adv_cg_material == null or adv_cg_material.shader != NATIVE_TONE_SHADER:
+			adv_cg_material = ShaderMaterial.new()
+			adv_cg_material.shader = NATIVE_TONE_SHADER
+		_sync_tone_parameters(adv_cg_material, _has_cg_tone())
+		_sync_cg_tone_sampling(adv_cg_material, native_sprite, active_mask)
+		adv_cg_rect.material = adv_cg_material
 
 
 func _sync_cg_tone_sampling(material: ShaderMaterial, sprite: CsxHostClass.HostSprite, leaf_mask: bool) -> void:
@@ -1161,12 +1182,9 @@ func _release_adv_cg_renderer_refs() -> void:
 	if adv_cg_rect != null and is_instance_valid(adv_cg_rect):
 		adv_cg_rect.texture = null
 		adv_cg_rect.material = null
+		_clear_host_native_effect_material_cache(adv_cg_rect)
 	if adv_cg_material != null:
-		adv_cg_material.set_shader_parameter("tone_lut", null)
-		adv_cg_material.set_shader_parameter("alpha_mask_texture", null)
-		adv_cg_material.set_shader_parameter("use_tone_lut", false)
-		adv_cg_material.set_shader_parameter("alpha_mask_ready", false)
-		adv_cg_material.set_shader_parameter("sprite_tile_image", false)
+		_clear_shader_material_texture_refs(adv_cg_material)
 		adv_cg_material = null
 
 
@@ -3127,17 +3145,31 @@ func _sync_host_window_canvas() -> bool:
 	var restore_focus := _track_native_modal_focus(window, modal_frames)
 	var native_surface_has_input := _native_window_ready_for_input(window)
 	var front_modal: Variant = modal_frames.back() if not modal_frames.is_empty() else null
-	_sync_host_sprite_children(window.root_sprites, host_window_canvas, seen, filter_title_depth, native_surface_has_input, vm.native_modal_surfaces(front_modal), false, native_surface_has_input, front_modal)
-	var has_story_tree := not is_title_mode and not window.root_sprites.is_empty()
+	# Resolve weak roots once for this synchronous publish; never cache owning
+	# references to authored sprites across frames.
+	var live_roots := window.root_sprites
+	var prior_cg_identity: Variant = _projecting_cg_identity
+	_projecting_cg_identity = 0
+	var adv: Variant = vm.globals_by_name.get("adv", null)
+	if adv is CsxVMReader.CsxInstance:
+		var cg: Variant = adv.get_field("sprCg")
+		if cg is CsxHostClass.HostSprite:
+			_projecting_cg_identity = cg.get_instance_id()
+	_sync_host_sprite_children(live_roots, host_window_canvas, seen, filter_title_depth, native_surface_has_input, vm.native_modal_surfaces(front_modal), false, native_surface_has_input, front_modal)
+	_projecting_cg_identity = prior_cg_identity
+	var has_story_tree := not is_title_mode and not live_roots.is_empty()
 	_set_story_window_compositor_active(has_story_tree)
 	if not is_title_mode:
 		host_window_layer.visible = has_story_tree
 	_sync_host_window_focus(window, seen, restore_focus)
-	_remove_stale_host_sprite_wrappers(seen)
+	# Every visited ID is also a wrapper-map key. Equal cardinality proves
+	# no stale entries after this traversal, not after an arbitrary update.
+	if host_sprite_controls.size() != seen.size():
+		_remove_stale_host_sprite_wrappers(seen)
 	# Reconcile fallback owners against this projection, including mutations
 	# made during a VM batch. Outgoing wrappers have already retired.
 	_sync_current_adv_surfaces(seen)
-	_sync_story_background_visibility()
+	_sync_story_background_visibility(live_roots)
 	return true
 
 
@@ -3207,15 +3239,15 @@ func _remove_stale_host_sprite_wrappers(seen: Dictionary) -> void:
 	for instance_id in host_sprite_controls.keys():
 		if seen.has(instance_id):
 			continue
-		var stale_node: Node = host_sprite_controls[instance_id]
+		var stale_node: Control = host_sprite_controls[instance_id]
 		if is_instance_valid(stale_node):
-			if stale_node is CanvasItem:
-				(stale_node as CanvasItem).visible = false
+			var outer := NativeAffineControl.carrier(stale_node)
+			outer.hide()
 			_release_host_sprite_renderer_refs(stale_node)
-			var stale_parent := stale_node.get_parent()
+			var stale_parent := outer.get_parent()
 			if stale_parent != null:
-				stale_parent.remove_child(stale_node)
-			stale_node.queue_free()
+				stale_parent.remove_child(outer)
+			outer.queue_free()
 		host_sprite_controls.erase(instance_id)
 
 
@@ -3234,6 +3266,9 @@ func _release_host_sprite_renderer_refs(node: Node) -> void:
 		native_mesh.visible = false
 		native_mesh.texture = null
 		native_mesh.mesh = null
+		if native_mesh.material is ShaderMaterial:
+			_clear_shader_material_texture_refs(native_mesh.material)
+		native_mesh.material = null
 	elif node is TextureButton and node.name == "NativeButton":
 		var native_button := node as TextureButton
 		native_button.visible = false
@@ -3423,6 +3458,8 @@ func _clear_host_native_cg_tone_material(native_texture: TextureRect) -> void:
 
 
 func _is_current_adv_cg_sprite(sprite: CsxHostClass.HostSprite) -> bool:
+	if _projecting_cg_identity != null:
+		return _projecting_cg_identity == sprite.get_instance_id()
 	if vm == null:
 		return false
 	var adv: Variant = vm.globals_by_name.get("adv", null)
@@ -3431,35 +3468,95 @@ func _is_current_adv_cg_sprite(sprite: CsxHostClass.HostSprite) -> bool:
 	return adv.get_field("sprCg") == sprite
 
 
-func _host_native_cg_tone_active(sprite: CsxHostClass.HostSprite) -> bool:
-	if tone_material == null or tone_material.shader == null or not _is_current_adv_cg_sprite(sprite):
+func _has_cg_tone() -> bool:
+	if tone_material == null or tone_material.shader == null:
 		return false
 	var mode: Variant = tone_material.get_shader_parameter("filter_mode")
 	return tone_material.get_shader_parameter("use_tone_lut") == true or ((mode is int or mode is float) and int(mode) != 0)
 
 
+func _sync_tone_parameters(material: ShaderMaterial, active: bool) -> void:
+	var use_tone_lut: bool = active and tone_material.get_shader_parameter("use_tone_lut") == true
+	material.set_shader_parameter("filter_mode", tone_material.get_shader_parameter("filter_mode") if active else 0)
+	material.set_shader_parameter("intensity", tone_material.get_shader_parameter("intensity") if active else 1.0)
+	material.set_shader_parameter("use_tone_lut", use_tone_lut)
+	material.set_shader_parameter("tone_flags", tone_material.get_shader_parameter("tone_flags") if active else 0)
+	material.set_shader_parameter("tone_lut", tone_material.get_shader_parameter("tone_lut") if use_tone_lut else null)
+
+
 func _sync_host_native_cg_tone_material(native_texture: TextureRect, sprite: CsxHostClass.HostSprite, leaf_mask: bool) -> void:
-	var use_tone_lut: bool = (tone_material.get_shader_parameter("use_tone_lut") == true)
-	var tone_variant: Variant = native_texture.get_meta("native_cg_tone_material") if native_texture.has_meta("native_cg_tone_material") else null
-	var cg_tone_material: ShaderMaterial = tone_variant as ShaderMaterial if tone_variant is ShaderMaterial else null
+	var cg_tone_material := native_texture.get_meta("native_cg_tone_material") as ShaderMaterial if native_texture.has_meta("native_cg_tone_material") else null
 	if cg_tone_material == null:
 		cg_tone_material = ShaderMaterial.new()
 		cg_tone_material.shader = NATIVE_TONE_SHADER
 		native_texture.set_meta("native_cg_tone_material", cg_tone_material)
-	for parameter in ["filter_mode", "intensity", "use_tone_lut", "tone_flags"]:
-		cg_tone_material.set_shader_parameter(parameter, tone_material.get_shader_parameter(parameter))
-	var tone_lut: Variant = tone_material.get_shader_parameter("tone_lut") if use_tone_lut else null
-	cg_tone_material.set_shader_parameter("tone_lut", tone_lut)
+	_sync_tone_parameters(cg_tone_material, true)
 	_sync_cg_tone_sampling(cg_tone_material, sprite, leaf_mask)
 	native_texture.material = cg_tone_material
 
 
-func _host_window_wrapper_renders_sprite(sprite: CsxHostClass.HostSprite) -> bool:
+func _sync_native_mesh_tone(mesh: MeshInstance2D, sprite: CsxHostClass.HostSprite, leaf_mask: bool, bind_tone: bool) -> void:
+	var material := mesh.material as ShaderMaterial
+	if not mesh.visible or not (bind_tone or leaf_mask):
+		if material != null:
+			_clear_shader_material_texture_refs(material)
+		mesh.material = null
+		return
+	if material == null:
+		material = ShaderMaterial.new()
+		material.shader = NATIVE_TONE_SHADER
+		mesh.material = material
+	_sync_tone_parameters(material, bind_tone)
+	_sync_cg_tone_sampling(material, sprite, leaf_mask)
+
+
+func _sync_native_sprite_effect(view: TextureRect, sprite: CsxHostClass.HostSprite, mode: int,
+		leaf_mask: bool, bind_tone: bool) -> ShaderMaterial:
+	var material := view.get_meta("native_effect_material") as ShaderMaterial if view.has_meta("native_effect_material") else null
+	if material == null:
+		material = ShaderMaterial.new()
+		material.shader = NATIVE_SPRITE_EFFECT_SHADER
+		view.set_meta("native_effect_material", material)
+	var source_size := Vector2(sprite.texture.get_size())
+	var valid_tile := mode == 1 and source_size.x > 0.0 and source_size.y > 0.0
+	var tile_scroll: Vector2i = sprite.fields.get("effect_scroll", Vector2i.ZERO)
+	material.set_shader_parameter("repeat_scale", Vector2(sprite.get_render_size()) / source_size if valid_tile else Vector2.ONE)
+	material.set_shader_parameter("scroll_uv", Vector2(tile_scroll) / source_size if valid_tile else Vector2.ZERO)
+	material.set_shader_parameter("effect_mode", mode)
+	material.set_shader_parameter("blend_degree", clampi(sprite.blending, 0, 256))
+	material.set_shader_parameter("alpha_mask_ready", leaf_mask)
+	material.set_shader_parameter("alpha_mask_range", float(sprite.alpha_range))
+	material.set_shader_parameter("alpha_mask_blend", float(sprite.blending))
+	material.set_shader_parameter("alpha_mask_texture", sprite.alpha_texture if leaf_mask else null)
+	material.set_shader_parameter("raster_degree", sprite.blending)
+	material.set_shader_parameter("raster_shaking_width", float(sprite.fields.get("effect_shaking_width", 0)))
+	material.set_shader_parameter("raster_mesh_size", float(sprite.fields.get("effect_mesh_size", 1)))
+	material.set_shader_parameter("raster_frequency", float(sprite.fields.get("effect_frequency", 0)))
+	material.set_shader_parameter("raster_transition", bool(sprite.fields.get("effect_transition", false)))
+	_sync_tone_parameters(material, bind_tone)
+	if (mode == 8 or mode == 9) and view.is_visible_in_tree():
+		var levels := _host_native_shading_levels(sprite, view, material)
+		material.set_shader_parameter("shading_levels_ready", levels.size() == 5)
+		if levels.size() == 5:
+			for level in range(5):
+				material.set_shader_parameter("shading_level_%d" % level, levels[level])
+	else:
+		_clear_host_native_shading_cache(view, material)
+	view.material = material
+	return material
+
+
+func _host_window_wrapper_renders_sprite(sprite: CsxHostClass.HostSprite, projected_sprites: Variant = null) -> bool:
 	if sprite == null or is_title_mode or not story_window_compositor_active:
 		return false
-	if host_window_layer == null or not host_window_layer.visible or not _host_window_contains_sprite(sprite):
+	if host_window_layer == null or not host_window_layer.visible:
 		return false
-	var wrapper: Control = host_sprite_controls.get(sprite.get_instance_id(), null)
+	var id := sprite.get_instance_id()
+	# Exact membership captured while projecting this very VM state. The
+	# standalone entry still resolves live topology, never a stale frame map.
+	if not (projected_sprites.has(id) if projected_sprites is Dictionary else _host_window_contains_sprite(sprite)):
+		return false
+	var wrapper: Control = host_sprite_controls.get(id, null)
 	if wrapper == null or not is_instance_valid(wrapper) or not wrapper.is_visible_in_tree():
 		return false
 	var native_texture: TextureRect = wrapper.get_node_or_null("NativeTexture") as TextureRect
@@ -3486,7 +3583,7 @@ func _sync_current_adv_surfaces(projected_sprites: Dictionary) -> void:
 			if adv_temp_layer != null:
 				adv_temp_layer.hide()
 			_sync_bustup_sprite_views(null)
-		_sync_adv_cg_sprite(adv.get_field("sprCg"))
+		_sync_adv_cg_sprite(adv.get_field("sprCg"), projected_sprites)
 	else:
 		_sync_bustup_sprite_views(null)
 		if not adv_temp_controls.is_empty() or not adv_temp_materials.is_empty():
@@ -3500,13 +3597,13 @@ func _set_story_window_compositor_active(active: bool) -> void:
 	story_window_compositor_active = active
 
 
-func _sync_story_background_visibility() -> void:
+func _sync_story_background_visibility(live_roots: Variant = null) -> void:
 	if bg_rect == null:
 		return
 	if is_title_mode:
 		bg_rect.visible = true
 		return
-	var covered := story_window_compositor_active and _host_window_has_viewport_surface()
+	var covered := story_window_compositor_active and _host_window_has_viewport_surface(live_roots)
 	if not covered:
 		covered = _adv_cg_surface_covers_viewport()
 	bg_rect.visible = not covered
@@ -3538,18 +3635,22 @@ func _adv_cg_surface_covers_viewport() -> bool:
 	return _transformed_rect_covers_rect(local_to_canvas, Rect2(Vector2.ZERO, adv_cg_rect.size), viewport_rect)
 
 
-func _host_window_has_viewport_surface() -> bool:
-	if vm == null or vm.data_vars.size() <= 4 or host_window_canvas == null:
+func _host_window_has_viewport_surface(live_roots: Variant = null) -> bool:
+	if host_window_canvas == null:
 		return false
-	var window: Variant = vm.data_vars[4].get("value", null)
-	if not window is CsxHostClass.HostWindow:
-		return false
+	if live_roots == null:
+		if vm == null or vm.data_vars.size() <= 4:
+			return false
+		var window: Variant = vm.data_vars[4].get("value", null)
+		if not window is CsxHostClass.HostWindow:
+			return false
+		live_roots = window.root_sprites
 	var inverse: Variant = _native_canvas_inverse_or_null()
 	if inverse == null:
 		return false
 	var viewport_rect := Rect2(Vector2.ZERO, host_window_canvas.size)
 	var canvas_inverse: Transform2D = inverse
-	for sprite: CsxHostClass.HostSprite in window.root_sprites:
+	for sprite: CsxHostClass.HostSprite in live_roots:
 		if _host_sprite_covers_viewport(sprite, viewport_rect, canvas_inverse):
 			return true
 	return false
@@ -3576,6 +3677,10 @@ func _host_sprite_covers_viewport(
 	var wrapper_valid := wrapper != null and is_instance_valid(wrapper)
 	var visible_in_tree := parent_visible and sprite.is_visible and wrapper_valid and wrapper.visible
 	var opacity := parent_opacity * (1.0 - clampf(float(sprite.transparency) / 256.0, 0.0, 1.0))
+	# Child visibility inherits false and opacity can only fall further.
+	# No descendant of a nonqualifying ancestor can prove opaque coverage.
+	if not visible_in_tree or opacity < 0.9999:
+		return false
 	# A group can punch holes in even an opaque descendant. Keep checking
 	# the actual projected mask until its retirement has been published.
 	if _host_sprite_has_group_mask(sprite) or (wrapper_valid and wrapper.has_meta(NativeGroupMask.MATERIAL_KEY)):
@@ -3585,7 +3690,7 @@ func _host_sprite_covers_viewport(
 		var clip_to_canvas := canvas_inverse * wrapper.get_global_transform_with_canvas()
 		if not _transformed_rect_covers_rect(clip_to_canvas, Rect2(Vector2.ZERO, wrapper.size), viewport_rect):
 			return false
-	if visible_in_tree and opacity >= 0.9999 and sprite.blending == 0:
+	if sprite.blending == 0:
 		var local_rect := Rect2(Vector2.ZERO, wrapper.size)
 		var local_to_canvas := canvas_inverse * wrapper.get_global_transform_with_canvas()
 		if (_transformed_rect_covers_rect(local_to_canvas, local_rect, viewport_rect)
@@ -3597,7 +3702,19 @@ func _host_sprite_covers_viewport(
 	return false
 
 
+func _cg_tone_preserves_opaque_sample() -> bool:
+	if tone_material == null or tone_material.get_shader_parameter("use_tone_lut") != true:
+		return true
+	# Nearest Tone lookup maps input alpha=255 to the last entry. Only the
+	# immutable table actually published by HostToneFilter is known here.
+	# Unknown LUTs cannot prove opaque coverage. No GPU readback per frame.
+	var lut := tone_material.get_shader_parameter("tone_lut") as Texture2D
+	return lut != null and _cg_coverage_lut != null and _cg_coverage_lut.get_ref() == lut and _cg_coverage_preserves_opaque
+
+
 func _host_sprite_has_opaque_surface(sprite: CsxHostClass.HostSprite) -> bool:
+	if _is_current_adv_cg_sprite(sprite) and not _cg_tone_preserves_opaque_sample():
+		return false
 	# These effects change the drawn geometry/sampling; an opaque source and
 	# a full rectangular wrapper no longer prove opaque viewport coverage.
 	if sprite.fields.get("effect_type", "") in ["MeshWarp", "RasterScroll", "WaveCircle"]:
@@ -3737,16 +3854,19 @@ func _sync_host_sprite_children(sprites: Array, parent: Control, seen: Dictionar
 	if count == 0:
 		return
 	var next_index := parent.get_child_count()
-	for child in parent.get_children():
-		if child.has_meta("native_sprite_id"):
-			next_index = child.get_index()
+	# Renderer-local back/text/mesh nodes can shift independently of Host
+	# attachments. Locate the first actual wrapper without an array copy.
+	for index in next_index:
+		if parent.get_child(index).has_meta("native_sprite_id"):
+			next_index = index
 			break
 	for index in count:
 		var sprite: CsxHostClass.HostSprite = sprites[indices[index] if count > 1 else index]
 		_sync_host_sprite(sprite, parent, seen, filter_title_depth, ancestors_enabled, modal_surfaces, inside_modal, native_surface_has_input)
 		var wrapper: Control = host_sprite_controls[sprite.get_instance_id()]
-		if wrapper.get_index() != next_index:
-			parent.move_child(wrapper, next_index)
+		var outer := NativeAffineControl.carrier(wrapper)
+		if outer.get_index() != next_index:
+			parent.move_child(outer, next_index)
 		next_index += 1
 
 
@@ -3787,9 +3907,11 @@ func _sync_host_sprite(sprite: CsxHostClass.HostSprite, parent: Control, seen: D
 		wrapper.add_child(label)
 		parent.add_child(wrapper)
 
-	elif wrapper.get_parent() != parent:
-		wrapper.reparent(parent)
-		wrapper.remove_meta("native_simple_projection")
+	else:
+		var outer := NativeAffineControl.carrier(wrapper)
+		if outer.get_parent() != parent:
+			outer.reparent(parent, false)
+			wrapper.remove_meta("native_simple_projection")
 	if not _simple_sprite_projection_unchanged(wrapper, sprite, filter_title_depth, input_enabled):
 		_apply_host_sprite_projection(wrapper, sprite, parent == host_window_canvas, filter_title_depth, input_enabled)
 	# Topology/order and picked-surface ownership must still be reconciled when
@@ -3810,14 +3932,17 @@ func _simple_sprite_projection_unchanged(wrapper: Control, sprite: CsxHostClass.
 		or sprite.alpha_texture != null
 		or (sprite.message_pending and sprite.message_fade_ms > 0)
 		or sprite.fields.get("control_type", "") == "scroll_bar"
-		or _is_current_adv_cg_sprite(sprite)):
+		# A CG without active Tone has no extra state beyond the simple view.
+		# While Tone is live this cache is erased, so its retirement publishes.
+		or (_is_current_adv_cg_sprite(sprite) and _has_cg_tone())):
 		wrapper.remove_meta("native_simple_projection")
 		return false
 	# Compare values rather than a hash/dirty flag: public HostSprite members
 	# and nested message_style may change through a direct save restore.
 	# Take texture IDs, not references, so retired controls retain no assets.
 	var key := [
-		sprite.position, sprite.rev_center, sprite.magnification, sprite.rotation_degrees, sprite.size,
+		sprite.position, sprite.rev_center, sprite.magnification, sprite.rotation_degrees, sprite.get_crossing_angle(),
+		sprite.get_sprite_geometry_flags(), sprite.size,
 		sprite.is_visible, sprite.transparency, sprite.has_visible_back_fill(), sprite.back_color,
 		sprite.text_content, sprite.is_message_sprite, sprite.font_bordering, _projection_texture_id(sprite.texture),
 		sprite.is_button,
@@ -3845,16 +3970,19 @@ static func _projection_texture_id(texture: Texture2D) -> int:
 	return texture.get_instance_id() if texture != null else 0
 
 
+func _apply_affine_sprite_control(view: Control, sprite: CsxHostClass.HostSprite, offset: Vector2 = Vector2.ZERO) -> bool:
+	return NativeAffineControl.apply(view, sprite.get_sprite_local_transform(), sprite.rotation_degrees,
+		sprite.magnification, Vector2(sprite.rev_center), sprite.get_crossing_angle(), offset)
+
+
 func _apply_host_sprite_projection(wrapper: Control, sprite: CsxHostClass.HostSprite, _is_root: bool, _filter_title_depth: bool, input_enabled: bool) -> void:
-	if not NativeRenderGeometry.can_project_sprite(sprite.magnification, sprite.rotation_degrees):
-		# Do not publish an invalid transform or an epsilon-sized GUI control.
+	var current_effect_type := str(sprite.fields.get("effect_type", ""))
+	var raster_width := maxi(0, int(sprite.fields.get("effect_shaking_width", 0))) if current_effect_type == "RasterScroll" else 0
+	if not _apply_affine_sprite_control(wrapper, sprite, Vector2(-raster_width, 0)):
+		# Do not publish a singular or nonfinite transform to Godot.
 		wrapper.hide()
 		return
 	_sync_host_sprite_surface(wrapper, sprite)
-	wrapper.position = Vector2(sprite.position - sprite.rev_center)
-	wrapper.pivot_offset = Vector2(sprite.rev_center)
-	wrapper.scale = sprite.magnification
-	wrapper.rotation_degrees = sprite.rotation_degrees
 	var display_text := sprite.display_text()
 	var fallback_size := Vector2(72, 22) if not display_text.is_empty() else Vector2.ZERO
 	if sprite.is_button:
@@ -3864,10 +3992,7 @@ func _apply_host_sprite_projection(wrapper: Control, sprite: CsxHostClass.HostSp
 		fallback_size = Vector2(160, 18) if axis == "horz" else Vector2(18, 160)
 	var render_size := sprite.get_render_size()
 	wrapper.size = Vector2(render_size) if render_size.x > 0 and render_size.y > 0 else fallback_size
-	var current_effect_type := str(sprite.fields.get("effect_type", ""))
-	var raster_width := int(sprite.fields.get("effect_shaking_width", 0)) if current_effect_type == "RasterScroll" else 0
 	if raster_width > 0:
-		wrapper.position.x -= raster_width
 		wrapper.size.x += raster_width * 2
 	if sprite.fields.get("control_type", "") == "scroll_bar":
 		wrapper.size = NativeScrollView.form_size(sprite)
@@ -3901,64 +4026,32 @@ func _apply_host_sprite_projection(wrapper: Control, sprite: CsxHostClass.HostSp
 				native_mesh.set_meta("mesh_state", mesh_state)
 			native_mesh.texture = sprite.texture
 			native_mesh.visible = native_mesh.mesh != null
-			var warp_degree := clampf(float(sprite.blending) / 256.0, 0.0, 1.0)
-			native_mesh.modulate.a = 1.0 - warp_degree * warp_degree if bool(sprite.fields.get("effect_transition", false)) else 1.0
+			native_mesh.modulate.a = _native_mesh_warp_opacity(sprite)
 		elif native_mesh != null and native_mesh.has_meta("mesh_state"):
 			# Keep the stable view slot, but retire GPU/mesh references at
 			# deactivation, not only when the containing sprite detaches.
 			_release_host_sprite_renderer_refs(native_mesh)
 			native_mesh.remove_meta("mesh_state")
 		var effect_type := str(sprite.fields.get("effect_type", ""))
-		var effect_mode: int = int({"TileImage": 1, "FilterWhite": 2, "FilterLight": 3, "FilterBlack": 4, "FilterDark": 5, "RasterScroll": 6, "WaveCircle": 7, "ShadingOff": 8, "ShadingLight": 9}.get(effect_type, 0))
-		var alpha_mask_active := not group_mask and sprite.alpha_texture != null and sprite.alpha_range > 0 and sprite.alpha_range < 256 and sprite.texture != null
-		# Owner transfer must preserve the separate CG path's TileImage
-		# sampling -> Tone -> leaf Alpha Mask order. Tone composition with
-		# other effects has no native witness; leave those modes unchanged.
-		var use_cg_tone := native_texture.visible and effect_mode <= 1 and _host_native_cg_tone_active(sprite)
-		if not use_cg_tone and (effect_mode > 0 or alpha_mask_active) and sprite.texture != null:
-			var effect_material: ShaderMaterial = native_texture.get_meta("native_effect_material") as ShaderMaterial if native_texture.has_meta("native_effect_material") else null
-			if effect_material == null:
-				effect_material = ShaderMaterial.new()
-				effect_material.shader = NATIVE_SPRITE_EFFECT_SHADER
-				native_texture.set_meta("native_effect_material", effect_material)
-			var source_size := Vector2(sprite.texture.get_size())
-			var effect_size := Vector2(sprite.get_render_size())
-			var tile_scroll: Vector2i = sprite.fields.get("effect_scroll", Vector2i.ZERO)
-			effect_material.set_shader_parameter("repeat_scale", effect_size / source_size if effect_mode == 1 else Vector2.ONE)
-			effect_material.set_shader_parameter("scroll_uv", Vector2(tile_scroll) / source_size if effect_mode == 1 else Vector2.ZERO)
-			effect_material.set_shader_parameter("effect_mode", effect_mode)
-			effect_material.set_shader_parameter("blend_degree", clampi(sprite.blending, 0, 256))
-			effect_material.set_shader_parameter("alpha_mask_ready", alpha_mask_active)
-			effect_material.set_shader_parameter("alpha_mask_range", float(sprite.alpha_range))
-			effect_material.set_shader_parameter("alpha_mask_blend", float(sprite.blending))
-			effect_material.set_shader_parameter("alpha_mask_texture", sprite.alpha_texture if alpha_mask_active else null)
-			effect_material.set_shader_parameter("raster_degree", sprite.blending)
-			effect_material.set_shader_parameter("raster_shaking_width", float(sprite.fields.get("effect_shaking_width", 0)))
-			effect_material.set_shader_parameter("raster_mesh_size", float(sprite.fields.get("effect_mesh_size", 1)))
-			effect_material.set_shader_parameter("raster_frequency", float(sprite.fields.get("effect_frequency", 0)))
-			effect_material.set_shader_parameter("raster_transition", bool(sprite.fields.get("effect_transition", false)))
-			if (effect_mode == 8 or effect_mode == 9) and native_texture.is_visible_in_tree():
-				var shade_textures := _host_native_shading_levels(sprite, native_texture, effect_material)
-				if shade_textures.size() == 5:
-					effect_material.set_shader_parameter("shading_levels_ready", true)
-					effect_material.set_shader_parameter("shading_level_0", shade_textures[0])
-					effect_material.set_shader_parameter("shading_level_1", shade_textures[1])
-					effect_material.set_shader_parameter("shading_level_2", shade_textures[2])
-					effect_material.set_shader_parameter("shading_level_3", shade_textures[3])
-					effect_material.set_shader_parameter("shading_level_4", shade_textures[4])
-				else:
-					effect_material.set_shader_parameter("shading_levels_ready", false)
-			else:
-				_clear_host_native_shading_cache(native_texture, effect_material)
-			native_texture.material = effect_material
+		var effect_mode := int(NATIVE_SPRITE_EFFECTS.get(effect_type, 0))
+		var leaf_mask := not group_mask and sprite.alpha_texture != null and sprite.alpha_range > 0 and sprite.alpha_range < 256 and sprite.texture != null
+		var bind_tone := _is_current_adv_cg_sprite(sprite) and _has_cg_tone()
+		if is_mesh_warp:
+			_sync_native_mesh_tone(native_mesh, sprite, leaf_mask, bind_tone)
+		var textured := native_texture.visible
+		var use_simple_tone := textured and bind_tone and effect_mode <= 1
+		if textured and not use_simple_tone and (effect_mode > 0 or leaf_mask):
+			_sync_native_sprite_effect(native_texture, sprite, effect_mode, leaf_mask, bind_tone)
 		else:
 			native_texture.material = null
-			var cached_effect_material: Variant = native_texture.get_meta("native_effect_material") if native_texture.has_meta("native_effect_material") else null
-			if cached_effect_material is ShaderMaterial:
-				_clear_shader_material_texture_refs(cached_effect_material as ShaderMaterial)
-				_clear_host_native_shading_cache(native_texture, cached_effect_material as ShaderMaterial)
-		if use_cg_tone:
-			_sync_host_native_cg_tone_material(native_texture, sprite, alpha_mask_active)
+			# Reuse the empty per-surface material after an effect toggle,
+			# but do not retain its LUT, mask, Shading textures or charge.
+			if native_texture.has_meta("native_effect_material"):
+				var retired: ShaderMaterial = native_texture.get_meta("native_effect_material")
+				_clear_shader_material_texture_refs(retired)
+				_clear_host_native_shading_cache(native_texture, retired)
+		if use_simple_tone:
+			_sync_host_native_cg_tone_material(native_texture, sprite, leaf_mask)
 		else:
 			_clear_host_native_cg_tone_material(native_texture)
 	var native_scroll := wrapper.get_node_or_null("NativeScroll") as Slider
@@ -4162,6 +4255,17 @@ func _native_stack_contains(function_name: String) -> bool:
 	return false
 
 
+# EntisGLS3 ECSSuperSprite::draw_MeshTransformation uses integer
+# transparency in 1/256 units, separate from the pose interpolation.
+@warning_ignore("integer_division")
+func _native_mesh_warp_opacity(sprite: CsxHostClass.HostSprite) -> float:
+	if not bool(sprite.fields.get("effect_transition", false)):
+		return 1.0
+	var degree := clampi(sprite.blending, 0, 256)
+	return NativeBitmapCompositor.opacity_for_transparency(degree * degree / 256)
+
+
+@warning_ignore("integer_division")
 func _build_native_mesh_warp(sprite: CsxHostClass.HostSprite) -> ArrayMesh:
 	var frames: Array = sprite.fields.get("effect_mesh_frames", [])
 	var base: PackedVector2Array = sprite.fields.get("effect_mesh_base", PackedVector2Array())
@@ -4172,19 +4276,33 @@ func _build_native_mesh_warp(sprite: CsxHostClass.HostSprite) -> ArrayMesh:
 	var frame_index := 0
 	var frame_blend := 0.0
 	if frames.size() > 1:
-		var interval := 256 / (frames.size() - 1)
-		frame_index = mini(frames.size() - 1, sprite.blending * (frames.size() - 1) / 256)
-		if frame_index < frames.size() - 1:
-			frame_blend = clampf(float(sprite.blending - frame_index * interval) / maxf(1.0, float(interval)), 0.0, 1.0)
+		# The SDK truncates the interval separately from pose selection.
+		# A 4-pose warp therefore settles briefly on each pose before the
+		# next interval begins. Do not use a continuous normalized lerp.
+		var degree := clampi(sprite.blending, 0, 256)
+		var intervals := frames.size() - 1
+		var interval := 256 / intervals
+		frame_index = degree * intervals / 256
+		if frame_index < intervals and interval > 0:
+			frame_blend = minf(float(degree - frame_index * interval) / float(interval), 1.0)
 	var current_frame: PackedVector2Array = frames[frame_index]
-	var next_frame: PackedVector2Array = frames[mini(frame_index + 1, frames.size() - 1)]
+	var has_next_frame := frame_index < frames.size() - 1
+	var next_frame: PackedVector2Array = frames[frame_index + 1] if has_next_frame else current_frame
 	var vertices := PackedVector3Array()
 	var uvs := PackedVector2Array()
 	vertices.resize(base.size())
 	uvs.resize(base.size())
 	var texture_size := Vector2(sprite.texture.get_size())
 	for i in range(base.size()):
-		var point := current_frame[i].lerp(next_frame[i], frame_blend)
+		var point := current_frame[i]
+		if has_next_frame:
+			# SDK vectors store binary32 after subtraction and multiplication,
+			# but multiply those deltas by the binary64 phase. Vector2.lerp
+			# first narrows its weight to real_t on the standard Godot build.
+			var delta := next_frame[i] - point
+			point += Vector2(delta.x * frame_blend, delta.y * frame_blend)
+		# The completion endpoint holds the authored last pose; do not
+		# read any successor for it, even if the interval rounds down.
 		vertices[i] = Vector3(point.x, point.y, 0.0)
 		uvs[i] = Vector2(base[i].x / maxf(1.0, texture_size.x), base[i].y / maxf(1.0, texture_size.y))
 	var indices := PackedInt32Array()

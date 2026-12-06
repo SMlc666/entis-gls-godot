@@ -1,4 +1,7 @@
 shader_type canvas_item;
+
+#include "res://shaders/native_tone_transfer.gdshaderinc"
+
 uniform vec2 repeat_scale = vec2(1.0, 1.0);
 uniform vec2 scroll_uv = vec2(0.0, 0.0);
 uniform int effect_mode = 0;
@@ -51,6 +54,7 @@ void fragment() {
 		}
 	}
 	vec4 sampled = texture(TEXTURE, uv);
+	float transition_opacity = 1.0;
 	if ((effect_mode == 8 || effect_mode == 9) && shading_levels_ready) {
 		int shade_degree = clamp(blend_degree, 0, 256);
 		int shade_index = min(shade_degree >> 6, 3);
@@ -63,11 +67,11 @@ void fragment() {
 		else if (shade_index == 3) { shade_a = texture(shading_level_3, UV); shade_b = texture(shading_level_4, UV); }
 		sampled = mix(shade_a, shade_b, shade_mix);
 		if (effect_mode == 9) sampled.rgb = mix(sampled.rgb, vec3(1.0), pow(float(shade_degree) / 256.0, 2.0));
-		if (raster_transition) sampled.a *= 1.0 - pow(float(shade_degree) / 256.0, 2.0);
+		if (raster_transition) transition_opacity = 1.0 - pow(float(shade_degree) / 256.0, 2.0);
 	}
 	if ((effect_mode == 6 || effect_mode == 7) && raster_transition) {
 		float transition_alpha = clamp(float(raster_degree) / 256.0, 0.0, 1.0);
-		sampled.a *= 1.0 - transition_alpha * transition_alpha;
+		transition_opacity = 1.0 - transition_alpha * transition_alpha;
 	}
 	vec3 channels = floor(sampled.rgb * 255.0 + vec3(0.5));
 	int degree = clamp(blend_degree, 0, 256);
@@ -80,13 +84,15 @@ void fragment() {
 	} else if (effect_mode == 5) {
 		channels = max(channels - vec3(float(degree)), vec3(0.0));
 	}
-	float output_alpha = sampled.a;
+	// Tone operates on the selected/effected color. Reveal alpha is coverage,
+	// not a LUT input: a non-identity tone alpha table must not re-opaque a fade.
+	vec4 output_color = entis_tone_transfer(vec4(clamp(channels / 255.0, vec3(0.0), vec3(1.0)), sampled.a));
+	output_color.a *= transition_opacity;
 	if (alpha_mask_ready && alpha_mask_range < 256.0) {
 		float mask_value = texture(alpha_mask_texture, UV).r * 255.0;
 		float alpha_base = 256.0 - (alpha_mask_range * 256.0 + 256.0) * clamp(alpha_mask_blend, 0.0, 256.0) / 256.0;
 		float mask_factor = clamp(floor(mask_value * alpha_mask_range + 0.5) + alpha_base, 0.0, 255.0) / 255.0;
-		output_alpha *= mask_factor;
+		output_color.a *= mask_factor;
 	}
-	vec4 output_color = vec4(clamp(channels / 255.0, vec3(0.0), vec3(1.0)), output_alpha);
 	COLOR = output_color * canvas_modulation;
 }

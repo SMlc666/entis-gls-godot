@@ -7,6 +7,13 @@ const CsxHostClass = preload("res://scripts/csx_host.gd")
 const RGB_TOLERANCE := 0.01
 const ALPHA_TOLERANCE := 0.006
 
+class ToneProjectionFixture extends "res://scripts/adv_player.gd":
+	func _ready() -> void:
+		set_process(false)
+		set_process_input(false)
+		set_process_unhandled_input(false)
+
+
 var viewport: SubViewport
 var parent_item: Node2D
 var polygon: Polygon2D
@@ -193,7 +200,8 @@ func _test_host_tone_filter() -> bool:
 
 func _test_production_cg_and_effects() -> bool:
 	polygon.hide()
-	fixture_player = AdvPlayerScript.new()
+	fixture_player = ToneProjectionFixture.new()
+	viewport.add_child(fixture_player)
 	fixture_player.vm = VM.new()
 	fixture_player.host_window_canvas = Control.new()
 	fixture_player.host_window_canvas.texture_filter = CanvasItem.TEXTURE_FILTER_NEAREST
@@ -263,15 +271,131 @@ func _test_production_cg_and_effects() -> bool:
 	if first_fx.get_shader_parameter("blend_degree") != 32 or second_fx.get_shader_parameter("blend_degree") != 192:
 		_fail("effect degrees leaked into another material")
 		return false
-	# Other effects + Tone were not established against the original. Lock
-	# down current effect-only behavior instead of choosing an order blind.
-	var passed := await _check_live_pixel(Color8(236, 134, 83), "host CG: FilterLight baseline, no speculative Tone")
+	if not await _check_live_pixel(Color8(19, 121, 172), "host CG: FilterLight then Tone"):
+		return false
+	# Normal mode must still match the existing no-Tone effect output.
+	fixture_player._on_tone_filter_updated("NORMAL")
+	fixture_player._sync_host_sprite(cg, fixture_player.host_window_canvas, {}, false)
+	if not await _check_live_pixel(Color8(236, 134, 83), "host CG: FilterLight baseline with Tone disabled"):
+		return false
+	fixture_player._on_tone_filter_updated("NEGATIVE")
+	var passed := await _check_remaining_tone_combinations(cg, item, cg_view, art)
 	fixture_player._release_host_sprite_renderer_refs(item)
 	fixture_player._release_host_sprite_renderer_refs(second_item)
 	fixture_player.vm = null
 	_clear_shading_fixture()
 	await process_frame
 	return passed
+
+
+func _check_remaining_tone_combinations(cg: CsxHostClass.HostSprite, item: Control, cg_view: TextureRect, source: Image) -> bool:
+	var expected_filters := {
+		"FilterWhite": Color8(39, 116, 154), "FilterLight": Color8(0, 89, 140),
+		"FilterBlack": Color8(102, 179, 217), "FilterDark": Color8(115, 217, 255),
+	}
+	cg.blending = 64
+	for effect: String in expected_filters:
+		cg.fields["effect_type"] = effect
+		fixture_player._sync_host_sprite(cg, fixture_player.host_window_canvas, {}, false)
+		if not await _check_live_pixel(expected_filters[effect], effect + " RGB before noncommuting Tone"):
+			return false
+
+	# Two source texels have distinct RGB; nonzero displacement must pick
+	# the second before it is inverted. The Raster reveal uses an alpha LUT
+	# mapping every input to opaque, which must not defeat the reveal fade.
+	cg.fields["effect_type"] = "RasterScroll"
+	cg.fields["effect_shaking_width"] = 1
+	cg.fields["effect_mesh_size"] = 1
+	cg.fields["effect_frequency"] = 4
+	cg.fields["effect_transition"] = true
+	cg.blending = 192
+	var table := Image.create(256, 1, false, Image.FORMAT_RGBA8)
+	for i in range(256):
+		table.set_pixel(i, 0, Color8(255 - i, 255 - i, 255 - i, 255))
+	fixture_player.tone_material.set_shader_parameter("tone_lut", ImageTexture.create_from_image(table))
+	fixture_player.tone_material.set_shader_parameter("use_tone_lut", true)
+	fixture_player.tone_material.set_shader_parameter("tone_flags", 0)
+	fixture_player._sync_host_sprite(cg, fixture_player.host_window_canvas, {}, false)
+	var shifted := Color8(191, 127, 63)
+	var raster_alpha := 0.4375
+	var raster_expected := Color(shifted.r * raster_alpha, shifted.g * raster_alpha, shifted.b * raster_alpha, raster_alpha)
+	if not await _check_live_pixel(raster_expected, "RasterScroll samples shifted texel; alpha LUT does not undo reveal"):
+		return false
+
+	# Hand the same affected CG to the already supported detached texture
+	# owner. It must bind equivalent effect, tone and coverage parameters.
+	fixture_player.adv_cg_layer = Control.new()
+	fixture_player.adv_cg_layer.texture_filter = CanvasItem.TEXTURE_FILTER_NEAREST
+	fixture_player.adv_cg_canvas = Control.new()
+	fixture_player.adv_cg_rect = TextureRect.new()
+	fixture_player.adv_cg_rect.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
+	fixture_player.adv_cg_rect.stretch_mode = TextureRect.STRETCH_SCALE
+	fixture_player.adv_cg_layer.add_child(fixture_player.adv_cg_canvas)
+	fixture_player.adv_cg_canvas.add_child(fixture_player.adv_cg_rect)
+	viewport.add_child(fixture_player.adv_cg_layer)
+	item.hide()
+	fixture_player._sync_adv_cg_sprite(cg)
+	# The CG fallback's canvas fit targets an 800x600 display, while this
+	# fixture samples a 1x1 SubViewport. Undo layout only, not material/geometry.
+	fixture_player.adv_cg_canvas.scale = Vector2.ONE
+	fixture_player.adv_cg_canvas.position = Vector2.ZERO
+	var fallback_pass := await _check_live_pixel(raster_expected, "RasterScroll Tone survives CG owner handoff")
+	fixture_player._release_adv_cg_renderer_refs()
+	fixture_player.adv_cg_layer.queue_free()
+	item.show()
+	if not fallback_pass:
+		return false
+
+	fixture_player._on_tone_filter_updated("NEGATIVE")
+	cg.fields["effect_type"] = "WaveCircle"
+	cg.fields["effect_frequency"] = 6
+	cg.fields["effect_transition"] = false
+	cg.blending = 128
+	fixture_player._sync_host_sprite(cg, fixture_player.host_window_canvas, {}, false)
+	if not await _check_live_pixel(shifted, "WaveCircle displacement precedes Tone"):
+		return false
+
+	var shade_image := Image.create(3, 3, false, Image.FORMAT_RGBA8)
+	shade_image.fill(Color8(32, 96, 160))
+	cg.texture = ImageTexture.create_from_image(shade_image)
+	cg.image = shade_image
+	cg.size = Vector2i(3, 3)
+	var shade_expected := {"ShadingOff": Color8(223, 159, 95), "ShadingLight": Color8(167, 119, 71)}
+	for effect: String in shade_expected:
+		cg.fields["effect_type"] = effect
+		fixture_player._sync_host_sprite(cg, fixture_player.host_window_canvas, {}, false)
+		var shade_material := cg_view.material as ShaderMaterial
+		if shade_material == null or shade_material.get_shader_parameter("shading_levels_ready") != true:
+			_fail(effect + " must use the native levels, not the source-texture fallback")
+			return false
+		if not await _check_live_pixel(shade_expected[effect], effect + " color/level precedes Tone"):
+			return false
+
+	cg.texture = ImageTexture.create_from_image(source)
+	cg.image = source
+	cg.size = Vector2i(2, 1)
+	cg.alpha_texture = mask_texture
+	cg.alpha_range = 1
+	var verts := [-1.0, 0.0, 1.0, 0.0, -1.0, 1.0, 1.0, 1.0]
+	if cg.set_mesh_warp_effect(verts, 1, 1, 1) != 0:
+		_fail("MeshWarp fixture rejected")
+		return false
+	fixture_player._sync_host_sprite(cg, fixture_player.host_window_canvas, {}, false)
+	var mesh := item.get_node_or_null("NativeMeshWarp") as MeshInstance2D
+	if mesh == null or not mesh.visible or mesh.material == null or cg_view.visible:
+		_fail("Tone must bind to the visible MeshWarp rather than its inactive texture slot")
+		return false
+	var mesh_alpha := 0.75 * 128.0 / 255.0
+	var mesh_pass := await _check_live_pixel(Color(shifted.r * mesh_alpha, shifted.g * mesh_alpha,
+		shifted.b * mesh_alpha, mesh_alpha), "MeshWarp samples morphed texel then Tone/leaf mask/reveal")
+	var material := mesh.material as ShaderMaterial
+	cg.fields["effect_type"] = ""
+	cg.alpha_texture = null
+	fixture_player._sync_host_sprite(cg, fixture_player.host_window_canvas, {}, false)
+	if mesh.material != null or material.get_shader_parameter("alpha_mask_texture") != null:
+		_fail("MeshWarp retirement must unbind a retained material's texture references")
+		return false
+	return mesh_pass
 
 
 func _check_live_pixel(expected: Color, label: String) -> bool:

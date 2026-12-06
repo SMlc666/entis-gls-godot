@@ -123,9 +123,51 @@ func _run() -> void:
 	parent.detach_sprite(middle)
 	middle.detach_sprite(cover)
 	warped.detach_sprite(foreground)
+	if render:
+		player._remove_stale_host_sprite_wrappers({})
+		await _mesh_warp_sdk_sampling(player, window, vp)
 	player.vm.data_vars.clear()
 	vp.free()
 	finish_success("PASS native render projection guards" + (" and pixels" if render else ""))
+
+
+# Source-contract math vs the actual Godot projection, not Windows pixels.
+func _mesh_warp_sdk_sampling(player: Player, window: Host.HostWindow, vp: SubViewport) -> void:
+	var sprite := Host.HostSprite.new(6)
+	var art := Host.HostResource.new()
+	art.image = Image.create(8, 8, false, Image.FORMAT_RGBA8)
+	art.image.fill(Color.RED)
+	art.image.fill_rect(Rect2i(4, 0, 4, 8), Color.GREEN)
+	art.texture = ImageTexture.create_from_image(art.image)
+	sprite.attach_image(art)
+	sprite.is_visible = true
+	var poses := [
+		0.0, 0.0, 16.0, 0.0, 0.0, 16.0, 16.0, 16.0,
+		16.0, 0.0, 32.0, 0.0, 16.0, 16.0, 32.0, 16.0,
+	]
+	var source := [2.0, 1.0, 6.0, 1.0, 2.0, 7.0, 6.0, 7.0]
+	expect(sprite.set_mesh_warp_effect(poses, 2, 1, 1, source) == 0, "Set up two-pose source-contract warp")
+	window.add_sprite(0, sprite)
+	player.bg_rect.visible = true
+	player._sync_host_sprite_children(window.root_sprites, player.host_window_canvas, {}, false)
+	var start := await _pixels(vp)
+	expect(start.get_pixel(2, 4) == Color.RED and start.get_pixel(14, 4) == Color.GREEN
+		and start.get_pixel(22, 4) == Color.BLUE, "MeshWarp framebuffer starts at the first pose with stable source UV")
+	sprite.set_blend_degree(128)
+	player._sync_host_sprite_children(window.root_sprites, player.host_window_canvas, {}, false)
+	var middle := await _pixels(vp)
+	var red := middle.get_pixel(10, 4)
+	var green := middle.get_pixel(22, 4)
+	expect(middle.get_pixel(2, 4) == Color.BLUE
+		and absf(red.r - 0.75) <= 0.006 and absf(red.b - 0.25) <= 0.006
+		and absf(green.g - 0.75) <= 0.006 and absf(green.b - 0.25) <= 0.006,
+		"MeshWarp midpoint shifts geometry and applies exactly one quadratic fade: %s %s" % [red, green])
+	sprite.set_blend_degree(256)
+	player._sync_host_sprite_children(window.root_sprites, player.host_window_canvas, {}, false)
+	var end := await _pixels(vp)
+	expect(end.get_pixel(22, 4) == Color.BLUE, "MeshWarp completes with a fully transparent last pose")
+	window.detach_sprite(sprite)
+	player._remove_stale_host_sprite_wrappers({})
 
 
 func _solid_texture(extent: Vector2i, color: Color) -> ImageTexture:

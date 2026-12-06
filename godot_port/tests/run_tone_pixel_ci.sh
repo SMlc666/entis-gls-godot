@@ -56,6 +56,7 @@ run_pixel_smoke() {
 for run in 1 2 3; do
   run_pixel_smoke "$run" tone_shader_pixel 'PASS tone shader pixel output'
   run_pixel_smoke "$run" native_render_projection 'PASS native render projection guards and pixels' -- --require-render
+  run_pixel_smoke "$run" native_crossing_angle 'PASS CrossingAngle geometry, CPU readback and viewport pointer plus framebuffer' -- --require-render
 done
 
 "$script_dir/asset_free_checkout_guard.sh" "$repo_root" "$scan_root_input"

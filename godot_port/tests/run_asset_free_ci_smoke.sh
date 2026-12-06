@@ -46,6 +46,7 @@ case "$mode" in
       native_window_cursor
       native_canvas_layout
       native_render_projection
+      native_crossing_angle
       native_sprite_methods
       native_sprite_pointer_hit
       native_texture_opacity

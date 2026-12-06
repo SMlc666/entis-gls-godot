@@ -879,6 +879,7 @@ class HostToneFilter extends RefCounted:
 	var alpha_table: PackedByteArray = PackedByteArray()
 	var tone_flags: int = 0
 	var tone_texture: ImageTexture = null
+	var tone_texture_opaque_endpoint := false
 	var fields: Dictionary = {}
 
 	func _init(p_host: CsxHost) -> void:
@@ -1037,6 +1038,9 @@ class HostToneFilter extends RefCounted:
 			pixels[offset + 2] = blue_table[value]
 			pixels[offset + 3] = alpha_table[value]
 		var image := Image.create_from_data(256, 1, false, Image.FORMAT_RGBA8, pixels)
+		# Keep the proof with the exact immutable published table, even if a
+		# caller later changes the source arrays before rebuilding the texture.
+		tone_texture_opaque_endpoint = pixels[255 * 4 + 3] == 255
 		tone_texture = ImageTexture.create_from_image(image)
 		return tone_texture
 
@@ -2021,11 +2025,13 @@ class HostSprite extends RefCounted:
 
 	func set_blend_degree(degree: int) -> void:
 		blending = degree
-		if alpha_resource == null or alpha_range >= 256:
+		# SuperSprite MeshWarp owns its own degree. Routing it through
+		# normal opacity would apply both a linear and a quadratic fade.
+		if fields.get("effect_type", "") != "MeshWarp" and (alpha_resource == null or alpha_range >= 256):
 			transparency = clampi(degree, 0, 256)
 
 	func get_blend_degree() -> int:
-		return blending if alpha_resource != null and alpha_range < 256 else transparency
+		return blending if fields.get("effect_type", "") == "MeshWarp" or (alpha_resource != null and alpha_range < 256) else transparency
 
 	func set_blending_envelope(b: int) -> void:
 		_divide_activation()
@@ -2396,10 +2402,13 @@ class HostSprite extends RefCounted:
 					return -1
 				base_frame[point_index] = Vector2(float(bx), float(by))
 		else:
+			# The SDK stores its per-cell step in binary32 before deriving
+			# each default source point from the integer cell coordinates.
+			var cell := Vector2(float(size.x) / mesh_width, float(size.y) / mesh_height)
 			for row in range(mesh_height + 1):
 				for column in range(mesh_width + 1):
 					var idx := row * (mesh_width + 1) + column
-					base_frame[idx] = Vector2(float(size.x) * column / mesh_width, float(size.y) * row / mesh_height)
+					base_frame[idx] = Vector2(column * cell.x, row * cell.y)
 		fields["effect_type"] = "MeshWarp"
 		fields["effect_mesh_frames"] = mesh_frames
 		fields["effect_mesh_base"] = base_frame
@@ -2468,15 +2477,15 @@ class HostSprite extends RefCounted:
 		return true
 
 	func is_hit_at(x: int, y: int) -> bool:
-		# Original CSX IsHitSprite uses GetRectangle -> IsHitRect. Its
-		# logical rectangle is independent of how Godot picks GUI buttons.
+		# This is the port's logical sprite-local hit contract. An authored
+		# GetRectangle -> IsHitRect sequence still uses that separate ABI.
 		if not _allows_sprite_hit():
 			return false
 		var render_size := get_render_size()
 		if render_size.x <= 0 or render_size.y <= 0:
 			return false
 		var local_to_host := get_sprite_to_host_transform()
-		var inverse: Variant = NativeRenderGeometry.inverse_or_null(local_to_host, 0.000001)
+		var inverse: Variant = NativeRenderGeometry.inverse_or_null(local_to_host)
 		if inverse == null:
 			return false
 		var local_point: Vector2 = inverse * Vector2(x, y)
@@ -2504,6 +2513,18 @@ class HostSprite extends RefCounted:
 		var y := clampi(floori(point.y * height / bounds.y), 0, height - 1)
 		return hit_image.get_pixel(x, y).a > 0.0
 
+	func get_crossing_angle() -> float:
+		var value: Variant = sprite_parameters.get("rCrossingAngle", 90.0)
+		return float(value) if value is float or value is int else NAN
+
+	func get_sprite_geometry_flags() -> int:
+		var value: Variant = sprite_parameters.get("nFlags", 0)
+		return int(value) if value is int else 0
+
+	func get_sprite_local_transform() -> Transform2D:
+		return NativeRenderGeometry.sprite_transform(position, rev_center, magnification, rotation_degrees, get_crossing_angle(),
+			get_sprite_geometry_flags())
+
 	func get_sprite_to_host_transform() -> Transform2D:
 		var chain: Array[HostSprite] = []
 		var ancestor: HostSprite = self
@@ -2512,14 +2533,12 @@ class HostSprite extends RefCounted:
 			ancestor = ancestor.parent_sprite
 		var local_to_host := Transform2D.IDENTITY
 		for sprite: HostSprite in chain:
-			var sprite_transform := Transform2D(
-				deg_to_rad(sprite.rotation_degrees),
-				sprite.magnification,
-				0.0,
-				Vector2(sprite.position)
-			)
-			sprite_transform *= Transform2D(0.0, Vector2.ONE, 0.0, -Vector2(sprite.rev_center))
-			local_to_host *= sprite_transform
+			var placement := sprite.get_sprite_local_transform()
+			# A collapsed ancestor must not become invertible due to rounding
+			# when its basis is multiplied by the child's transform.
+			if not NativeRenderGeometry.is_invertible(placement):
+				return placement
+			local_to_host *= placement
 		return local_to_host
 
 	func get_sprite_rect() -> Rect2:
@@ -2827,6 +2846,7 @@ class HostSprite extends RefCounted:
 			var draw_transparency := 0
 			var angle_degrees := 0.0
 			var crossing_degrees := 90.0
+			var geometry_flags := 0
 			if param != null and param.has_method("get_field"):
 				var pt = param.get_field("ptDstPos")
 				if pt != null and pt.has_method("get_field"):
@@ -2848,8 +2868,10 @@ class HostSprite extends RefCounted:
 				if alpha != null: draw_transparency = clampi(int(alpha), 0, 256)
 				var angle = param.get_field("rRevAngle")
 				var crossing = param.get_field("rCrossingAngle")
+				var flags: Variant = param.get_field("nFlags")
 				if angle != null: angle_degrees = float(angle)
 				if crossing != null: crossing_degrees = float(crossing)
+				if flags is int: geometry_flags = flags
 			var src_rect := Rect2i(Vector2i.ZERO, src_img.get_size())
 			if clip != null and clip.has_method("get_field"):
 				var first: Variant = NativeRenderGeometry.script_point_or_null(clip.get_field("left"), clip.get_field("top"))
@@ -2864,13 +2886,13 @@ class HostSprite extends RefCounted:
 				src_rect = Rect2i(corner, (end - corner).max(Vector2i.ZERO))
 			if not scale.is_finite() or not is_finite(angle_degrees) or not is_finite(crossing_degrees):
 				return 0
-			if is_zero_approx(scale.x) or is_zero_approx(scale.y) or src_rect.size.x <= 0 or src_rect.size.y <= 0 or draw_transparency >= 256:
+			if scale.x == 0.0 or scale.y == 0.0 or src_rect.size.x <= 0 or src_rect.size.y <= 0 or draw_transparency >= 256:
 				window_readback_omissions = readback_omissions
 				return 1
 			if not NativeBitmapCompositor.surface_extent_allowed(src_rect.size):
 				return 0
-			if not is_zero_approx(fposmod(angle_degrees, 360.0)) or not is_equal_approx(crossing_degrees, 90.0):
-				var placement := NativeBitmapCompositor.sprite_transform(dst_pos, center, scale, angle_degrees, crossing_degrees)
+			if not is_zero_approx(fposmod(angle_degrees, 360.0)) or NativeRenderGeometry.normalized_crossing(crossing_degrees) != 90.0:
+				var placement := NativeRenderGeometry.sprite_transform(dst_pos, center, scale, angle_degrees, crossing_degrees, geometry_flags)
 				if not placement.is_finite() or not is_finite(placement.determinant()):
 					return 0
 				var status := NativeBitmapCompositor.draw_affine_bitmap(image, src_img.get_region(src_rect), placement, draw_transparency)
@@ -2878,6 +2900,9 @@ class HostSprite extends RefCounted:
 					return 0
 				window_readback_omissions = readback_omissions
 				texture = ImageTexture.create_from_image(image)
+				return 1
+			if is_zero_approx(scale.x) or is_zero_approx(scale.y):
+				window_readback_omissions = readback_omissions
 				return 1
 			var scaled_size := NativeBitmapCompositor.checked_scaled_extent(src_rect.size, scale)
 			if scaled_size == Vector2i.ZERO:
@@ -2920,8 +2945,7 @@ class HostSprite extends RefCounted:
 		layer.extent = sprite.get_render_size()
 		layer.visible = sprite.is_visible
 		layer.transparency = sprite.transparency
-		layer.transform = NativeBitmapCompositor.sprite_transform(sprite.position, sprite.rev_center, sprite.magnification,
-			sprite.rotation_degrees, float(sprite.sprite_parameters.get("rCrossingAngle", 90.0)))
+		layer.transform = sprite.get_sprite_local_transform()
 		layer.background_enabled = sprite.has_visible_back_fill()
 		layer.background = NativeBitmapCompositor.packed_rgb(sprite.back_color)
 		layer.bitmap = sprite.image

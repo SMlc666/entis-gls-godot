@@ -77,14 +77,6 @@ static func packed_rgb(rgb: int) -> Color:
 	return Color(float((rgb >> 16) & 0xff) / 255.0, float((rgb >> 8) & 0xff) / 255.0, float(rgb & 0xff) / 255.0, 1.0)
 
 
-static func sprite_transform(anchor: Vector2i, center: Vector2i, scale: Vector2, angle: float, crossing: float) -> Transform2D:
-	var radians := deg_to_rad(angle)
-	var cross_radians := deg_to_rad(angle + crossing)
-	var x_axis := Vector2(cos(radians), sin(radians)) * scale.x
-	var y_axis := Vector2(cos(cross_radians), sin(cross_radians)) * scale.y
-	return Transform2D(x_axis, y_axis, Vector2(anchor) - x_axis * center.x - y_axis * center.y)
-
-
 # These limits apply before readback allocation, cropping and DrawImage resize.
 static func surface_extent_allowed(extent: Vector2i, pixels: int = MAX_SURFACE_PIXELS) -> bool:
 	return (extent.x > 0 and extent.y > 0 and extent.x <= MAX_SURFACE_EDGE and extent.y <= MAX_SURFACE_EDGE
@@ -186,6 +178,12 @@ static func _paint_group_contents(source: Variant, layer: Layer, target: Image, 
 		var child := _layer(child_source, source, describe)
 		if child == null or not child.visible or child.transparency >= 256:
 			continue
+		if not child.transform.is_finite() or not is_finite(child.transform.determinant()):
+			return Status.INVALID_TRANSFORM
+		# A singular ancestor contributes no pixels, including its whole
+		# subtree. Testing before composition avoids roundoff resurrecting it.
+		if not Geometry.is_invertible(child.transform):
+			continue
 		var child_placement := placement * child.transform
 		var child_opacity := opacity * opacity_for_transparency(child.transparency)
 		var status := _paint_tree(child_source, child, target, child_placement, child_opacity, depth + 1, budget, result, describe)
@@ -196,13 +194,13 @@ static func _paint_group_contents(source: Variant, layer: Layer, target: Image, 
 
 static func _paint_layer(target: Image, source: Image, extent: Vector2i, placement: Transform2D, opacity: float,
 		budget: Budget, fill: Color, mask: Image = null, mask_range: int = 256, mask_blend: int = 0) -> int:
-	if not placement.is_finite():
+	if not placement.is_finite() or not is_finite(placement.determinant()):
 		return Status.INVALID_TRANSFORM
-	if is_zero_approx(placement.determinant()):
+	if not Geometry.is_invertible(placement):
 		return Status.OK
 	var surface := Rect2i(Vector2i.ZERO, target.get_size())
 	# Integer, full-opacity copies retain their existing Godot native blit.
-	if placement.x.is_equal_approx(Vector2.RIGHT) and placement.y.is_equal_approx(Vector2.DOWN) and placement.origin.is_equal_approx(placement.origin.round()):
+	if placement.x == Vector2.RIGHT and placement.y == Vector2.DOWN and placement.origin.is_equal_approx(placement.origin.round()):
 		var rounded := placement.origin.round()
 		# Clip in floating coordinates before converting a translated origin.
 		if rounded.x >= surface.size.x or rounded.y >= surface.size.y or rounded.x <= -float(extent.x) or rounded.y <= -float(extent.y):
@@ -231,8 +229,10 @@ static func _paint_layer(target: Image, source: Image, extent: Vector2i, placeme
 static func draw_affine_bitmap(target: Image, source: Image, placement: Transform2D, transparency: int) -> int:
 	# Legacy transformed DrawImage always writes even hidden transparent RGB;
 	# preserve this and its direct nearest sample independently of readback.
-	if is_zero_approx(placement.determinant()):
-		return Status.OK if placement.is_finite() else Status.INVALID_TRANSFORM
+	if not placement.is_finite() or not is_finite(placement.determinant()):
+		return Status.INVALID_TRANSFORM
+	if not Geometry.is_invertible(placement):
+		return Status.OK
 	return _blend_affine(target, source, source.get_size(), placement, opacity_for_transparency(transparency),
 		null, Color.TRANSPARENT, null, 256, 0, true)
 
