@@ -111,8 +111,13 @@ func _drive(player: Node, stop_for_save: bool) -> Dictionary:
 	var start_waits := waits
 	var seen_story := not bool(player.is_title_mode)
 	for frame in range(FRAME_LIMIT):
+		var movie_was_active: bool = player.mei_movie_active
 		_tick(player)
-		if frame % 16 == 0:
+		if movie_was_active or player.mei_movie_active:
+			# Native-only MEI uses consumed PCM as its clock. The Dummy
+			# driver still needs wall time to consume registered samples.
+			await create_timer(0.01, true, false, true).timeout
+		elif frame % 16 == 0:
 			await process_frame
 		if frame % 2000 == 0:
 			print("ROUTE_TICK frames=%d waits=%d choices=%d ip=0x%X waiting=%s stack=%s" % [frame, waits, choices, player.vm.ip, player.host.is_waiting_input, _stack(player.vm.call_stack)])
@@ -181,15 +186,12 @@ func _drive(player: Node, stop_for_save: bool) -> Dictionary:
 
 func _tick(player: Node) -> void:
 	clock_us += ADVANCE_MS * 1000
-	# For isolation the route gate uses the video frame clock in a Dummy
-	# audio run, not realtime speaker playback. Every movie still advances
-	# via the ordinary decoder and natural end condition.
+	# Do not stop the production PCM player. Dummy is the output driver,
+	# not a substitute clock; the ordinary mixer/decoder must reach EOF.
 	if player.mei_movie_active:
 		if not movie_latched:
-			print("ROUTE_MOVIE exact_frame_decode=true dummy_audio_clock=true")
+			print("ROUTE_MOVIE exact_frame_decode=true consumed_pcm_clock=dummy_driver")
 		movie_latched = true
-		if player.mei_audio_player != null and player.mei_audio_player.playing:
-			player.mei_audio_player.stop()
 	else:
 		movie_latched = false
 	if not profile_route:
