@@ -41,6 +41,17 @@ static func flip_vertical_value(value: int, maximum: int, is_vertical: bool) -> 
 	return maximum - bounded if is_vertical else bounded
 
 
+## The supported Control visibility lifecycle resets Slider's private grab.
+## Revoke both native drag and art when pause/modal transfer has no mouse-up.
+static func cancel_drag(slider: Slider) -> void:
+	if not slider.get_meta("native_drag_active", false):
+		return
+	slider.set_meta("native_drag_active", false)
+	if slider.visible:
+		slider.hide()
+		slider.show()
+
+
 func apply(slider: Slider, sprite: Host.HostSprite, input_allowed: bool, pointer_input: bool, retiring: bool) -> void:
 	vertical = sprite.fields.get("scroll_axis", "horz") == "vert"
 	var axis := "vert" if vertical else "horz"
@@ -60,7 +71,7 @@ func apply(slider: Slider, sprite: Host.HostSprite, input_allowed: bool, pointer
 	slider.set_value_no_signal(float(flip_vertical_value(axis_pos, axis_max, vertical)))
 	var eligible := input_allowed and not retiring and sprite.is_enabled and sprite.is_visible and sprite.transparency < 256
 	if not eligible:
-		slider.set_meta("native_drag_active", false)
+		cancel_drag(slider)
 	slider.editable = eligible
 	slider.mouse_filter = Control.MOUSE_FILTER_STOP if eligible else Control.MOUSE_FILTER_IGNORE
 	slider.focus_mode = Control.FOCUS_ALL if eligible else Control.FOCUS_NONE

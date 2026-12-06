@@ -191,8 +191,14 @@ func _story() -> void:
 	if not _expect(_is_interactive(confirm_yes), "Confirm Yes must remain eligible after background probes"):
 		return
 	_pointer_click(confirm_yes)
-	_expect(await _wait(func() -> bool: return player.is_title_mode and not _stack("Confirm") and _is_interactive(_button(_find("ID_START"))), 550),
-		"Actual pointer click on original Yes must return to the interactive native title: " + _describe_state())
+	if not _expect(await _wait(func() -> bool: return player.is_title_mode and not _stack("Confirm"), 550),
+		"Original Yes must promptly unwind Confirm and start the authored title: " + _describe_state()):
+		return
+	# The accepted transition can replay the original splash/logo script.
+	# Keep the modal timing assertion independent of authored intro length,
+	# then apply the same visible menu budget as the cold title fixture.
+	_expect(await _wait(func() -> bool: return player.is_title_mode and _is_interactive(_button(_find("ID_START"))), 3600),
+		"Reentered title must become interactive after its authored intro: " + _describe_state())
 
 
 func _has_positioned_history_runs() -> bool:
