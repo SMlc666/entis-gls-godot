@@ -12,7 +12,7 @@ not the game's original executable.
 | DCT RGB 4:1:1 | 64×48, seven I/B/P pictures, three filter modes | Control: display and reconstruction reference RGB exact |
 | DCT RGB 4:4:4 | 64×48 and 61×47, seven I/B/P pictures each, three filter modes | Both: display and reconstruction reference RGB exact, including odd edges |
 | DCT RGB 4:2:2 | Public enum is declared, but the 1.07e encoder rejects it during initialization and produces no media | Not supported; no valid positive fixture from this author |
-| LOT RGB 4:1:1, 4:4:4 | Seven pictures each, three filter modes | Authored and decoded by original only; inverse LOT and lapped edge state are not implemented |
+| LOT RGB 4:1:1, 4:4:4 | Seven pictures each, three filter modes | Separate [LOT I-reference witness](LOT_I_REFERENCE.md) is pixel-exact and not production playback |
 | DCT RGBA 4:1:1 | 64×48 and 61×47, seven I/B/P pictures each, three filter modes; up to 256 alpha levels | Display and reconstruction reference RGBA exact |
 | DCT RGBA 4:4:4 | 64×48 and 61×47, seven I/B/P pictures each, three filter modes; up to 256 alpha levels | Display and reconstruction reference RGBA exact |
 | Lossy DCT alternative entropy flags | Win32 writer rejects Huffman and Nemesis architecture values at initialization | No authored media; 0x28 DCT currently needs the qualified Gamma/ERINA hybrid |

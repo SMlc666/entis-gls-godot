@@ -36,7 +36,12 @@ func _run() -> void:
 	if output.state != Sink.State.STARVED or output.underruns == 0 or output.consumed_until != 1024:
 		_fail("Ring underflow was not separated from actual samples and decoder errors")
 		return
-	if output.submit_s16le(1, 1024, _samples(1024)) != Sink.Submit.ACCEPTED or not output.start_or_resume():
+	while not output._ready_to_run() and output.submitted_until < output.end_exclusive:
+		var refill := mini(Sink.MAX_TRANSFER_FRAMES, output.end_exclusive - output.submitted_until)
+		if output.submit_s16le(1, output.submitted_until, _samples(refill)) != Sink.Submit.ACCEPTED:
+			_fail("Adaptive recovery could not stage contiguous audio")
+			return
+	if not output.start_or_resume():
 		_fail("Could not resume a recovered ring")
 		return
 	if not output.configure(node, 2, 8000, 1, 99000, 100000):

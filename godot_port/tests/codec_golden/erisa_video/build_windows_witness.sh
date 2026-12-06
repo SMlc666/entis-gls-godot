@@ -20,10 +20,16 @@ for name in image_win animation_stream_win; do
     [[ ! -e "$work/$name.exe" ]] || { printf 'existing output: %s\n' "$name" >&2; exit 2; }
 done
 "$tool/bin/clang" --target=i686-pc-windows-msvc -c "$adapter/crt_bridge.s" -o "$tmp/crt_bridge.obj"
+motion_guard=()
+case "${ENTIS_ORACLE_ZERO_MOTION_GUARD:-0}" in
+    0) ;;
+    1) motion_guard=(-DENTIS_ORACLE_ZERO_MOTION_GUARD) ;;
+    *) printf 'invalid motion guard option\n' >&2; exit 2 ;;
+esac
 for name in image_win animation_stream_win; do
     "$tool/bin/clang" --target=i686-pc-windows-msvc -D__EGL_H__ -DGetClassName=GetClassNameA \
         -fms-extensions -fms-compatibility -fno-exceptions -fno-rtti -O2 \
-        -Wno-microsoft-template -Wno-tautological-undefined-compare -c -I"$adapter" -I"$vendor/Include" \
+        -Wno-microsoft-template -Wno-tautological-undefined-compare "${motion_guard[@]}" -c -I"$adapter" -I"$vendor/Include" \
         "$adapter/$name.cc" -o "$tmp/$name.obj"
     "$tool/bin/lld-link" /machine:x86 /subsystem:console /entry:mainCRTStartup /nodefaultlib /safeseh:no /opt:ref /noimplib \
        "/out:$tmp/$name.exe" "$tmp/$name.obj" "$tmp/crt_bridge.obj" "$vendor/Library/xerisa.lib" \

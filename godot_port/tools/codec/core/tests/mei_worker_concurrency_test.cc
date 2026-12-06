@@ -46,7 +46,7 @@ int main(int argc, char **argv) try {
     if (real) {
         MeiOpenWorker loader(256U << 20);
         const std::string filename(argv[1]);
-        const auto g = loader.submit(256U << 20, [filename](const auto &cancel) { return open_movie_file(filename, false, cancel); });
+        const auto g = loader.submit(256U << 20, [filename](const auto &cancel) { return open_movie_file(filename, cancel); });
         await([&] { return consume(loader, g, [&](const auto &movie) {
             check(bool(movie), movie.status.message());
             source = movie.value.source;
@@ -111,6 +111,10 @@ int main(int argc, char **argv) try {
         const auto previous_a = audio.submit(audio_peak, [state, sync, overlap_cancel, prior_epoch](const auto &cancel) {
             if (!overlap_cancel) sync->audio_started.set_value();
             auto pending = state->next(prior_epoch, 0, false, 16, cancel);
+            // The asset-free movie is authored from four-sample chunks.
+            // One worker request must combine them into a 16-frame packet.
+            check(pending.kind == PcmMessage::samples && pending.pcm.size() >= 16 * 2,
+                  "bounded worker packet failed to combine ordinary small PCM chunks");
             if (overlap_cancel) {
                 check(pending.kind == PcmMessage::samples && !pending.pcm.empty(), "positive active PCM fixture did not decode");
                 sync->audio_started.set_value();

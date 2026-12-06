@@ -13,7 +13,43 @@ static void check(bool condition, const char *label) {
         throw std::runtime_error(label);
 }
 
+static void check_unsigned_stream(std::uint32_t channels) {
+    auto source = std::make_shared<const ImmutableMeiSource>(test_fixture::make_mei(2, channels));
+    auto opened = MeiPcmStream::open(source, 4U * 1024U * 1024U);
+    check(static_cast<bool>(opened), opened.status.message());
+    auto &stream = *opened.value;
+    const auto format = stream.format();
+    check(format.frames == 8 && format.channels == channels && format.sample_rate == 8000
+          && format.encoding == MeiPcmEncoding::u8 && format.bytes_per_sample() == 1,
+          "unsigned stream did not preserve source metadata");
+    struct Expected { std::uint64_t first; std::size_t channels; bool ready; } expected{0, channels, false};
+    const auto take = [](void *context, const MeiPcmBlock &block) {
+        const auto &expected = *static_cast<Expected *>(context);
+        static constexpr std::uint8_t samples[] = {96, 192, 32, 128};
+        check(block.first_frame == expected.first && block.interleaved.size == block.frame_count * expected.channels,
+              "unsigned stream range used signed-stereo byte geometry");
+        for (std::size_t i = 0; i < block.interleaved.size; ++i)
+            check(block.interleaved.data[i] == samples[(block.first_frame + i / expected.channels) % 4],
+                  "unsigned stream samples changed");
+        return expected.ready;
+    };
+    check(stream.pull({take, &expected}).value == PcmPull::back_pressure && stream.next_frame() == 0,
+          "unsigned stream backpressure advanced the source");
+    expected.ready = true;
+    check(stream.pull({take, &expected}).value == PcmPull::delivered && stream.next_frame() == 4,
+          "unsigned stream could not retry the original bytes");
+    const auto seek = stream.seek(5, 2);
+    expected.first = 5;
+    check(seek && seek.value == PcmSeek::positioned
+          && stream.pull({take, &expected}).value == PcmPull::delivered && stream.next_frame() == 8,
+          "unsigned stream mid-chunk frame offset changed");
+    check(stream.pull({take, &expected}).value == PcmPull::end,
+          "unsigned stream published data beyond its declared end");
+}
+
 int main() try {
+    check_unsigned_stream(1);
+    check_unsigned_stream(2);
     auto source = std::make_shared<const ImmutableMeiSource>(test_fixture::make_mei(6));
     auto opened = MeiPcmStream::open(source, 4U * 1024U * 1024U);
     check(static_cast<bool>(opened), opened.status.message());
@@ -31,9 +67,9 @@ int main() try {
         auto &expected = *static_cast<Expected *>(state);
         ++expected.calls;
         check(block.first_frame == expected.first && block.frame_count == expected.count, "wrong block range");
-        check(block.interleaved_s16le.size == block.frame_count * 2, "wrong sample width");
-        check(std::all_of(block.interleaved_s16le.data,
-                          block.interleaved_s16le.data + block.interleaved_s16le.size,
+        check(block.interleaved.size == block.frame_count * 2, "wrong sample width");
+        check(std::all_of(block.interleaved.data,
+                          block.interleaved.data + block.interleaved.size,
                           [](auto b) { return b == 0; }), "generated stream must be silent");
         return expected.accept;
     };
@@ -58,6 +94,20 @@ int main() try {
     auto cancelled = stream.seek(15, 3, {cancel_midway, &checks});
     check(cancelled && cancelled.value == PcmSeek::cancelled && stream.next_frame() == 4,
           "transactional cancellation replaced the live decoder");
+    auto sliced = stream.seek_step(15, 1);
+    check(sliced && sliced.value == PcmSeek::pending && stream.next_frame() == 4,
+          "incomplete seek changed the active cursor");
+    auto cancelled_step = stream.seek_step(15, 1, {stop, nullptr});
+    check(cancelled_step && cancelled_step.value == PcmSeek::cancelled && stream.next_frame() == 4,
+          "cancelled seek step changed active cursor");
+    for (unsigned i = 0; i < 3; ++i) {
+        sliced = stream.seek_step(15, 1);
+        check(sliced && sliced.value == PcmSeek::pending && stream.next_frame() == 4,
+              "predictor was not rebuilt under the one-chunk slice bound");
+    }
+    sliced = stream.seek_step(15, 1);
+    check(sliced && sliced.value == PcmSeek::positioned && stream.next_frame() == 15,
+          "staged exact seek did not commit sample 15");
     auto seek = stream.seek(15, 0, {}, PcmWarmup::validated_initializers);
     check(seek && seek.value == PcmSeek::positioned && stream.next_frame() == 15, "exact restart failed");
     expected = {15, 1, true};

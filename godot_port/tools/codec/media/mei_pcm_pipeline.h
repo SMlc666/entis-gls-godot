@@ -4,6 +4,7 @@
 #include "decode_worker.h"
 #include "../core/mei_pcm_stream.h"
 #include <algorithm>
+#include <chrono>
 #include <cstdint>
 #include <filesystem>
 #include <fstream>
@@ -14,7 +15,7 @@
 namespace yzk::media {
 
 
-enum class PcmMessage { opened, samples, progress, end, error, cancelled };
+enum class PcmMessage { opened, samples, progress, seek_progress, end, error, cancelled };
 
 struct PcmPacket {
     PcmMessage kind = PcmMessage::error;
@@ -29,7 +30,11 @@ struct PcmPacket {
 using PcmPumpWorker = yzk::media::DecodeWorker<PcmPacket>;
 inline constexpr std::size_t kPcmNativeBudget = 128U * 1024U * 1024U;
 inline constexpr std::size_t kPacketFrameLimit = 2048;
-inline constexpr std::size_t kDefaultSeekWork = 32;
+inline constexpr std::size_t kChunksPerSeekStep = 32;
+inline constexpr std::size_t kPcmChunkBytes = 512U << 10;
+inline constexpr std::size_t kReadPumpChunks = 128;
+inline constexpr std::size_t kPcmPendingBytes = kPcmChunkBytes + 4 * kPacketFrameLimit;
+
 
 inline PcmPacket pcm_error(std::string message) {
     PcmPacket result;
@@ -54,7 +59,8 @@ struct PcmPumpState {
     std::size_t offset = 0;
     uint64_t first = 0;
     uint64_t epoch = 0;
-    std::size_t stride = 0;
+    uint64_t staged_epoch = 0;
+    std::size_t source_stride = 0;
 
     PcmPacket open(const std::string &filename, const PcmPumpWorker::Cancel &cancel) {
         std::ifstream file(std::filesystem::u8path(filename), std::ios::binary | std::ios::ate);
@@ -95,8 +101,9 @@ struct PcmPumpState {
         const uint64_t local_source = source_is_shared ? 0 : source_bytes;
         if (lease && !lease.resize({local_source, outcome.reserved_bytes - source_bytes, 0, 0}))
             return pcm_error("Process media working-set budget is occupied.");
+        pending.reserve(kPcmPendingBytes);
         reader = std::move(opened.value);
-        stride = outcome.format.channels * 2U;
+        source_stride = outcome.format.channels * outcome.format.bytes_per_sample();
         return outcome;
     }
 
@@ -105,54 +112,108 @@ struct PcmPumpState {
         using namespace yzk::codec;
         if (!reader)
             return pcm_error("PCM source is not ready.");
+        if (frames == 0 || frames > kPacketFrameLimit)
+            return pcm_error("PCM transfer exceeds the bounded packet size.");
         const PcmStreamCancel hook{[](const void *state) noexcept {
             return static_cast<const PcmPumpWorker::Cancel *>(state)->requested();
         }, &cancel};
         if (seek_frame >= 0) {
             if (new_epoch <= epoch)
                 return pcm_error("Cannot seek a retired PCM epoch.");
-            const auto positioned = reader->seek(static_cast<uint64_t>(seek_frame), kDefaultSeekWork, hook,
+            if (staged_epoch != new_epoch) {
+                reader->discard_seek();
+                staged_epoch = new_epoch;
+            }
+            const auto positioned = reader->seek_step(static_cast<uint64_t>(seek_frame), kChunksPerSeekStep, hook,
                 qualified ? PcmWarmup::validated_initializers : PcmWarmup::from_start);
-            if (!positioned)
+            if (!positioned) {
+                staged_epoch = 0;
                 return pcm_error(positioned.status.message());
-            if (positioned.value == PcmSeek::cancelled)
+            }
+            if (positioned.value == PcmSeek::cancelled) {
+                staged_epoch = 0;
                 return pcm_control(PcmMessage::cancelled, new_epoch);
+            }
+            if (positioned.value == PcmSeek::pending)
+                return pcm_control(PcmMessage::seek_progress, new_epoch, static_cast<uint64_t>(seek_frame));
             epoch = new_epoch;
+            staged_epoch = 0;
             pending.clear();
             offset = 0;
-        } else if (epoch != new_epoch) {
-            return pcm_error("PCM epoch needs a committed initial timestamp.");
+        } else {
+            if (epoch != new_epoch)
+                return pcm_error("PCM epoch needs a committed initial timestamp.");
+            if (staged_epoch != 0) {
+                reader->discard_seek();
+                staged_epoch = 0;
+            }
         }
-        if (offset >= pending.size()) {
-            // Do not decode more than one native frame-block for a read.
-            const auto sink = [](void *state, const MeiPcmBlock &block) {
-                auto &pump = *static_cast<PcmPumpState *>(state);
-                // Bound retained transport payload independently of core scratch.
-                if (block.interleaved_s16le.size > (512U << 10))
-                    throw std::runtime_error("PCM chunk is too large for the experimental ring.");
-                pump.pending.assign(block.interleaved_s16le.data,
-                    block.interleaved_s16le.data + block.interleaved_s16le.size);
-                pump.offset = 0;
+        const auto target_bytes = frames * source_stride;
+        if (pending.size() - offset < target_bytes && offset != 0) {
+            first += offset / source_stride;
+            pending.erase(pending.begin(), pending.begin() + offset);
+            offset = 0;
+        }
+        // Source containers may have many tiny, individually initialized
+        // chunks. Consolidate a bounded read on the worker so scheduling
+        // one request per game frame doesn't turn 8 kHz into silence.
+        // Compaction touches at most the unpublished prefix of one packet.
+        const auto append = [](void *state, const MeiPcmBlock &block) {
+            auto &pump = *static_cast<PcmPumpState *>(state);
+            if (block.interleaved.size > kPcmChunkBytes ||
+                block.interleaved.size > kPcmPendingBytes - pump.pending.size() ||
+                block.interleaved.size == 0 ||
+                block.interleaved.size % pump.source_stride != 0)
+                throw std::runtime_error("PCM chunk does not fit the bounded queued packet.");
+            if (pump.pending.empty())
                 pump.first = block.first_frame;
-                return true;
-            };
-            const auto pulled = reader->pull({sink, this}, hook);
+            else if (block.first_frame != pump.first + pump.pending.size() / pump.source_stride)
+                throw std::runtime_error("PCM source delivery was not contiguous.");
+            pump.pending.insert(pump.pending.end(), block.interleaved.data,
+                                block.interleaved.data + block.interleaved.size);
+            return true;
+        };
+        using namespace std::chrono;
+        const auto deadline = steady_clock::now() + milliseconds(3);
+        bool reached_end = false;
+        for (std::size_t work = 0; pending.size() - offset < target_bytes && work < kReadPumpChunks; ++work) {
+            if (cancel.requested())
+                return pcm_control(PcmMessage::cancelled, epoch);
+            if (work >= 8 && steady_clock::now() >= deadline)
+                break;
+            const auto pulled = reader->pull({append, this}, hook);
             if (!pulled)
                 return pcm_error(pulled.status.message());
-            if (pulled.value == PcmPull::end)
-                return pcm_control(PcmMessage::end, epoch, reader->next_frame());
             if (pulled.value == PcmPull::cancelled)
                 return pcm_control(PcmMessage::cancelled, epoch);
-            if (pulled.value == PcmPull::advanced_without_pcm)
-                return pcm_control(PcmMessage::progress, epoch, reader->next_frame());
-            if (pulled.value != PcmPull::delivered || pending.empty())
+            if (pulled.value == PcmPull::end) {
+                reached_end = true;
+                break;
+            }
+            if (pulled.value != PcmPull::delivered && pulled.value != PcmPull::advanced_without_pcm)
                 return pcm_error("PCM sink did not receive the requested decoder block.");
         }
+        // A cancelled request leaves gathered samples owned by the same
+        // epoch. A replacement seek explicitly discards them above.
         if (cancel.requested())
             return pcm_control(PcmMessage::cancelled, epoch);
-        auto packet = pcm_control(PcmMessage::samples, epoch, first + offset / stride);
-        const auto count = std::min(pending.size() - offset, frames * stride);
-        packet.pcm.assign(pending.data() + offset, pending.data() + offset + count);
+        if (pending.size() == offset)
+            return pcm_control(reached_end ? PcmMessage::end : PcmMessage::progress, epoch, reader->next_frame());
+        auto packet = pcm_control(PcmMessage::samples, epoch, first + offset / source_stride);
+        const auto count = std::min(pending.size() - offset, frames * source_stride);
+        const auto *data = pending.data() + offset;
+        if (reader->format().encoding == MeiPcmEncoding::u8) {
+            // Exact zero-centered expansion: (u8 - 128) * 256. Keep the
+            // decoded chunk in unsigned source bytes; only expand this
+            // already bounded interleaved packet for the signed-PCM mixer.
+            packet.pcm.resize(count * 2);
+            for (std::size_t i = 0; i < count; ++i) {
+                packet.pcm[2 * i] = 0;
+                packet.pcm[2 * i + 1] = static_cast<uint8_t>(data[i] ^ 0x80u);
+            }
+        } else {
+            packet.pcm.assign(data, data + count);
+        }
         offset += count;
         return packet;
     }

@@ -18,7 +18,6 @@ const MeiGroupDecoder = preload("res://scripts/mei_group_decoder.gd")
 const MeiSeekDecoder = preload("res://scripts/mei_seek_decoder.gd")
 const MeiPcmController = preload("res://scripts/mei_pcm_playback_preview.gd")
 const MeiPresentedSampleClock = preload("res://scripts/mei_presented_sample_clock.gd")
-const MioPcmAdapter = preload("res://scripts/mio_decoder.gd")
 const MAX_MEI_FILE_BYTES := 128 * 1024 * 1024
 const MAX_MEI_GOP_BUFFER_BYTES := 64 * 1024 * 1024
 const MEI_MAX_DECODES_PER_TICK := 3
@@ -111,48 +110,33 @@ var _projected_redraw_host_revision: int = -1
 var tone_material: ShaderMaterial
 
 # Video Player
-# Godot's WAV setter takes the audio-driver mutex. A detached, exclusively
-# owned Resource can be prepared by the engine pool without stalling the
-# frame thread; unlike the codec worker this task only calls this one Godot API.
-class DetachedMeiAudio extends RefCounted:
-	var stream: AudioStreamWAV
-	var pcm: PackedByteArray
-	var pcm_reservation: RefCounted
-	var pcm_bits: int
-	var pcm_encoding: String
-	var prepared := false
+# FileAccess owns virtual/PCK overlay semantics. One detached task holds
+# one bounded compressed read; native admission charges the borrowed
+# input and the independent immutable worker copy before taking ownership.
+class PackedMeiInput extends RefCounted:
 	var task := -1
+	var path: String
+	var result: Dictionary
 
-	func _init(target: AudioStreamWAV, samples: PackedByteArray, bits: int, encoding: String, reservation: RefCounted = null) -> void:
-		stream = target
-		pcm = samples
-		pcm_reservation = reservation
-		if reservation != null:
-			stream.set_meta(&"_yzk_media_reservation", reservation)
-		pcm_bits = bits
-		pcm_encoding = encoding
-
-	func begin() -> bool:
-		task = WorkerThreadPool.add_task(_attach_pcm, false, "Prepare detached MEI audio")
+	func begin(filename: String) -> bool:
+		path = filename
+		task = WorkerThreadPool.add_task(_read, false, "Read packed MEI")
 		return task >= 0
 
-	func _attach_pcm() -> void:
-		var wav_data := MioPcmAdapter.pcm_for_wav(pcm, pcm_bits, pcm_encoding)
-		if wav_data.is_empty():
-			return
-		stream.data = wav_data
-		prepared = true
+	func _read() -> void:
+		result = BoundedFileReader.read(path, MAX_MEI_FILE_BYTES)
 
 	func ready() -> bool:
 		return task >= 0 and WorkerThreadPool.is_task_completed(task)
 
-	func finish() -> bool:
+	func finish() -> Dictionary:
 		if task < 0:
-			return false
+			return {}
 		var status := WorkerThreadPool.wait_for_task_completion(task)
 		task = -1
-		pcm = PackedByteArray()
-		return status == OK and prepared
+		var completed := result
+		result = {}
+		return completed if status == OK else {}
 
 
 var mei_video_backdrop: ColorRect
@@ -174,35 +158,108 @@ var _mei_background_generation := 0
 var _mei_background_rewind := -1
 var _mei_authored_seek_ticket: CsxHostClass.MovieSeekTicket
 var _mei_authored_seek_codec: Object
-var _mei_seek_pcm_request := 0
-var _mei_seek_pcm_install: DetachedMeiAudio
-var _mei_seek_pcm_reservation: RefCounted
-var _mei_seek_pcm_bytes := PackedByteArray()
-var _mei_seek_ready_wav: AudioStreamWAV
 var _mei_authored_previous_rewind := -1
-var _mei_audio_paused_for_seek := false
-var _mei_deferred_audio_start := -1.0
 
 var _mei_retiring_codec: Object
 var _mei_open_ticket: CsxHostClass.MovieOpenTicket
 var _mei_open_codec: Object
 var _mei_open_paths: Array[String] = []
+var _mei_open_packed_read: PackedMeiInput
+var _mei_open_packed_bytes := PackedByteArray()
+var _mei_retiring_packed_read: PackedMeiInput
 var _mei_open_generation := 0
-var _mei_open_audio: DetachedMeiAudio
 var _mei_open_audio_decoded: Dictionary = {}
-var _mei_retiring_audio: DetachedMeiAudio
 var _mei_open_stream: MeiPcmController
-var _mei_open_use_wav := false
+var _mei_open_busy_since := -1
+var _mei_open_prime_deadline := -1
+const MEI_STREAM_ADMISSION_TIMEOUT_USEC := 1_500_000
+const MEI_STREAM_PRIME_TIMEOUT_USEC := 5_000_000
 var _mei_stream_audio: MeiPcmController
 var _mei_stream_clock := MeiPresentedSampleClock.new()
 var _mei_retiring_stream: MeiPcmController
+var _mei_retiring_transport_pcm: MeiPcmController
+const MEI_PCM_TRANSPORT_TIMEOUT_USEC := 6_000_000
+
+class MeiPcmTransport extends RefCounted:
+	enum Kind { PLAY, RANGE, SEEK, REWIND }
+	var kind: Kind
+	var control: CsxHostClass.MovieTransportTicket
+	var authored_seek: CsxHostClass.MovieSeekTicket
+	var decoder: Object
+	var old_audio: MeiPcmController
+	var audio: MeiPcmController
+	var seek: MeiSeekDecoder
+	var old_scope := -1
+	var owner := -1
+	var path := ""
+	var deadline := 0
+	var paused_at := -1
+	var cursor := 0
+	var loop_first := 0
+	var loop_last := 0
+	var repeat := false
+	var playback_mode := 0
+	var flags := 0
+	var previous_rewind := -1
+	var sample_first := 0
+	var sample_end := 0
+	var shared_bytes := 0
+	var cached_picture := false
+	var short_period: MeiPcmController.ShortPeriod
+	var short_failed := false
+	var short_installed := false
+
+var _mei_pcm_transport: MeiPcmTransport
+var _mei_short_loop_observed := 0
+var mei_pcm_short_loop_installs := 0
+var mei_pcm_short_loop_audible_periods := 0
+const MEI_PCM_LOOP_LOOKAHEAD_SECONDS := 1.25
+const MEI_PCM_LOOP_RAW_LIMIT := 128 * 1024
+const MEI_PCM_LOOP_PICTURE_CACHE_BYTES := 16 * 1024 * 1024
+
+class MeiLoopPictureCheckpoint extends RefCounted:
+	var codec: Object
+	var path := ""
+	var owner := -1
+	var width := 0
+	var height := 0
+	var flags := 0
+	var retained_bytes := 0
+	var picture: MeiSeekDecoder
+
+var _mei_loop_picture_checkpoint: MeiLoopPictureCheckpoint
+var mei_pcm_loop_checkpoint_reuses := 0
+
+class MeiPcmLoopSplice extends RefCounted:
+	var owner := -1
+	var scope := -1
+	var codec: Object
+	var path := ""
+	var old_audio: MeiPcmController
+	var next_audio: MeiPcmController
+	var next_seek: MeiSeekDecoder
+	var initial_picture := false
+	var checkpoint_bytes := 0
+	var video_started := false
+	var first_frame := 0
+	var end_frame := 0
+	var first_sample := 0
+	var end_sample := 0
+	var shared_bytes := 0
+	var raw_packets: Array[Dictionary] = []
+	var raw_bytes := 0
+	var raw_failed := false
+	var deadline := 0
+	var audible_index := 0
+	var uploaded := false
+
+var _mei_pcm_loop_splice: MeiPcmLoopSplice
+var mei_pcm_loop_splices := 0
+var mei_pcm_loop_buffered_restarts := 0
 var _mei_stream_source := false
 var _mei_stream_extra_bytes := 0
-# Developer opt-in. Neither shipped settings nor existing callers opt in.
-var mei_stream_pcm16_enabled := bool(ProjectSettings.get_setting("entis/experimental/mei_stream_pcm16", false))
 var mei_adaptive_tiles_enabled := bool(ProjectSettings.get_setting("entis/experimental/mei_adaptive_macroblocks", false))
 var _mei_application_suspended := false
-var _mei_audio_paused_by_application := false
 # Older native builds and deterministic tick tests can use the same scalar
 # fallback path. OpenMovie and explicit SeekFrame retain their sync contracts.
 var mei_movie_background_decode_enabled := true
@@ -501,6 +558,7 @@ func _start_engine() -> void:
 	host.movie_open_requested.connect(_on_movie_open_requested)
 	host.movie_background_open_provider = _begin_background_movie_open
 	host.movie_background_seek_provider = _begin_authored_movie_seek
+	host.movie_background_transport_provider = _begin_authored_movie_transport
 	host.movie_synchronous_native_seek_provider = _seek_authored_movie_synchronously
 	host.movie_stop_requested.connect(_on_movie_stop_requested)
 	host.movie_close_requested.connect(_on_movie_close_requested)
@@ -574,12 +632,20 @@ func run_runtime_frame(delta: float, now_usec: int) -> void:
 func _run_runtime_frame(delta: float, now_usec: int) -> void:
 	if _mei_retiring_codec != null and _mei_retiring_codec.call("mei_background_idle"):
 		_mei_retiring_codec = null
-	_reap_background_audio()
+	_reap_packed_mei_reads()
 	_reap_mei_stream()
 	_advance_background_movie_open()
 	_cleanup_abandoned_movie_owner()
 	_advance_authored_movie_seek()
-	_process_mei_movie(delta)
+	var pending_pcm_control := _mei_pcm_transport
+	_advance_mei_pcm_transport()
+	var published_pcm_control := pending_pcm_control != null and _mei_pcm_transport == null \
+		and (pending_pcm_control.control != null or pending_pcm_control.authored_seek != null)
+	# A resolved native control owns this frame's published picture. Let
+	# the script consume its returned status before advancing valid debt.
+	if not published_pcm_control:
+		_advance_mei_pcm_loop_splice()
+		_process_mei_movie(delta)
 	if not is_initialized:
 		return
 	_update_native_application_presentation()
@@ -596,7 +662,7 @@ func _run_runtime_frame(delta: float, now_usec: int) -> void:
 		# Preserve movie ownership of frame scheduling. An already committed
 		# authored seek may publish its suspended result without executing
 		# subsequent story bytecode before the movie scheduler yields.
-		if vm != null and not vm.resume_completed_movie_seek():
+		if vm != null and (not vm.resume_completed_movie_seek() or not vm.resume_completed_movie_transport()):
 			is_running = false
 			push_error(vm.last_error)
 		return
@@ -748,32 +814,26 @@ func _suspend_mei_application() -> void:
 	if _mei_application_suspended:
 		return
 	_mei_application_suspended = true
+	if _mei_pcm_transport != null:
+		_mei_pcm_transport.paused_at = Time.get_ticks_usec()
 	var rewind := _mei_background_rewind
 	_cancel_mei_background()
 	_mei_background_rewind = rewind
 	if _mei_stream_audio != null:
-		_mei_stream_clock.hold(Time.get_ticks_usec())
 		_mei_stream_audio.pause_application()
-		return
-	if mei_audio_player != null and mei_audio_player.playing and not mei_audio_player.stream_paused:
-		mei_audio_player.stream_paused = true
-		_mei_audio_paused_by_application = true
+		_observe_mei_pcm(MeiPresentedSampleClock.Flow.PAUSED)
 
 
 func _resume_mei_application() -> void:
 	if not _mei_application_suspended:
 		return
 	_mei_application_suspended = false
+	if _mei_pcm_transport != null and _mei_pcm_transport.paused_at >= 0:
+		_mei_pcm_transport.deadline += Time.get_ticks_usec() - _mei_pcm_transport.paused_at
+		_mei_pcm_transport.paused_at = -1
 	if _mei_stream_audio != null:
-		_mei_stream_clock.hold(Time.get_ticks_usec())
-		if _mei_authored_seek_ticket == null:
+		if _mei_authored_seek_ticket == null and _mei_pcm_transport == null:
 			_mei_stream_audio.resume_application()
-		return
-	if mei_audio_player != null and _mei_audio_paused_by_application and not _mei_audio_paused_for_seek:
-		mei_audio_player.stream_paused = false
-	_mei_audio_paused_by_application = false
-	if _mei_deferred_audio_start >= 0.0 and mei_movie_active:
-		_restart_mei_audio(_mei_deferred_audio_start)
 
 
 func _advance_line() -> void:
@@ -1072,22 +1132,14 @@ func _on_movie_requested(movie_file: String, play_mode: int = 0, rewind_frame: i
 		if FileAccess.file_exists(mei_path) and _start_native_mei_movie(mei_path, play_mode, rewind_frame, end_frame, repeat, movie_instance_id):
 			return
 	push_warning("MEI playback could not start: %s" % movie_file)
-	if host != null:
+	if host != null and not mei_movie_active:
 		host.is_movie_playing = false
 
 
 func _on_movie_open_requested(movie_file: String) -> void:
-	if host != null and host.movie_owner_instance_id != -1 and host.movie_resource_request_instance_id != host.movie_owner_instance_id:
-		return
 	if host != null:
 		host.movie_opened = false
-	if not mei_movie_open_path.is_empty():
-		_close_native_mei_movie()
-	for path: String in _movie_candidate_paths(movie_file):
-		if FileAccess.file_exists(path) and _open_native_mei_movie(path):
-			if host != null:
-				host.movie_opened = true
-			return
+	push_warning("MEI OpenMovie requires the cooperative native decoder: %s" % movie_file)
 
 
 func _movie_candidate_paths(movie_file: String) -> Array[String]:
@@ -1110,10 +1162,29 @@ func _native_mei_can_open_path(path: String) -> bool:
 	return directory != null and directory.file_exists(ordinary.get_file())
 
 
-func _can_use_experimental_mei_pcm(codec: Object) -> bool:
-	# Numeric equivalence and mixer/clock evidence currently qualify Linux
-	# desktop only. A copied developer setting cannot enable this on Android.
-	return mei_stream_pcm16_enabled and OS.get_name() == "Linux" and codec != null and codec.has_method("aggregate_prepared_pcm")
+func _has_mei_pcm_transport_abi(codec: Object) -> bool:
+	# Capability, not OS name, controls availability of the sole MEI path.
+	if codec == null:
+		return false
+	if not ClassDB.class_exists("YzkMeiPcmReader") or not ClassDB.class_has_method("YzkMeiPcmReader", &"pack_pcm16_stereo"):
+		return false
+	for method in [&"get_mei_pcm_transport_version", &"create_prepared_pcm_reader", &"queue_mei_open",
+			&"queue_mei_open_bytes", &"poll_mei_open", &"queue_mei_background",
+			&"poll_mei_background", &"cancel_mei_background"]:
+		if not codec.has_method(method):
+			return false
+	return int(codec.call("get_mei_pcm_transport_version")) == 1
+
+
+func _reset_mei_open_deadlines() -> void:
+	_mei_open_busy_since = -1
+	_mei_open_prime_deadline = -1
+
+
+func _mei_open_busy_expired(now: int, deadline_length: int) -> bool:
+	if _mei_open_busy_since < 0:
+		_mei_open_busy_since = now
+	return now - _mei_open_busy_since >= deadline_length
 
 
 func _begin_background_movie_open(ticket: CsxHostClass.MovieOpenTicket) -> bool:
@@ -1131,12 +1202,9 @@ func _begin_background_movie_open(ticket: CsxHostClass.MovieOpenTicket) -> bool:
 		if candidate.contains("://") and not candidate.begins_with("res://") and not candidate.begins_with("user://"):
 			# The platform owns URI reconciliation, not the native filesystem.
 			return false
-		if not readable_candidates.has(candidate) and FileAccess.file_exists(candidate):
-			if not _native_mei_can_open_path(candidate):
-				# Do not skip a packed or platform-specific candidate in favor
-				# of a lower-priority loose file. Keep the FileAccess boundary.
-				return false
+		if FileAccess.file_exists(candidate):
 			readable_candidates.append(candidate)
+			break # Resolve names once; never substitute after a decode failure.
 	var codec: Object = ClassDB.instantiate("YzkCodec")
 	if codec == null or not codec.has_method("queue_mei_open"):
 		return false
@@ -1145,7 +1213,10 @@ func _begin_background_movie_open(ticket: CsxHostClass.MovieOpenTicket) -> bool:
 	_mei_open_ticket = ticket
 	_mei_open_codec = codec
 	_mei_open_paths = readable_candidates
-	_mei_open_use_wav = not _can_use_experimental_mei_pcm(codec)
+	_reset_mei_open_deadlines()
+	if not _has_mei_pcm_transport_abi(codec):
+		push_warning("MEI streaming PCM requires the matching native transport ABI.")
+		_mei_open_paths.clear()
 	return true
 
 
@@ -1153,28 +1224,27 @@ func _reset_background_movie_open() -> void:
 	_mei_open_ticket = null
 	_mei_open_codec = null
 	_mei_open_paths.clear()
+	_mei_open_packed_read = null
+	_mei_open_packed_bytes = PackedByteArray()
 	_mei_open_generation = 0
-	_mei_open_audio = null
 	_mei_open_audio_decoded = {}
 	_mei_open_stream = null
-	_mei_open_use_wav = false
+	_reset_mei_open_deadlines()
 
 
-func _reap_background_audio(wait: bool = false) -> void:
-	if _mei_retiring_audio != null and (wait or _mei_retiring_audio.ready()):
-		_mei_retiring_audio.finish()
-		_mei_retiring_audio = null
+func _reap_packed_mei_reads(wait: bool = false) -> void:
+	if _mei_retiring_packed_read != null and (wait or _mei_retiring_packed_read.ready()):
+		_mei_retiring_packed_read.finish()
+		_mei_retiring_packed_read = null
 
 
 func _cancel_background_movie_open() -> void:
 	if _mei_open_ticket == null:
 		return
 	_mei_open_ticket.cancelled = true
+	if _mei_open_packed_read != null:
+		_mei_retiring_packed_read = _mei_open_packed_read
 	_retire_mei_stream(_mei_open_stream)
-	if _mei_open_audio != null:
-		# The setter can't be interrupted while holding/waiting for the audio
-		# mutex. Retire the detached object, never allow it to publish.
-		_mei_retiring_audio = _mei_open_audio
 	if host != null and host.movie_open_pending_owner == _mei_open_ticket.owner_id:
 		host.movie_open_pending_owner = -1
 	if _mei_open_codec != null and mei_movie_codec == _mei_open_codec:
@@ -1195,7 +1265,7 @@ func _advance_background_movie_open() -> void:
 	if _mei_open_ticket.cancelled or host == null or host.movie_open_pending_owner != _mei_open_ticket.owner_id:
 		_cancel_background_movie_open()
 		return
-	if _mei_open_ticket.resolved or _mei_retiring_codec != null or _mei_retiring_audio != null or _mei_retiring_stream != null or _mei_application_suspended:
+	if _mei_open_ticket.resolved or _mei_retiring_codec != null or _mei_retiring_stream != null or _mei_retiring_transport_pcm != null or _mei_retiring_packed_read != null or _mei_application_suspended:
 		return
 	if _mei_open_paths.is_empty():
 		_mei_open_ticket.resolved = true
@@ -1204,7 +1274,7 @@ func _advance_background_movie_open() -> void:
 	if _mei_open_stream != null:
 		_mei_open_stream.tick()
 		if _mei_open_stream.phase == MeiPcmController.Phase.FAILED:
-			_retry_mei_open_as_wav()
+			_fail_streaming_mei_open(path, _mei_open_stream.fault)
 		elif _mei_open_stream.can_commit_prepared():
 			var decoded := _mei_open_audio_decoded
 			var audio := _mei_open_stream
@@ -1219,31 +1289,41 @@ func _advance_background_movie_open() -> void:
 			_mei_stream_extra_bytes += audio.decoder_reserved_bytes + audio.sink.accounted_ring_bytes()
 			_mei_open_ticket.succeeded = true
 			_mei_open_ticket.resolved = true
+		elif _mei_open_prime_deadline >= 0 and Time.get_ticks_usec() >= _mei_open_prime_deadline:
+			_fail_streaming_mei_open(path, "bounded PCM prime expired")
 		return
-	if _mei_open_audio != null:
-		if not _mei_open_audio.ready():
-			return
-		var audio := _mei_open_audio
-		var decoded := _mei_open_audio_decoded
-		_mei_open_audio = null
-		_mei_open_audio_decoded = {}
-		if audio.finish():
-			_commit_background_movie_open(path, decoded, audio.stream)
-		else:
-			_fail_background_movie_open(path, "detached audio preparation failed")
-		return
-	var use_stream := not _mei_open_use_wav
-	if use_stream and not _mei_open_audio_decoded.is_empty():
+	if not _mei_open_audio_decoded.is_empty():
 		_try_prepare_background_movie_pcm()
 		return
 	if _mei_open_generation <= 0:
-		var ordinary := ProjectSettings.globalize_path(path)
-		_mei_open_generation = int(_mei_open_codec.call("queue_mei_open", ordinary, false) if use_stream else _mei_open_codec.call("queue_mei_open", ordinary))
+		if not _native_mei_can_open_path(path):
+			if _mei_open_packed_bytes.is_empty():
+				if _mei_open_packed_read == null:
+					_mei_open_packed_read = PackedMeiInput.new()
+					if not _mei_open_packed_read.begin(path):
+						_mei_open_packed_read = null
+						_fail_background_movie_open(path, "cannot schedule packed MEI FileAccess read")
+					return
+				if not _mei_open_packed_read.ready():
+					return
+				var pulled := _mei_open_packed_read.finish()
+				_mei_open_packed_read = null
+				if not pulled.get("ok", false):
+					_fail_background_movie_open(path, str(pulled.get("error", "packed MEI FileAccess failed")))
+					return
+				_mei_open_packed_bytes = pulled.get("data", PackedByteArray())
+			_mei_open_generation = int(_mei_open_codec.call("queue_mei_open_bytes", _mei_open_packed_bytes))
+		else:
+			var ordinary := ProjectSettings.globalize_path(path)
+			_mei_open_generation = int(_mei_open_codec.call("queue_mei_open", ordinary, false))
 		if _mei_open_generation < 0:
-			if use_stream:
-				_retry_mei_open_as_wav()
-			else:
-				_fail_background_movie_open(path, "could not schedule decoder")
+			_fail_background_movie_open(path, "could not schedule decoder")
+		elif _mei_open_generation == 0:
+			if _mei_open_busy_expired(Time.get_ticks_usec(), MEI_STREAM_ADMISSION_TIMEOUT_USEC):
+				_fail_background_movie_open(path, "media admission remained busy")
+		else:
+			_mei_open_packed_bytes = PackedByteArray()
+			_mei_open_busy_since = -1
 		return
 	var result: Dictionary = _mei_open_codec.call("poll_mei_open", _mei_open_generation)
 	var status := int(result.get("status", MeiGroupDecoder.ERROR))
@@ -1251,43 +1331,42 @@ func _advance_background_movie_open() -> void:
 		return
 	_mei_open_generation = 0
 	if status != MeiGroupDecoder.READY:
-		if use_stream:
-			_retry_mei_open_as_wav()
-		else:
-			_fail_background_movie_open(path, str(result.get("error", "invalid initial frame")))
+		_fail_background_movie_open(path, str(result.get("error", "invalid initial frame")))
 		return
 	var decoded: Dictionary = result["decoded"]
-	# Video-only resources do not need a prepared PCM reader.
-	if use_stream and bool(decoded.get("has_audio", true)):
+	if not decoded.get("audio_data", PackedByteArray()).is_empty():
+		_fail_background_movie_open(path, "native transport unexpectedly returned a complete audio payload")
+		return
+	if not bool(decoded.get("has_audio", true)):
+		_commit_background_movie_open(path, decoded)
+	elif not bool(decoded.get("supports_streaming_pcm", true)):
+		_fail_background_movie_open(path, "native PCM streaming does not cover this audio format")
+	else:
 		_mei_open_audio_decoded = decoded
 		_try_prepare_background_movie_pcm()
-		return
-	var wav := _make_mei_audio_stream(decoded)
-	if wav == null:
-		_commit_background_movie_open(path, decoded)
-		return
-	var pending := DetachedMeiAudio.new(wav, decoded["audio_data"],
-		int(decoded["bits_per_sample"]), str(decoded.get("pcm_encoding", "")), decoded.get("pcm_reservation"))
-	if not pending.begin():
-		_fail_background_movie_open(path, "cannot schedule detached audio preparation")
-		return
-	_mei_open_audio = pending
-	_mei_open_audio_decoded = decoded
 
 
 func _try_prepare_background_movie_pcm() -> void:
 	var prepared: Dictionary = _mei_open_codec.call("create_prepared_pcm_reader")
 	if prepared.get("busy", false):
-		return # Reuse the prepared source rather than retrying as a bigger WAV open.
+		if _mei_open_busy_expired(Time.get_ticks_usec(), MEI_STREAM_ADMISSION_TIMEOUT_USEC):
+			_fail_streaming_mei_open(str(_mei_open_paths.front()), "bounded PCM admission expired")
+		return
+	_mei_open_busy_since = -1
 	_mei_open_stream = MeiPcmController.new()
 	_mei_open_stream.autoplay_when_ready = false
 	if not _mei_open_stream.open_prepared(mei_audio_player, prepared):
-		_retry_mei_open_as_wav()
+		_fail_streaming_mei_open(str(_mei_open_paths.front()), "could not create the native PCM reader")
 		return
 	_mei_stream_extra_bytes = -int(prepared["shared_encoded_bytes"])
+	_mei_open_prime_deadline = Time.get_ticks_usec() + MEI_STREAM_PRIME_TIMEOUT_USEC
 
 
 func _reap_mei_stream() -> void:
+	if _mei_retiring_transport_pcm != null:
+		_mei_retiring_transport_pcm.tick(false)
+		if not _mei_retiring_transport_pcm.retirement_pending():
+			_mei_retiring_transport_pcm = null
 	if _mei_retiring_stream == null:
 		return
 	_mei_retiring_stream.tick(false)
@@ -1296,6 +1375,9 @@ func _reap_mei_stream() -> void:
 
 
 func _finish_retiring_mei_stream() -> void:
+	if _mei_retiring_transport_pcm != null:
+		_mei_retiring_transport_pcm.finish_retirement()
+		_mei_retiring_transport_pcm = null
 	if _mei_retiring_stream != null:
 		_mei_retiring_stream.finish_retirement()
 		_mei_retiring_stream = null
@@ -1309,19 +1391,16 @@ func _retire_mei_stream(audio: MeiPcmController) -> void:
 		_mei_retiring_stream = audio
 
 
-func _retry_mei_open_as_wav() -> void:
-	# Use the same authored candidate before falling through to another file.
-	# A format outside the opt-in features is not an OpenMovie failure.
+func _fail_streaming_mei_open(path: String, reason: String) -> void:
 	_retire_mei_stream(_mei_open_stream)
 	_mei_open_stream = null
 	_mei_open_audio_decoded = {}
 	_mei_stream_extra_bytes = 0
-	_mei_open_use_wav = true
-	_mei_open_codec = ClassDB.instantiate("YzkCodec")
+	_fail_background_movie_open(path, reason)
 
 
-func _commit_background_movie_open(path: String, decoded: Dictionary, audio: AudioStreamWAV = null) -> void:
-	if _install_mei_movie(path, _mei_open_codec, PackedByteArray(), decoded, audio):
+func _commit_background_movie_open(path: String, decoded: Dictionary) -> void:
+	if _install_mei_movie(path, _mei_open_codec, PackedByteArray(), decoded):
 		_mei_open_ticket.succeeded = true
 		_mei_open_ticket.resolved = true
 		return
@@ -1329,61 +1408,16 @@ func _commit_background_movie_open(path: String, decoded: Dictionary, audio: Aud
 
 
 func _fail_background_movie_open(path: String, reason: String) -> void:
-	push_warning("MEI background open failed for %s: %s" % [path, reason])
-	_mei_open_paths.pop_front()
-	if not _mei_open_paths.is_empty():
-		_mei_open_codec = ClassDB.instantiate("YzkCodec")
-		_mei_open_use_wav = not _can_use_experimental_mei_pcm(_mei_open_codec)
+	mei_movie_last_decode_error = "MEI open failed for %s: %s" % [path, reason]
+	push_warning(mei_movie_last_decode_error)
+	_mei_open_paths.clear()
+	_mei_open_packed_bytes = PackedByteArray()
+	_reset_mei_open_deadlines()
+	if _mei_open_ticket != null:
+		_mei_open_ticket.resolved = true
 
 
-func _open_native_mei_movie(path: String) -> bool:
-	if mei_movie_open_path == path and mei_movie_decoded.get("ok", false):
-		return true
-	if not mei_movie_open_path.is_empty():
-		_close_native_mei_movie()
-	if _mei_retiring_codec != null:
-		# OpenMovie already promises a synchronous result. In an immediate
-		# reopen, serialize with the retiring frame instead of exceeding the
-		# global codec reservation with a second open.
-		_mei_retiring_codec.call("cancel_mei_background", true)
-		_mei_retiring_codec = null
-	_finish_retiring_mei_stream()
-	_reap_background_audio(true)
-	if not ClassDB.class_exists("YzkCodec"):
-		push_warning("MEI playback requires the native YzkCodec extension")
-		return false
-	var movie_data: Dictionary = BoundedFileReader.read(path, MAX_MEI_FILE_BYTES)
-	if not movie_data.get("ok", false):
-		push_warning("MEI file could not be safely read: %s" % movie_data.get("error", path))
-		return false
-	var bytes: PackedByteArray = movie_data.get("data", PackedByteArray())
-	if bytes.is_empty():
-		push_warning("MEI file is empty: %s" % path)
-		return false
-	var codec: Object = ClassDB.instantiate("YzkCodec")
-	if codec == null:
-		return false
-	var decoded: Variant = codec.call("decode_mei", bytes)
-	if not decoded is Dictionary or not decoded.get("ok", false):
-		push_warning("MEI container decode failed for %s: %s" % [path, decoded.get("error", "invalid result") if decoded is Dictionary else "invalid result"])
-		return false
-	return _install_mei_movie(path, codec, bytes, decoded)
-
-
-func _make_mei_audio_stream(decoded: Dictionary) -> AudioStreamWAV:
-	var bits := int(decoded.get("bits_per_sample", 0))
-	var channels := int(decoded.get("channels", 0))
-	var audio_data: Variant = decoded.get("audio_data", PackedByteArray())
-	if not audio_data is PackedByteArray or audio_data.is_empty() or not bits in [8, 16] or not channels in [1, 2]:
-		return null
-	var audio := AudioStreamWAV.new()
-	audio.format = AudioStreamWAV.FORMAT_8_BITS if bits == 8 else AudioStreamWAV.FORMAT_16_BITS
-	audio.mix_rate = int(decoded.get("sample_rate", 0))
-	audio.stereo = channels == 2
-	return audio
-
-
-func _install_mei_movie(path: String, codec: Object, bytes: PackedByteArray, decoded: Dictionary, prepared_audio: AudioStreamWAV = null) -> bool:
+func _install_mei_movie(path: String, codec: Object, bytes: PackedByteArray, decoded: Dictionary) -> bool:
 	if not _has_valid_mei_initial_frame(decoded):
 		push_warning("MEI file has no decoded initial frame: %s" % path)
 		return false
@@ -1416,18 +1450,7 @@ func _install_mei_movie(path: String, codec: Object, bytes: PackedByteArray, dec
 	mei_movie_frame_duration = clampf(mei_movie_frame_duration, 1.0 / 120.0, 1.0)
 	mei_movie_audio_clock_frame = 0
 	mei_audio_player.stop()
-	if prepared_audio == null:
-		prepared_audio = _make_mei_audio_stream(decoded)
-		if prepared_audio != null:
-			var wav_data := MioPcmAdapter.pcm_for_wav(decoded["audio_data"],
-				int(decoded["bits_per_sample"]), str(decoded.get("pcm_encoding", "")))
-			if wav_data.is_empty():
-				prepared_audio = null
-			else:
-				prepared_audio.data = wav_data
-	if prepared_audio != null and decoded.get("pcm_reservation") != null:
-		prepared_audio.set_meta(&"_yzk_media_reservation", decoded["pcm_reservation"])
-	mei_audio_player.stream = prepared_audio
+	mei_audio_player.stream = null
 	if host != null:
 		host.movie_total_frames = frame_count
 		host.movie_stored_frame_count = frames.size()
@@ -1486,9 +1509,8 @@ func _cleanup_abandoned_movie_owner() -> void:
 func _start_native_mei_movie(path: String, play_mode: int = 0, rewind_frame: int = -1, end_frame: int = -1, repeat_portion: bool = false, movie_instance_id: int = -1) -> bool:
 	if host != null and movie_instance_id != -1 and host.movie_owner_instance_id != -1 and host.movie_owner_instance_id != movie_instance_id:
 		return false
-	if mei_movie_open_path != path or mei_movie_codec == null:
-		if not _open_native_mei_movie(path):
-			return false
+	if mei_movie_open_path != path or mei_movie_codec == null or _mei_stream_source:
+		return false
 	var decoded: Dictionary = mei_movie_decoded
 	var frame_count := int(decoded.get("frame_count", mei_movie_frames.size()))
 	var duration_ms := int(decoded.get("duration_ms", 0))
@@ -1520,11 +1542,6 @@ func _start_native_mei_movie(path: String, play_mode: int = 0, rewind_frame: int
 	mei_movie_loop = ((play_mode & MEI_PLAY_FLAG_LOOP) != 0) or repeat_portion
 	mei_movie_no_skip_frame = (play_mode & MEI_PLAY_FLAG_NO_SKIP_FRAME) != 0
 	mei_movie_decode_flags = play_mode & (MEI_PLAY_FLAG_NO_LOOP_FILTER | MEI_PLAY_FLAG_USE_LOOP_FILTER)
-	# Only a forward one-shot from the declared audio origin is qualified.
-	# Keep established behavior for restarts, loops and rewinding portions.
-	if _mei_stream_source and (resume_index != 0 or mei_movie_loop or loop_start != 0 or loop_end != actual_frame_count or _mei_application_suspended or _mei_stream_audio == null):
-		if not _promote_mei_stream_to_wav():
-			return false
 	var first_frame_flags := int(mei_movie_frames[0].get("operation_flags", 0)) if not mei_movie_frames.is_empty() else 0
 	var first_frame_filter_flags := first_frame_flags & MEI_FRAME_LOOP_FILTER_MASK
 	var suppress_first_frame_filter := (mei_movie_decode_flags & MEI_PLAY_FLAG_NO_LOOP_FILTER) != 0
@@ -1542,21 +1559,14 @@ func _start_native_mei_movie(path: String, play_mode: int = 0, rewind_frame: int
 		_mei_anchor_reservation = mei_movie_decoded.get("media_reservation")
 		_show_reserved_mei_frame(mei_movie_first_rgba, mei_movie_width, mei_movie_height, 0, _mei_anchor_reservation)
 	else:
-		if not _on_movie_seek_requested(resume_index, -1, false) or mei_movie_displayed_index != resume_index:
+		if not _on_movie_seek_requested(resume_index, -1) or mei_movie_displayed_index != resume_index:
 			push_error("MEI could not restore frame %d before playback" % resume_index)
-			return false
-	if _mei_stream_audio != null and not _mei_stream_audio.commit_prepared():
-		if not _promote_mei_stream_to_wav():
 			return false
 	mei_movie_active = true
 	mei_video_backdrop.visible = true
 	mei_video_rect.visible = true
 	mei_video_backdrop.move_to_front()
 	mei_video_rect.move_to_front()
-	if _mei_stream_audio == null:
-		_restart_mei_audio(_mei_frame_position_seconds(resume_index))
-	else:
-		_mei_stream_clock.reset(_mei_stream_audio.media_seconds(), Time.get_ticks_usec())
 	mei_movie_audio_clock_frame = resume_index
 	_queue_mei_background()
 	if host != null:
@@ -1589,9 +1599,8 @@ func _on_movie_loop_portion_requested(rewind_frame: int, end_frame: int, repeat_
 	):
 		push_warning("MovieSprite rewinding portion [%d,%d) is outside the opened movie" % [loop_start, loop_end])
 		return
-	if _mei_stream_source and (repeat_portion or loop_start != 0 or loop_end != mei_movie_frames.size()):
-		if not _promote_mei_stream_to_wav():
-			return
+	if _mei_stream_source:
+		return # Authored streaming range mutations use the scoped ticket.
 	mei_movie_loop_start_frame = loop_start
 	mei_movie_loop_end_frame = loop_end
 	mei_movie_repeat_portion = repeat_portion
@@ -1610,58 +1619,108 @@ func _mei_frame_position_seconds(frame_index: int) -> float:
 	return float(position_ms) / 1000.0
 
 
+func _bind_mei_pcm_clock() -> bool:
+	var sink := _mei_stream_audio.sink
+	_mei_short_loop_observed = 0
+	return sink._playback != null and _mei_stream_clock.bind(sink._playback.get_instance_id(),
+		_mei_stream_audio.rate, sink.first_sample, sink.end_exclusive)
+
+
+func _observe_mei_pcm(flow: MeiPresentedSampleClock.Flow) -> bool:
+	if _mei_stream_audio == null or _mei_stream_audio.sink._playback == null:
+		return false
+	if _mei_stream_clock.is_source_eof and flow == MeiPresentedSampleClock.Flow.PAUSED:
+		return true
+	var sink := _mei_stream_audio.sink
+	return _mei_stream_clock.observe(sink._playback.get_instance_id(), sink.transport_consumed, flow, sink.loop_first_sample)
+
+
 func _mei_audio_target_frame() -> int:
-	if _mei_stream_audio != null:
-		return _update_mei_audio_clock_frame(_mei_stream_clock.advance(_mei_stream_audio.media_seconds(), Time.get_ticks_usec()))
-	if mei_audio_player == null or mei_audio_player.stream == null or mei_movie_frame_duration <= 0.0:
+	var declared := int(mei_movie_decoded.get("frame_count", 0))
+	var duration := int(mei_movie_decoded.get("duration_ms", 0))
+	var by_sample := _mei_stream_clock.picture_index(declared, duration)
+	if by_sample < 0:
 		return mei_movie_audio_clock_frame
-	var position_seconds := mei_audio_player.get_playback_position()
-	position_seconds += AudioServer.get_time_since_last_mix()
-	position_seconds -= AudioServer.get_output_latency()
-	return _update_mei_audio_clock_frame(position_seconds)
-
-
-func _update_mei_audio_clock_frame(position_seconds: float) -> int:
-	if mei_movie_frame_duration <= 0.0:
-		return mei_movie_audio_clock_frame
-	var estimated_frame := floori(maxf(0.0, position_seconds) / mei_movie_frame_duration)
-	var max_frame := maxi(0, mei_movie_frames.size() - 1)
-	mei_movie_audio_clock_frame = maxi(mei_movie_audio_clock_frame, clampi(estimated_frame, 0, max_frame))
+	var max_visible := mini(mei_movie_frames.size(), mei_movie_loop_end_frame) - 1
+	mei_movie_audio_clock_frame = maxi(mei_movie_audio_clock_frame, clampi(by_sample, 0, maxi(0, max_visible)))
 	return mei_movie_audio_clock_frame
 
 
 func _has_mei_audio_clock() -> bool:
-	if _mei_stream_audio != null:
-		return mei_movie_audio_clock_enabled and _mei_stream_audio.phase == MeiPcmController.Phase.PLAYING
-	return (
-		mei_movie_audio_clock_enabled
-		and mei_audio_player != null
-		and mei_audio_player.stream != null
-		and mei_audio_player.playing
-	)
+	return mei_movie_audio_clock_enabled and _mei_stream_audio != null and _mei_stream_audio.phase == MeiPcmController.Phase.PLAYING
 
 
 func _process_mei_movie(delta: float) -> void:
-	if _mei_application_suspended or not mei_movie_active or _mei_authored_seek_ticket != null or _mei_retiring_stream != null:
+	if _mei_application_suspended or not mei_movie_active or _mei_authored_seek_ticket != null \
+			or _mei_retiring_stream != null or _mei_pcm_transport != null:
 		return
 	if _mei_stream_audio != null:
 		_mei_stream_audio.tick()
-		if not mei_movie_codec.call("prepared_pcm_aggregate_idle") or _mei_retiring_audio != null:
+		var pcm_phase := _mei_stream_audio.phase
+		var flow := MeiPresentedSampleClock.Flow.PAUSED
+		match pcm_phase:
+			MeiPcmController.Phase.PLAYING: flow = MeiPresentedSampleClock.Flow.RUNNING
+			MeiPcmController.Phase.ENDED: flow = MeiPresentedSampleClock.Flow.SOURCE_EOF
+			MeiPcmController.Phase.STARVED: flow = MeiPresentedSampleClock.Flow.STARVED
+		if pcm_phase != MeiPcmController.Phase.FAILED and not _observe_mei_pcm(flow):
+			mei_movie_last_decode_error = "MEI PCM clock rejected the committed source interval."
+			push_warning(mei_movie_last_decode_error)
+			_stop_mei_movie()
 			return
-		match _mei_stream_audio.phase:
+		match pcm_phase:
 			MeiPcmController.Phase.BUFFERING, MeiPcmController.Phase.STARVED:
-				_mei_stream_clock.hold(Time.get_ticks_usec())
+				var sink := _mei_stream_audio.sink
+				if mei_movie_loop and sink.loop_first_sample >= 0 and sink.consumed_until == sink.end_exclusive \
+						and sink.transport_consumed == sink.transport_submitted \
+						and (_mei_pcm_loop_splice == null or not _mei_pcm_loop_splice.uploaded):
+					_cancel_mei_pcm_loop_splice()
+					mei_pcm_loop_buffered_restarts += 1
+					_begin_pcm_loop_rewind()
+					return
 				if not _mei_stream_audio.can_commit_prepared() or not _mei_stream_audio.commit_prepared():
 					return
 			MeiPcmController.Phase.FAILED:
-				if not _promote_mei_stream_to_wav():
-					_stop_mei_movie()
-					return
+				mei_movie_last_decode_error = "Streaming PCM failed: %s" % _mei_stream_audio.fault
+				push_warning("MEI playback halted: %s" % mei_movie_last_decode_error)
+				_stop_mei_movie()
+				return
+		if _mei_stream_audio.sink._short_loop_period > 0:
+			if not mei_movie_loop or mei_movie_loop_end_frame != mei_movie_loop_start_frame + 1 or mei_movie_displayed_index != mei_movie_loop_start_frame:
+				mei_movie_last_decode_error = "Cached PCM window lost its single authored picture"
+				push_warning(mei_movie_last_decode_error)
+				_stop_mei_movie()
+				return
+			# The immutable picture selected by the scoped transaction
+			# is the exact frame for every audible period. Replacing it
+			# with an identical texture or decoding beyond END would
+			# make visible replay dependent on mixer quantum size.
+			var audible := _mei_stream_clock.loop_index
+			mei_pcm_short_loop_audible_periods += maxi(0, audible - _mei_short_loop_observed)
+			_mei_short_loop_observed = audible
+			if _mei_stream_audio.decoder_reserved_bytes == 0:
+				_mei_stream_extra_bytes = _mei_stream_audio.sink.accounted_ring_bytes()
+			return
+		if _publish_mei_pcm_loop_if_audible():
+			return
 	if _mei_loop_seek_job != null or _mei_background_rewind >= 0:
 		_advance_mei_rewind(_new_mei_tick_budget())
 		return
 	var due_frames := 0
 	var audio_clock_active := _has_mei_audio_clock()
+	if _mei_stream_clock.is_source_eof and mei_movie_audio_clock_enabled:
+		var last_legal := mini(mei_movie_frames.size(), mei_movie_loop_end_frame) - 1
+		# Only a genuine video tail beyond source EOF uses elapsed picture
+		# time. Do not use that time to mint new consumed PCM samples.
+		if _mei_audio_target_frame() >= last_legal:
+			if mei_movie_displayed_index >= last_legal:
+				if mei_movie_loop:
+					_advance_mei_rewind(_new_mei_tick_budget())
+				else:
+					if host != null:
+						host.movie_decoder_cursor = maxi(0, host.movie_total_frames - 1) if mei_movie_loop_end_frame >= mei_movie_frames.size() else mei_movie_displayed_index
+					_finish_mei_movie()
+				return
+			audio_clock_active = true
 	if audio_clock_active:
 		var audio_target_frame := _mei_audio_target_frame()
 		due_frames = maxi(0, audio_target_frame - mei_movie_displayed_index)
@@ -1735,14 +1794,14 @@ func _new_mei_tick_budget() -> MeiGroupDecoder.TickBudget:
 	return MeiGroupDecoder.TickBudget.new(MEI_MAX_DECODES_PER_TICK, MEI_MAX_INDEX_STEPS_PER_TICK, MEI_SOFT_TICK_BUDGET_USEC)
 
 
-func _on_movie_seek_requested(frame_index: int, authored_clock_cursor: int = -1, allow_legacy_wav: bool = true) -> bool:
-	if not _mei_seek_owner_matches():
+func _on_movie_seek_requested(frame_index: int, authored_clock_cursor: int = -1) -> bool:
+	if _mei_stream_source or not _mei_seek_owner_matches():
 		return false
 	_cancel_authored_movie_seek()
 	if host != null:
 		host.movie_seek_result = false
 	var seek := _new_mei_seek(frame_index)
-	if seek == null or (allow_legacy_wav and _mei_stream_source and not _promote_mei_stream_to_wav()):
+	if seek == null:
 		return false
 	# This explicit synchronous API may wait rather than admit work inheriting
 	# PCM reservation freed by a reader that is only marked canceled.
@@ -1770,6 +1829,13 @@ func _new_mei_seek(frame_index: int) -> MeiSeekDecoder:
 func _advance_mei_rewind(budget: MeiGroupDecoder.TickBudget) -> void:
 	if not mei_movie_loop:
 		_finish_mei_movie()
+		return
+	if _mei_stream_source:
+		if _mei_pcm_loop_splice != null and _mei_pcm_loop_splice.uploaded:
+			return # Matching samples are queued in this same live device ring.
+		_cancel_mei_pcm_loop_splice()
+		mei_pcm_loop_buffered_restarts += 1
+		_begin_pcm_loop_rewind()
 		return
 	if _mei_background_available() and _mei_loop_seek_job == null:
 		if _advance_background_mei_rewind():
@@ -1801,60 +1867,569 @@ func _advance_mei_rewind(budget: MeiGroupDecoder.TickBudget) -> void:
 		_stop_mei_movie()
 
 
-func _promote_mei_stream_to_wav() -> bool:
-	if not _mei_stream_source or mei_movie_codec == null or not mei_movie_codec.call("prepared_pcm_aggregate_idle") or _mei_retiring_audio != null:
+func _mei_pcm_sample_at_picture(index: int, count: int, rate: int, available: int) -> int:
+	if index >= mei_movie_frames.size():
+		# Stored-record EOF can be one before the metadata count.
+		return available
+	var duration := int(mei_movie_decoded.get("duration_ms", 0))
+	if count <= 0 or duration <= 0:
+		return clampi(int(float(index) * mei_movie_frame_duration * rate), 0, available)
+	@warning_ignore("integer_division")
+	var millis := maxi(0, index) * duration / count
+	@warning_ignore("integer_division")
+	return clampi(millis * rate / 1000, 0, available)
+
+
+func _begin_authored_movie_transport(ticket: CsxHostClass.MovieTransportTicket) -> bool:
+	if not _mei_stream_source:
 		return false
-	var audio := _mei_stream_audio
-	var resume_on_failure := audio != null and not _mei_application_suspended
-	if resume_on_failure:
-		audio.pause_application()
-	var position := audio.media_seconds() if audio != null else _mei_frame_position_seconds(mei_movie_displayed_index)
-	var held_rewind := _mei_background_rewind
-	_cancel_mei_background(true)
-	# Keep both the current ring and its position intact until the immutable
-	# snapshot has yielded a valid legacy WAV. Charge the full additional
-	# retention and don't run the video decoder during aggregate allocation.
-	var held_pixels := mei_movie_width * mei_movie_height * 4 * (5 + mei_movie_queue.size())
-	var pcm: Dictionary = mei_movie_codec.call("aggregate_prepared_pcm", maxi(0, _mei_stream_extra_bytes) + held_pixels)
-	var decoded := mei_movie_decoded.duplicate()
-	decoded["audio_data"] = pcm.get("audio_data", PackedByteArray())
-	var wav := _make_mei_audio_stream(decoded) if pcm.get("ok", false) else null
-	if wav == null:
-		if resume_on_failure:
-			audio.resume_application()
-		_mei_background_rewind = held_rewind
-		if mei_movie_active:
-			_queue_mei_background()
-		push_warning("MEI streaming/WAV handoff rejected: %s" % str(pcm.get("error", "invalid PCM16 metadata")))
-		return false
-	wav.data = pcm["audio_data"]
-	decoded["pcm_reservation"] = pcm.get("media_reservation")
-	if decoded["pcm_reservation"] != null:
-		wav.set_meta(&"_yzk_media_reservation", decoded["pcm_reservation"])
-	_retire_mei_stream(audio)
-	_mei_stream_audio = null
-	mei_movie_decoded = decoded
-	mei_audio_player.stream = wav
-	_mei_stream_source = false
-	_mei_stream_extra_bytes = 0
-	if mei_movie_active:
-		_restart_mei_audio(position)
-		_queue_mei_background()
+	var play := ticket.kind == CsxHostClass.MovieTransportTicket.Kind.PLAY
+	if not play and not mei_movie_active:
+		return false # Author's initial range configuration has no transport to replace.
+	if _mei_pcm_transport != null:
+		if _mei_pcm_transport.control != null and not _mei_pcm_transport.control.cancelled:
+			ticket.resolved = true
+			return true
+		_cancel_mei_pcm_transport(true)
+	var count := int(mei_movie_decoded.get("frame_count", 0))
+	var first := maxi(0, ticket.rewind)
+	var last := mini(count if ticket.ending < 0 else ticket.ending, mei_movie_frames.size())
+	if ticket.rewind < -1 or ticket.ending < -1 or ticket.ending > count or first >= last:
+		ticket.resolved = true
+		return true
+	var job := MeiPcmTransport.new()
+	job.kind = MeiPcmTransport.Kind.PLAY if play else MeiPcmTransport.Kind.RANGE
+	job.control = ticket
+	job.owner = ticket.owner_id
+	job.old_scope = ticket.scope
+	job.loop_first = first
+	job.loop_last = last
+	job.repeat = ticket.repeat
+	job.playback_mode = ticket.mode
+	job.cursor = maxi(0, mei_movie_displayed_index)
+	job.flags = ticket.mode & (MEI_PLAY_FLAG_NO_LOOP_FILTER | MEI_PLAY_FLAG_USE_LOOP_FILTER) if play else mei_movie_decode_flags
+	if not _begin_mei_pcm_transport(job):
+		ticket.resolved = true
 	return true
 
 
-func _restart_mei_audio(position_seconds: float) -> void:
-	_mei_deferred_audio_start = -1.0
-	if mei_audio_player == null or mei_audio_player.stream == null:
+func _begin_pcm_authored_seek(ticket: CsxHostClass.MovieSeekTicket) -> bool:
+	if _mei_pcm_transport != null:
+		if _mei_pcm_transport.authored_seek != null and not _mei_pcm_transport.authored_seek.cancelled:
+			ticket.resolved = true
+			return true
+		_cancel_mei_pcm_transport(true)
+	var job := MeiPcmTransport.new()
+	job.kind = MeiPcmTransport.Kind.SEEK
+	job.authored_seek = ticket
+	job.owner = ticket.owner_id
+	job.old_scope = ticket.scope
+	job.cursor = ticket.requested_frame
+	job.loop_last = mei_movie_loop_end_frame if mei_movie_active else mei_movie_frames.size()
+	job.flags = mei_movie_decode_flags
+	host.movie_seek_result = false
+	if not _begin_mei_pcm_transport(job):
+		ticket.resolved = true
+	return true
+
+
+func _begin_pcm_loop_rewind() -> void:
+	var job := MeiPcmTransport.new()
+	job.kind = MeiPcmTransport.Kind.REWIND
+	job.owner = mei_movie_instance_id
+	job.old_scope = host.current_command_scope() if host != null else -1
+	job.cursor = mei_movie_loop_start_frame
+	job.loop_last = mei_movie_loop_end_frame
+	job.flags = mei_movie_decode_flags
+	if not _begin_mei_pcm_transport(job):
+		push_error("MEI PCM rewind could not start")
+		_stop_mei_movie()
+
+
+func _begin_mei_pcm_transport(job: MeiPcmTransport) -> bool:
+	if runtime_shutdown or host == null or host.movie_owner_instance_id != job.owner or not _mei_stream_source or mei_movie_codec == null or _mei_authored_seek_ticket != null or _mei_pcm_transport != null:
+		return false
+	var count := int(mei_movie_decoded.get("frame_count", 0))
+	var samples := int(mei_movie_decoded.get("sample_count_per_channel", 0))
+	var rate := int(mei_movie_decoded.get("sample_rate", 0))
+	if count <= 0 or samples <= 0 or rate <= 0 or job.cursor < 0 or job.cursor >= count or job.loop_last <= 0:
+		return false
+	# A not-yet-written speculation may be dropped. If its exact samples
+	# are already queued, preserve its state until this newer control
+	# actually commits or aborts and restores the original playback.
+	if _mei_pcm_loop_splice != null and not _mei_pcm_loop_splice.uploaded:
+		_cancel_mei_pcm_loop_splice()
+	job.decoder = mei_movie_codec
+	job.path = mei_movie_open_path
+	job.old_audio = _mei_stream_audio
+	job.previous_rewind = _mei_background_rewind
+	var now := Time.get_ticks_usec()
+	job.deadline = now + MEI_PCM_TRANSPORT_TIMEOUT_USEC
+	job.paused_at = now if _mei_application_suspended else -1
+	job.sample_end = _mei_pcm_sample_at_picture(job.loop_last, count, rate, samples)
+	job.sample_first = mini(job.sample_end, _mei_pcm_sample_at_picture(job.cursor, count, rate, samples))
+	if job.kind != MeiPcmTransport.Kind.RANGE:
+		var initial_op := int(mei_movie_frames[0].get("operation_flags", 0)) & MEI_FRAME_LOOP_FILTER_MASK
+		var suppress := (job.flags & MEI_PLAY_FLAG_NO_LOOP_FILTER) != 0
+		var force := (job.flags & MEI_PLAY_FLAG_USE_LOOP_FILTER) != 0
+		job.cached_picture = job.cursor == 0 and ((suppress and initial_op == 0) or (not suppress and (not force or (initial_op & 0x04) != 0)))
+		if not job.cached_picture:
+			job.seek = _new_mei_seek(job.cursor)
+			if job.seek == null:
+				return false
+	_maybe_stage_one_picture_pcm_period(job, count, rate, samples)
+	if job.short_period == null and job.kind == MeiPcmTransport.Kind.PLAY and not mei_movie_active and job.old_audio != null and job.old_audio.can_commit_prepared() and job.old_audio.sink.first_sample == job.sample_first and job.old_audio.sink.end_exclusive == job.sample_end:
+		job.audio = job.old_audio # Reuse the unchanged, unplayed open prime.
+	elif job.old_audio != null:
+		job.old_audio.pause_application()
+		if job.kind == MeiPcmTransport.Kind.RANGE:
+			job.sample_first = mini(job.sample_end, job.old_audio.sink.consumed_until)
+	_observe_mei_pcm(MeiPresentedSampleClock.Flow.PAUSED)
+	_cancel_mei_background()
+	_mei_pcm_transport = job
+	return true
+
+
+func _maybe_stage_one_picture_pcm_period(job: MeiPcmTransport, count: int, rate: int, total_samples: int) -> void:
+	if job.kind == MeiPcmTransport.Kind.RANGE:
 		return
-	mei_audio_player.stop()
+	var play := job.kind == MeiPcmTransport.Kind.PLAY
+	var loop_first := job.loop_first if play else mei_movie_loop_start_frame
+	var looping := (job.repeat or (job.playback_mode & MEI_PLAY_FLAG_LOOP) != 0) if play else mei_movie_loop
+	if not looping or job.cursor != loop_first or job.loop_last != loop_first + 1 or job.sample_first >= job.sample_end:
+		return
+	# Don't clamp an early PCM EOF into a purportedly gapless picture loop.
+	# The original stored-record endpoint has the declared terminal time.
+	var duration := int(mei_movie_decoded.get("duration_ms", 0))
+	if duration <= 0:
+		return
+	@warning_ignore("integer_division")
+	var millis := duration if job.loop_last >= mei_movie_frames.size() else job.loop_last * duration / count
+	@warning_ignore("integer_division")
+	var full_end := millis * rate / 1000
+	if full_end > total_samples:
+		return
+	var period := MeiPcmController.ShortPeriod.new()
+	var channels := int(mei_movie_decoded.get("channels", 0))
+	# The detached engine ring does not yet exist. Use an upper bound on
+	# collection, and independently verify the actual sink capacity at boot.
+	if period.configure(job.sample_first, job.sample_end, channels, MeiPcmController.Sink.MAX_SHORT_LOOP_FRAMES * 4):
+		job.short_period = period
+
+
+func _resolve_pcm_transport(job: MeiPcmTransport, status: int) -> void:
+	if job.control != null:
+		job.control.status = status
+		job.control.resolved = true
+	if job.authored_seek != null:
+		job.authored_seek.status = status
+		job.authored_seek.resolved = true
+
+
+func _cancel_mei_pcm_transport(restore: bool) -> void:
+	var job := _mei_pcm_transport
+	if job == null:
+		return
+	_mei_pcm_transport = null
+	_cancel_mei_background()
+	if job.audio != null and job.short_period != null:
+		job.audio._on_pcm = Callable()
+		job.short_period = null
+	if job.audio != null and job.audio != job.old_audio:
+		job.audio.close()
+		if job.audio.retirement_pending():
+			assert(_mei_retiring_transport_pcm == null)
+			_mei_retiring_transport_pcm = job.audio
+	_resolve_pcm_transport(job, 1)
+	if restore and host != null and host.movie_owner_instance_id == job.owner and job.decoder == mei_movie_codec and job.path == mei_movie_open_path and job.old_audio == _mei_stream_audio:
+		_mei_background_rewind = job.previous_rewind
+		if job.old_audio != null and not _mei_application_suspended:
+			job.old_audio.resume_application()
+		if mei_movie_active and _mei_background_rewind < 0:
+			_queue_mei_background()
+
+
+func _fail_pcm_transport(job: MeiPcmTransport, reason: String) -> void:
+	push_error("MEI PCM transport failed: " + reason)
+	var internal_rewind := job.kind == MeiPcmTransport.Kind.REWIND
+	_cancel_mei_pcm_transport(not internal_rewind)
+	if internal_rewind:
+		_stop_mei_movie()
+
+
+func _advance_mei_pcm_transport() -> void:
+	var job := _mei_pcm_transport
+	if job == null:
+		return
+	if host == null or job.owner != host.movie_owner_instance_id or job.old_scope != host.current_command_scope() or job.decoder != mei_movie_codec or job.path != mei_movie_open_path or job.old_audio != _mei_stream_audio or (job.control != null and job.control.cancelled) or (job.authored_seek != null and job.authored_seek.cancelled):
+		_cancel_mei_pcm_transport(true)
+		return
 	if _mei_application_suspended:
-		# A synchronous control call made during suspend must not start an
-		# old or new sound. Resume the exact requested media position later.
-		_mei_deferred_audio_start = position_seconds
 		return
-	mei_audio_player.stream_paused = false
-	mei_audio_player.play(position_seconds)
+	if Time.get_ticks_usec() >= job.deadline:
+		_fail_pcm_transport(job, "bounded decode or media-budget wait expired")
+		return
+	if _mei_retiring_stream != null or _mei_retiring_transport_pcm != null:
+		return
+	if job.audio == null:
+		var prepared: Dictionary = job.decoder.call("create_prepared_pcm_reader")
+		if prepared.get("busy", false):
+			return
+		var audio := MeiPcmController.new()
+		audio.autoplay_when_ready = false
+		if not audio.open_prepared(mei_audio_player, prepared, false, job.sample_first, job.sample_end):
+			_fail_pcm_transport(job, "could not open a bounded exact PCM reader")
+			return
+		job.shared_bytes = int(prepared.get("shared_encoded_bytes", 0))
+		job.audio = audio
+		if job.short_period != null:
+			audio._on_pcm = func(_epoch: int, first: int, pcm: PackedByteArray) -> void:
+				if not job.short_period.accept_source_block(first, pcm):
+					job.short_failed = true
+		return
+	job.audio.tick()
+	if job.audio.phase == MeiPcmController.Phase.FAILED:
+		_fail_pcm_transport(job, job.audio.fault)
+		return
+	if job.short_period != null and job.short_failed:
+		_fail_pcm_transport(job, "exact short PCM period was not contiguous")
+		return
+	if job.short_period != null and not job.short_installed:
+		if not job.short_period.is_complete():
+			return
+		@warning_ignore("integer_division")
+		var sink_period_limit := job.audio.sink._capacity / 4
+		if job.short_period.end - job.short_period.first > sink_period_limit:
+			# Valid playback on an unsupported mixer radius remains the
+			# ordinary scoped no-WAV path. Do not claim its short seam.
+			job.audio._on_pcm = Callable()
+			job.short_period = null
+		else:
+			var cached := job.audio.begin_exact_cached_loop(job.short_period, job.audio.epoch + 1)
+			if cached == MeiPcmController.Sink.Submit.BACK_PRESSURE:
+				return
+			if cached != MeiPcmController.Sink.Submit.ACCEPTED:
+				_fail_pcm_transport(job, "cached PCM writer could not claim the detached exact period")
+				return
+			job.short_installed = true
+			job.audio._on_pcm = Callable()
+			job.short_period = null
+			# Fill the same mixer ring to its ordinary priming threshold
+			# before publishing a short loop; never start with only one
+			# sub-quantum period buffered.
+			return
+	if job.audio.phase != MeiPcmController.Phase.ENDED and not job.audio.can_commit_prepared():
+		return
+	if job.seek != null and job.seek.selected.is_empty():
+		var extra := 0 if job.audio == job.old_audio else maxi(0, job.audio.decoder_reserved_bytes - job.shared_bytes) + job.audio.sink.accounted_ring_bytes()
+		var scheduled := _queue_mei_background(job.seek.target_index, job.flags, extra)
+		if scheduled == 0:
+			return
+		if scheduled < 0:
+			_fail_pcm_transport(job, "could not schedule the exact video picture")
+			return
+		var result := _poll_mei_background()
+		var status := int(result.get("status", MeiGroupDecoder.ERROR))
+		if status == MeiGroupDecoder.PENDING:
+			return
+		if status != MeiGroupDecoder.READY or not _unpack_detached_mei_seek(job.seek, result):
+			_fail_pcm_transport(job, "exact video picture was unavailable")
+			return
+	_commit_mei_pcm_transport(job)
+
+
+func _commit_mei_pcm_transport(job: MeiPcmTransport) -> void:
+	var play := job.kind == MeiPcmTransport.Kind.PLAY
+	var active := play or mei_movie_active
+	if job.audio.phase != MeiPcmController.Phase.ENDED and active and not job.audio.commit_prepared():
+		_fail_pcm_transport(job, "engine rejected the prepared sample ring")
+		# The engine may have replaced the old stream before refusing; do
+		# not claim old playback survived an actual sink commit failure.
+		_stop_mei_movie()
+		return
+	_mei_pcm_transport = null
+	_cancel_mei_pcm_loop_splice()
+	_mei_short_loop_observed = 0
+	if job.short_installed:
+		mei_pcm_short_loop_installs += 1
+	# Retire only after the new ring has been accepted; close checks the
+	# old stream's identity before clearing a shared AudioStreamPlayer.
+	if job.old_audio != null and job.old_audio != job.audio:
+		_retire_mei_stream(job.old_audio)
+	if job.old_audio != job.audio:
+		_mei_stream_extra_bytes = maxi(0, job.audio.decoder_reserved_bytes - job.shared_bytes) + job.audio.sink.accounted_ring_bytes()
+	_mei_stream_audio = job.audio
+	if not _bind_mei_pcm_clock():
+		mei_movie_last_decode_error = "MEI PCM clock could not bind the committed source interval."
+		push_warning(mei_movie_last_decode_error)
+		_resolve_pcm_transport(job, 1)
+		_stop_mei_movie()
+		return
+	if play:
+		mei_movie_play_flags = job.playback_mode
+		mei_movie_instance_id = job.owner
+		mei_movie_no_skip_frame = (job.playback_mode & MEI_PLAY_FLAG_NO_SKIP_FRAME) != 0
+		mei_movie_decode_flags = job.flags
+	if play or job.kind == MeiPcmTransport.Kind.RANGE:
+		mei_movie_loop_start_frame = job.loop_first
+		mei_movie_loop_end_frame = job.loop_last
+		mei_movie_repeat_portion = job.repeat
+		mei_movie_loop = job.repeat or (play and (job.playback_mode & MEI_PLAY_FLAG_LOOP) != 0)
+		if not _mei_loop_picture_matches(job.loop_first):
+			_mei_loop_picture_checkpoint = null
+		if not play:
+			var owner := job.control.owner_ref.get_ref() as CsxHostClass.HostSprite
+			if owner != null:
+				owner.movie_rewind_frame = job.control.rewind
+				owner.movie_end_frame = job.control.ending
+				owner.movie_repeat = job.control.repeat
+	if job.seek != null or job.cached_picture:
+		mei_movie_elapsed = 0.0
+		_mei_group_job = null
+		_mei_loop_seek_job = null
+		if job.seek != null:
+			mei_movie_queue = job.seek.queue
+			mei_movie_anchor_index = job.seek.anchor_index
+			mei_movie_anchor_rgba = job.seek.anchor_rgba
+			_mei_anchor_reservation = job.seek.anchor_reservation
+			var picture := job.seek.selected
+			_show_reserved_mei_frame(picture["rgba"], int(picture["width"]), int(picture["height"]), job.seek.target_index, picture.get("media_reservation"))
+		else:
+			mei_movie_queue.clear()
+			mei_movie_anchor_index = 0
+			mei_movie_anchor_rgba = mei_movie_first_reference_rgba
+			_mei_anchor_reservation = mei_movie_decoded.get("media_reservation")
+			_show_reserved_mei_frame(mei_movie_first_rgba, mei_movie_width, mei_movie_height, 0, _mei_anchor_reservation)
+		mei_movie_audio_clock_frame = job.cursor
+		host.movie_decoder_cursor = job.cursor
+		if job.authored_seek != null:
+			host.movie_seek_result = true
+	if play:
+		mei_movie_active = true
+		mei_video_backdrop.visible = true
+		mei_video_rect.visible = true
+		mei_video_backdrop.move_to_front()
+		mei_video_rect.move_to_front()
+		host.active_movie_instance_id = job.owner
+		host.is_movie_playing = true
+		host.movie_play_result = true
+	if mei_movie_active and not job.short_installed:
+		_queue_mei_background()
+	_resolve_pcm_transport(job, 0)
+
+
+func _cancel_mei_pcm_loop_splice() -> void:
+	var job := _mei_pcm_loop_splice
+	if job == null:
+		return
+	_mei_pcm_loop_splice = null
+	if job.video_started:
+		_cancel_mei_background()
+	if not job.uploaded and job.next_audio != null:
+		job.next_audio._on_pcm = Callable()
+		job.next_audio.close()
+		if job.next_audio.retirement_pending():
+			assert(_mei_retiring_transport_pcm == null)
+			_mei_retiring_transport_pcm = job.next_audio
+
+
+func _new_mei_pcm_loop_splice(current: MeiPcmController) -> MeiPcmLoopSplice:
+	if not current.phase in [MeiPcmController.Phase.PLAYING, MeiPcmController.Phase.STARVED] or current.rate <= 0 or current.sink._capacity > 32_768:
+		return null # Do not stage beyond the qualified second ring quote.
+	var now_frame := current.sink.consumed_until
+	var end_frame := mei_movie_loop_end_frame
+	var count := int(mei_movie_decoded.get("frame_count", 0))
+	var duration_ms := int(mei_movie_decoded.get("duration_ms", 0))
+	if count <= 0 or duration_ms <= 0:
+		return null
+	@warning_ignore("integer_division")
+	var end_ms := duration_ms if end_frame >= mei_movie_frames.size() else end_frame * duration_ms / count
+	@warning_ignore("integer_division")
+	if end_ms * current.rate / 1000 > current.frames:
+		return null # No cyclic audio before the end of a legitimate silent picture tail.
+	var end := _mei_pcm_sample_at_picture(end_frame, count, current.rate, current.frames)
+	var first := _mei_pcm_sample_at_picture(mei_movie_loop_start_frame, count, current.rate, current.frames)
+	if first >= end or end != current.sink.end_exclusive or float(end - now_frame) / current.rate > MEI_PCM_LOOP_LOOKAHEAD_SECONDS:
+		return null
+	var job := MeiPcmLoopSplice.new()
+	job.owner = mei_movie_instance_id
+	job.scope = host.current_command_scope()
+	job.codec = mei_movie_codec
+	job.path = mei_movie_open_path
+	job.old_audio = current
+	job.first_frame = mei_movie_loop_start_frame
+	job.end_frame = end_frame
+	job.first_sample = first
+	job.end_sample = end
+	job.audible_index = current.sink.queued_loop_index + 1
+	job.deadline = Time.get_ticks_usec() + MEI_PCM_TRANSPORT_TIMEOUT_USEC
+	var original_flags := int(mei_movie_frames[0].get("operation_flags", 0)) & MEI_FRAME_LOOP_FILTER_MASK
+	var suppress := (mei_movie_decode_flags & MEI_PLAY_FLAG_NO_LOOP_FILTER) != 0
+	var force := (mei_movie_decode_flags & MEI_PLAY_FLAG_USE_LOOP_FILTER) != 0
+	job.initial_picture = job.first_frame == 0 and ((suppress and original_flags == 0) or (not suppress and (not force or (original_flags & 0x04) != 0)))
+	if not job.initial_picture:
+		if _mei_loop_picture_matches(job.first_frame):
+			var snapshot := _mei_loop_picture_checkpoint
+			job.next_seek = _clone_mei_loop_picture(snapshot.picture)
+			job.checkpoint_bytes = snapshot.retained_bytes
+		else:
+			job.next_seek = _new_mei_seek(job.first_frame)
+		if job.next_seek == null:
+			return null
+	return job
+
+
+func _advance_mei_pcm_loop_splice() -> void:
+	if _mei_pcm_transport != null or _mei_authored_seek_ticket != null or _mei_application_suspended or _mei_retiring_stream != null or _mei_retiring_transport_pcm != null:
+		return
+	var current := _mei_stream_audio
+	if current != null and current.sink._short_loop_period > 0:
+		return # The admitted cached source is already the sole ring writer.
+	if not mei_movie_active or not mei_movie_loop or not _mei_stream_source or current == null or host == null or mei_movie_codec == null:
+		_cancel_mei_pcm_loop_splice()
+		return
+	var job := _mei_pcm_loop_splice
+	if job == null:
+		job = _new_mei_pcm_loop_splice(current)
+		if job == null:
+			return
+		_mei_pcm_loop_splice = job
+	if job.owner != host.movie_owner_instance_id or job.codec != mei_movie_codec or job.path != mei_movie_open_path:
+		_cancel_mei_pcm_loop_splice()
+		return
+	if job.uploaded:
+		return
+	if job.scope != host.current_command_scope() or current != job.old_audio or Time.get_ticks_usec() >= job.deadline:
+		_cancel_mei_pcm_loop_splice()
+		return
+	if job.next_audio == null:
+		var prepared: Dictionary = job.codec.call("create_prepared_pcm_reader")
+		if prepared.get("busy", false):
+			return
+		var next := MeiPcmController.new()
+		next.autoplay_when_ready = false
+		next.epoch = current.sink.generation # _prepare_epoch increases this once.
+		if not next.open_prepared(mei_audio_player, prepared, false, job.first_sample, job.end_sample):
+			_cancel_mei_pcm_loop_splice()
+			return
+		job.shared_bytes = int(prepared.get("shared_encoded_bytes", 0))
+		job.next_audio = next
+		next._on_pcm = func(epoch: int, start: int, data: PackedByteArray):
+			if job.raw_bytes + data.size() > MEI_PCM_LOOP_RAW_LIMIT:
+				job.raw_failed = true
+				return
+			job.raw_bytes += data.size()
+			job.raw_packets.append({"epoch": epoch, "first": start, "pcm": data})
+		return
+	var next := job.next_audio
+	if not next.can_commit_prepared():
+		next.tick()
+		if next.phase == MeiPcmController.Phase.FAILED or job.raw_failed:
+			_cancel_mei_pcm_loop_splice()
+			return
+	if not next.can_commit_prepared():
+		return
+	if job.next_seek != null and job.next_seek.selected.is_empty():
+		if not job.video_started:
+			# Claim the sole native video worker only once every remaining
+			# old picture is already queued. Never replace a live GOP mid-read.
+			if mei_movie_displayed_index < job.end_frame - 1 and (mei_movie_queue.is_empty() or int(mei_movie_queue.back().get("index", -1)) < job.end_frame - 1):
+				return
+			_cancel_mei_background()
+			job.video_started = true
+		var extra := maxi(0, next.decoder_reserved_bytes - job.shared_bytes) + next.sink.accounted_ring_bytes() + job.raw_bytes
+		var generation := _queue_mei_background(job.next_seek.target_index, mei_movie_decode_flags, extra)
+		if generation == 0:
+			return
+		if generation < 0:
+			_cancel_mei_pcm_loop_splice()
+			return
+		var response := _poll_mei_background()
+		var status := int(response.get("status", MeiGroupDecoder.ERROR))
+		if status == MeiGroupDecoder.PENDING:
+			return
+		job.video_started = false
+		if status != MeiGroupDecoder.READY or not _unpack_detached_mei_seek(job.next_seek, response):
+			_cancel_mei_pcm_loop_splice()
+			return
+	if not next.can_commit_prepared() or job.raw_packets.is_empty():
+		return
+	if mei_movie_no_skip_frame and mei_movie_displayed_index < job.end_frame - 1 \
+			and (mei_movie_queue.is_empty() or int(mei_movie_queue.back().get("index", -1)) < job.end_frame - 1):
+		return
+	var sink := current.sink
+	@warning_ignore("integer_division")
+	var raw_frames := job.raw_bytes / (current.channels * 2)
+	if sink.submitted_until != job.end_sample or not sink.can_submit_loop_batch(raw_frames):
+		return
+	if not sink.arm_loop(job.first_sample):
+		_cancel_mei_pcm_loop_splice()
+		return
+	var pack := Callable(next._reader, "pack_pcm16_stereo")
+	var first_packet := true
+	for piece in job.raw_packets:
+		var epoch := int(piece.epoch)
+		var source := int(piece.first)
+		var pcm: PackedByteArray = piece.pcm
+		var result := sink.submit_loop_start_s16le(epoch, source, pcm, pack) if first_packet else sink.submit_s16le(epoch, source, pcm, pack)
+		if result != MeiPcmController.Sink.Submit.ACCEPTED:
+			push_error("MEI exact cyclic sink rejected admitted successor PCM")
+			_stop_mei_movie()
+			return
+		first_packet = false
+	# All cached packets fit atomically; the playback object is unchanged.
+	next._on_pcm = Callable()
+	if not next.adopt_cyclic_sink_from(current):
+		push_error("MEI exact cyclic sink lost its staged writer")
+		_stop_mei_movie()
+		return
+	job.uploaded = true
+	job.raw_packets.clear()
+	job.raw_bytes = 0
+	_mei_stream_audio = next
+	_mei_stream_extra_bytes = maxi(0, next.decoder_reserved_bytes - job.shared_bytes) + sink.accounted_ring_bytes()
+	_retire_mei_stream(current)
+
+
+func _publish_mei_pcm_loop_if_audible() -> bool:
+	var job := _mei_pcm_loop_splice
+	if job == null or not job.uploaded or _mei_stream_audio != job.next_audio or _mei_stream_clock.loop_index < job.audible_index:
+		return false
+	# Mixer can dequeue a whole quantum before the corresponding engine
+	# frame. Under NoSkip finish old images one by one, never showing END.
+	if mei_movie_no_skip_frame and mei_movie_displayed_index < job.end_frame - 1:
+		if mei_movie_queue.is_empty() or int(mei_movie_queue.front().get("index", -1)) != mei_movie_displayed_index + 1:
+			push_error("MEI exact loop lost an old NoSkip picture")
+			_stop_mei_movie()
+			return true
+		var old: Dictionary = mei_movie_queue.pop_front()
+		_show_reserved_mei_frame(old["rgba"], int(old["width"]), int(old["height"]), int(old["index"]), old.get("media_reservation"))
+		return true
+	_mei_pcm_loop_splice = null
+	mei_pcm_loop_splices += 1
+	if job.checkpoint_bytes > 0:
+		mei_pcm_loop_checkpoint_reuses += 1
+	mei_movie_elapsed = 0.0
+	_mei_group_job = null
+	_mei_loop_seek_job = null
+	_cancel_mei_background()
+	if job.next_seek == null:
+		mei_movie_queue.clear()
+		mei_movie_anchor_index = 0
+		mei_movie_anchor_rgba = mei_movie_first_reference_rgba
+		_mei_anchor_reservation = mei_movie_decoded.get("media_reservation")
+		_show_reserved_mei_frame(mei_movie_first_rgba, mei_movie_width, mei_movie_height, 0, _mei_anchor_reservation)
+	else:
+		var seek := job.next_seek
+		mei_movie_queue = seek.queue
+		mei_movie_anchor_index = seek.anchor_index
+		mei_movie_anchor_rgba = seek.anchor_rgba
+		_mei_anchor_reservation = seek.anchor_reservation
+		var picture := seek.selected
+		_show_reserved_mei_frame(picture["rgba"], int(picture["width"]), int(picture["height"]), seek.target_index, picture.get("media_reservation"))
+	mei_movie_audio_clock_frame = job.first_frame
+	_queue_mei_background()
+	return true
 
 
 func _commit_mei_seek(seek: MeiSeekDecoder, authored_clock_cursor: int = -1) -> bool:
@@ -1872,7 +2447,6 @@ func _commit_mei_seek(seek: MeiSeekDecoder, authored_clock_cursor: int = -1) -> 
 		return false
 	var timeline_index := target_index if authored_clock_cursor < 0 else authored_clock_cursor
 	if mei_movie_active:
-		_restart_mei_audio(_mei_frame_position_seconds(timeline_index))
 		mei_movie_audio_clock_frame = timeline_index
 	if host != null:
 		host.movie_decoder_cursor = timeline_index
@@ -1893,20 +2467,13 @@ func _begin_authored_movie_seek(ticket: CsxHostClass.MovieSeekTicket) -> bool:
 		if not _mei_authored_seek_ticket.cancelled:
 			return false
 		_cancel_authored_movie_seek()
-	if _mei_stream_source and not mei_movie_codec.has_method("queue_aggregate_prepared_pcm"):
-		return false
+	if _mei_stream_source:
+		return _begin_pcm_authored_seek(ticket)
 	_mei_authored_previous_rewind = _mei_background_rewind
 	_cancel_mei_background()
 	_mei_authored_seek_ticket = ticket
 	_mei_authored_seek_codec = mei_movie_codec
 	host.movie_seek_result = false
-	if _mei_stream_audio != null:
-		_mei_stream_clock.hold(Time.get_ticks_usec())
-		_mei_stream_audio.pause_application()
-		return true
-	if mei_movie_active and mei_audio_player != null and mei_audio_player.playing and not mei_audio_player.stream_paused:
-		mei_audio_player.stream_paused = true
-		_mei_audio_paused_for_seek = true
 	return true
 
 
@@ -1915,25 +2482,7 @@ func _finish_authored_movie_seek(status: int, restore_audio: bool) -> void:
 	if ticket == null:
 		return
 	_mei_authored_seek_ticket = null
-	if _mei_seek_pcm_request > 0 and _mei_authored_seek_codec != null:
-		_mei_authored_seek_codec.call("cancel_prepared_pcm_aggregate")
 	_mei_authored_seek_codec = null
-	_mei_seek_pcm_request = 0
-	if _mei_seek_pcm_install != null:
-		_mei_retiring_audio = _mei_seek_pcm_install
-	_mei_seek_pcm_install = null
-	_mei_seek_ready_wav = null
-	_mei_seek_pcm_bytes = PackedByteArray()
-	_mei_seek_pcm_reservation = null
-	if restore_audio and _mei_stream_audio != null and not _mei_application_suspended:
-		_mei_stream_clock.hold(Time.get_ticks_usec())
-		_mei_stream_audio.resume_application()
-	if _mei_audio_paused_for_seek and restore_audio and mei_audio_player != null:
-		if _mei_application_suspended:
-			_mei_audio_paused_by_application = true
-		else:
-			mei_audio_player.stream_paused = false
-	_mei_audio_paused_for_seek = false
 	if restore_audio:
 		_mei_background_rewind = _mei_authored_previous_rewind
 	_mei_authored_previous_rewind = -1
@@ -1961,12 +2510,6 @@ func _advance_authored_movie_seek() -> void:
 	if seek == null:
 		_cancel_authored_movie_seek()
 		return
-	if _mei_stream_source and _mei_seek_ready_wav == null:
-		var audio_status := _prepare_authored_seek_wav()
-		if audio_status == MeiGroupDecoder.ERROR:
-			_cancel_authored_movie_seek()
-		if audio_status != MEI_GROUP_READY:
-			return
 	var requested := _queue_mei_background(seek.target_index)
 	if requested == 0:
 		return
@@ -1980,56 +2523,10 @@ func _advance_authored_movie_seek() -> void:
 	if code != MeiGroupDecoder.READY or not _unpack_detached_mei_seek(seek, result):
 		_cancel_authored_movie_seek()
 		return
-	if _mei_seek_ready_wav != null:
-		_retire_mei_stream(_mei_stream_audio)
-		_mei_stream_audio = null
-		_mei_stream_source = false
-		_mei_stream_extra_bytes = 0
-		mei_movie_decoded["audio_data"] = _mei_seek_pcm_bytes
-		mei_movie_decoded["pcm_reservation"] = _mei_seek_pcm_reservation
-		mei_audio_player.stream = _mei_seek_ready_wav
 	if _commit_mei_seek(seek, ticket.requested_frame):
 		_finish_authored_movie_seek(0, false)
 	else:
 		_cancel_authored_movie_seek()
-
-
-func _prepare_authored_seek_wav() -> int:
-	if _mei_seek_pcm_install != null:
-		if not _mei_seek_pcm_install.ready():
-			return MeiGroupDecoder.PENDING
-		if not _mei_seek_pcm_install.finish():
-			_mei_seek_pcm_install = null
-			return MeiGroupDecoder.ERROR
-		_mei_seek_ready_wav = _mei_seek_pcm_install.stream
-		_mei_seek_pcm_install = null
-		return MEI_GROUP_READY
-	if _mei_retiring_audio != null:
-		return MeiGroupDecoder.PENDING
-	if _mei_seek_pcm_request == 0:
-		var retained := mei_movie_width * mei_movie_height * 4 * (5 + mei_movie_queue.size())
-		_mei_seek_pcm_request = int(mei_movie_codec.call("queue_aggregate_prepared_pcm", retained + maxi(0, _mei_stream_extra_bytes)))
-		return MeiGroupDecoder.ERROR if _mei_seek_pcm_request < 0 else MeiGroupDecoder.PENDING
-	var audio: Dictionary = mei_movie_codec.call("poll_aggregate_prepared_pcm", _mei_seek_pcm_request)
-	var status := int(audio.get("status", MeiGroupDecoder.ERROR))
-	if status == MeiGroupDecoder.PENDING:
-		return status
-	_mei_seek_pcm_request = 0
-	if status != MEI_GROUP_READY:
-		return MeiGroupDecoder.ERROR
-	_mei_seek_pcm_bytes = audio["audio_data"]
-	_mei_seek_pcm_reservation = audio.get("media_reservation")
-	var decoded := mei_movie_decoded.duplicate()
-	decoded["audio_data"] = _mei_seek_pcm_bytes
-	var wav := _make_mei_audio_stream(decoded)
-	if wav == null:
-		return MeiGroupDecoder.ERROR
-	var pending := DetachedMeiAudio.new(wav, _mei_seek_pcm_bytes,
-		int(decoded["bits_per_sample"]), str(decoded.get("pcm_encoding", "")), _mei_seek_pcm_reservation)
-	if not pending.begin():
-		return MeiGroupDecoder.ERROR
-	_mei_seek_pcm_install = pending
-	return MeiGroupDecoder.PENDING
 
 
 func _unpack_detached_mei_seek(seek: MeiSeekDecoder, result: Dictionary) -> bool:
@@ -2063,7 +2560,7 @@ func _cancel_mei_background(wait_for_idle: bool = false) -> void:
 	_mei_background_rewind = -1
 
 
-func _queue_mei_background(rewind_target: int = -1) -> int:
+func _queue_mei_background(rewind_target: int = -1, flags_override := -1, extra_bytes := 0) -> int:
 	# The retired producer can still own its input/chunk reservation until
 	# its canceled native read actually returns. Do not start another frame.
 	if _mei_retiring_stream != null:
@@ -2078,16 +2575,23 @@ func _queue_mei_background(rewind_target: int = -1) -> int:
 	# worker scratch and bridge copy. Add held audio, first pixels,
 	# current Image plus texture and the queued main-thread frames.
 	var rgba_bytes := mei_movie_width * mei_movie_height * 4
-	var pcm: PackedByteArray = mei_movie_decoded.get("audio_data", PackedByteArray())
-	var retained := (pcm.size() + _mei_seek_pcm_bytes.size()) * 2 + rgba_bytes * (5 + mei_movie_queue.size()) + maxi(0, _mei_stream_extra_bytes)
+	var cache_quote := _mei_loop_picture_checkpoint.retained_bytes if _mei_loop_picture_checkpoint != null else 0
+	var stage_quote := _mei_pcm_loop_splice.checkpoint_bytes if _mei_pcm_loop_splice != null else 0
+	var retained := rgba_bytes * (5 + mei_movie_queue.size()) + maxi(0, _mei_stream_extra_bytes) + extra_bytes + maxi(cache_quote, stage_quote)
 	var reference := PackedByteArray() if is_seek else mei_movie_anchor_rgba
 	var generation: int
+	var decode_flags := mei_movie_decode_flags if flags_override < 0 else flags_override
 	if mei_adaptive_tiles_enabled and OS.get_name() == "Linux" and mei_movie_codec.has_method("get_mei_tile_stats"):
 		generation = int(mei_movie_codec.call("queue_mei_background", mei_movie_bytes, index, reference,
-			mei_movie_decode_flags, is_seek, MAX_MEI_GOP_BUFFER_BYTES, retained, true))
+			decode_flags, is_seek, MAX_MEI_GOP_BUFFER_BYTES, retained, true))
 	else:
 		generation = int(mei_movie_codec.call("queue_mei_background", mei_movie_bytes, index, reference,
-			mei_movie_decode_flags, is_seek, MAX_MEI_GOP_BUFFER_BYTES, retained))
+			decode_flags, is_seek, MAX_MEI_GOP_BUFFER_BYTES, retained))
+	if generation < 0 and not is_seek and cache_quote > 0 and stage_quote == 0:
+		# Cache eviction must be optional; a previous checkpoint may not
+		# induce failure in the normal active decode under tight admission.
+		_mei_loop_picture_checkpoint = null
+		return _queue_mei_background(rewind_target, flags_override, extra_bytes)
 	_mei_background_generation = maxi(0, generation)
 	return generation
 
@@ -2136,6 +2640,8 @@ func _advance_background_mei_rewind() -> bool:
 
 func _prepare_next_mei_group(budget: MeiGroupDecoder.TickBudget = null) -> int:
 	mei_movie_last_decode_error = ""
+	if _mei_pcm_loop_splice != null and _mei_pcm_loop_splice.video_started:
+		return MeiGroupDecoder.PENDING
 	if _mei_retiring_stream != null:
 		return MeiGroupDecoder.PENDING
 	if budget == null and _mei_stream_audio == null:
@@ -2179,11 +2685,62 @@ func _prepare_next_mei_group(budget: MeiGroupDecoder.TickBudget = null) -> int:
 	return status
 
 
+func _mei_loop_picture_matches(frame: int) -> bool:
+	var snapshot := _mei_loop_picture_checkpoint
+	return snapshot != null and mei_movie_loop and snapshot.codec == mei_movie_codec and snapshot.path == mei_movie_open_path and snapshot.owner == mei_movie_instance_id and snapshot.width == mei_movie_width and snapshot.height == mei_movie_height and snapshot.flags == mei_movie_decode_flags and snapshot.picture.target_index == frame
+
+
+func _clone_mei_loop_picture(origin: MeiSeekDecoder) -> MeiSeekDecoder:
+	var copy := _new_mei_seek(origin.target_index)
+	if copy == null:
+		return null
+	copy.selected = origin.selected.duplicate(false)
+	copy.queue.assign(origin.queue)
+	copy.anchor_index = origin.anchor_index
+	copy.anchor_rgba = origin.anchor_rgba
+	copy.anchor_reservation = origin.anchor_reservation
+	return copy
+
+
+func _remember_mei_loop_picture(rgba: PackedByteArray, width: int, height: int, frame: int, reservation: RefCounted) -> void:
+	if not _mei_stream_source or not mei_movie_loop or frame <= 0 or frame != mei_movie_loop_start_frame or reservation == null or _mei_loop_picture_matches(frame):
+		return
+	var pixels := width * height * 4
+	var bytes := pixels * (2 + mei_movie_queue.size())
+	if width != mei_movie_width or height != mei_movie_height or pixels <= 0 or bytes > MEI_PCM_LOOP_PICTURE_CACHE_BYTES or mei_movie_anchor_rgba.size() != pixels or _mei_anchor_reservation == null:
+		return
+	var expected := frame + 1
+	for entry: Dictionary in mei_movie_queue:
+		if int(entry.get("index", -1)) != expected or entry.get("media_reservation") == null:
+			return
+		expected += 1
+	if mei_movie_anchor_index != expected - 1:
+		return # Predictor cannot jump across any unretained displayed picture.
+	var retained := MeiLoopPictureCheckpoint.new()
+	retained.codec = mei_movie_codec
+	retained.path = mei_movie_open_path
+	retained.owner = mei_movie_instance_id
+	retained.width = width
+	retained.height = height
+	retained.flags = mei_movie_decode_flags
+	retained.retained_bytes = bytes
+	retained.picture = _new_mei_seek(frame)
+	if retained.picture == null:
+		return
+	retained.picture.selected = {"rgba": rgba, "index": frame, "width": width, "height": height, "media_reservation": reservation}
+	retained.picture.queue.assign(mei_movie_queue)
+	retained.picture.anchor_index = mei_movie_anchor_index
+	retained.picture.anchor_rgba = mei_movie_anchor_rgba
+	retained.picture.anchor_reservation = _mei_anchor_reservation
+	_mei_loop_picture_checkpoint = retained
+
+
 func _show_reserved_mei_frame(rgba: PackedByteArray, width: int, height: int, frame_index: int, reservation: RefCounted) -> void:
 	# Keep the existing rendering hook stable for host/diagnostic subclasses.
 	_show_mei_frame(rgba, width, height, frame_index)
 	if width > 0 and height > 0 and rgba.size() == width * height * 4:
 		_mei_display_reservation = reservation
+		_remember_mei_loop_picture(rgba, width, height, frame_index, reservation)
 
 
 func _show_mei_frame(rgba: PackedByteArray, width: int, height: int, frame_index: int) -> void:
@@ -2204,11 +2761,14 @@ func _show_mei_frame(rgba: PackedByteArray, width: int, height: int, frame_index
 
 
 func _stop_mei_movie() -> void:
+	_mei_stream_clock.clear()
+	_mei_short_loop_observed = 0
+	_mei_loop_picture_checkpoint = null
+	_cancel_mei_pcm_loop_splice()
+	_cancel_mei_pcm_transport(false)
 	mei_movie_active = false
 	_retire_mei_stream(_mei_stream_audio)
 	_mei_stream_audio = null
-	_mei_audio_paused_by_application = false
-	_mei_deferred_audio_start = -1.0
 	_cancel_authored_movie_seek()
 	_cancel_mei_background()
 	mei_movie_queue.clear()
@@ -2233,9 +2793,6 @@ func _close_native_mei_movie() -> void:
 	_mei_stream_source = false
 	_mei_stream_extra_bytes = 0
 	if mei_audio_player != null:
-		# AudioStreamWAV owns a PackedByteArray copy of the decoded MIO PCM.
-		# Dropping only mei_movie_decoded would otherwise retain that full audio
-		# buffer in the player after MovieSprite.CloseMovie.
 		mei_audio_player.stream = null
 	mei_movie_open_path = ""
 	mei_movie_decoded.clear()
@@ -3835,11 +4392,12 @@ func _shutdown_runtime_session() -> void:
 	# keeps this reference until it can be dropped without blocking a tick.
 	_mei_retiring_codec = null
 	_finish_retiring_mei_stream()
-	_reap_background_audio(true)
+	_reap_packed_mei_reads(true)
 	if host != null:
 		host.cursor_position_provider = Callable()
 		host.movie_background_open_provider = Callable()
 		host.movie_background_seek_provider = Callable()
+		host.movie_background_transport_provider = Callable()
 		host.movie_synchronous_native_seek_provider = Callable()
 		_disconnect_host_callback("bg_updated", "_on_bg_updated")
 		_disconnect_host_callback("movie_requested", "_on_movie_requested")

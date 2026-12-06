@@ -54,7 +54,7 @@ static func inspect(data: PackedByteArray) -> Dictionary:
 			var section_size := data.decode_u64(frame_scan + 8)
 			if section_size < 0 or section_size > int(stream.end) - frame_scan - 16:
 				return {"ok": false, "error": "ERI Stream section 长度无效。"}
-			if section_name == "ImageFrm":
+			if section_name == "ImageFrm" or section_name == "DiffeFrm":
 				frame_count += 1
 				if frame_count > 4096:
 					return {"ok": false, "error": "ERI 帧数超过支持上限。"}

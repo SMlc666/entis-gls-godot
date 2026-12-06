@@ -31,6 +31,7 @@ case "$mode" in
       host_window_projection
       mei_catchup_budget
       mei_presented_sample_clock
+      mei_pcm_adaptive_watermarks
       native_alpha_mask_contract
       native_input_cancel
       native_save_context

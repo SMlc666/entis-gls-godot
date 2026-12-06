@@ -15,6 +15,25 @@ struct FrameHeader {
 
 class Animation final : public ERIAnimation {
 public:
+#if defined(ENTIS_ORACLE_ZERO_MOTION_GUARD)
+    // Numerical oracle only. Explicitly own/zero the neighboring bytes that
+    // the Win32 half-pixel predictor can reach after the visible frame.
+    EGL_IMAGE_INFO * CreateImageBuffer(DWORD format, SDWORD width, SDWORD height, DWORD bpp) override {
+        if (width <= 0 || height <= 0 || width > 2048 || height > 2048 || bpp != 32)
+            return ERIAnimation::CreateImageBuffer(format,width,height,bpp);
+        auto *original = ERIAnimation::CreateImageBuffer(format,width,height,bpp);
+        if (!original) return nullptr;
+        const size_t guard = (width + 2) * 4;
+        auto *p = (EGL_IMAGE_INFO*)eslHeapAllocate(nullptr, sizeof(EGL_IMAGE_INFO) + guard * 2 + original->dwSizeOfImage, 0);
+        if (!p) { ERIAnimation::DeleteImageBuffer(original); return nullptr; }
+        *p = *original;
+        BYTE *space = reinterpret_cast<BYTE*>(p + 1);
+        for (size_t i = 0; i < guard * 2 + p->dwSizeOfImage; ++i) space[i] = 0;
+        p->ptrImageArray = space + guard;
+        ERIAnimation::DeleteImageBuffer(original);
+        return p;
+    }
+#endif
     bool RequestWaveOut(DWORD,DWORD,DWORD) override { return false; }
     int display_slot() const {
         const EGL_IMAGE_INFO *display=GetImageInfo();

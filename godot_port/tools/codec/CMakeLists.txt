@@ -10,6 +10,24 @@ option(YZK_CODEC_EXPERIMENTAL_MEI_PREDICTION "Exact MEI motion and immutable bor
 
 option(YZK_BUILD_GDEXTENSION "Build the Godot C++ adapter" ON)
 option(YZK_CODEC_CORE_TESTS "Build standalone codec tests and benchmark" OFF)
+option(YZK_CODEC_LOT_REFERENCE "Build the evidence-only LOT codec witnesses" OFF)
+option(YZK_CODEC_LOT_CORE_API "Build the explicit guarded standalone LOT codec API" OFF)
+# Include qualified LOT profiles by default in the native extension.
+# The parser admission is format/budget based rather than platform based.
+option(YZK_CODEC_LOT_NATIVE_PREVIEW "Enable qualified LOT profiles in the Godot extension" "${YZK_BUILD_GDEXTENSION}")
+option(YZK_LOT_GODOT_WITNESS "Build a fixture-only Godot LOT test extension (never yzk_codec)" OFF)
+set(YZK_LOT_WORKER_TRANSPORT_DIR "" CACHE PATH "Pinned D transport headers for the test-only LOT worker witness")
+if((YZK_CODEC_LOT_REFERENCE OR YZK_CODEC_LOT_CORE_API) AND YZK_BUILD_GDEXTENSION)
+  message(FATAL_ERROR "The gated LOT support builds only for standalone codec consumers.")
+endif()
+if(YZK_CODEC_LOT_NATIVE_PREVIEW AND NOT YZK_BUILD_GDEXTENSION)
+  message(FATAL_ERROR "Use the standalone LOT core API when not building the Godot extension.")
+endif()
+if(YZK_LOT_GODOT_WITNESS AND (YZK_BUILD_GDEXTENSION OR NOT YZK_CODEC_LOT_CORE_API OR
+    NOT YZK_LOT_WORKER_TRANSPORT_DIR OR NOT CMAKE_SYSTEM_NAME STREQUAL "Linux" OR
+    NOT CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|AMD64)$"))
+  message(FATAL_ERROR "The Godot LOT witness requires a separate Linux x86-64 guarded core and pinned D transport build.")
+endif()
 option(YZK_CODEC_SANITIZERS "Instrument the Linux codec with AddressSanitizer and UndefinedBehaviorSanitizer" OFF)
 option(YZK_CODEC_THREAD_SANITIZER "Instrument the standalone Linux codec/worker checks with ThreadSanitizer" OFF)
 if(YZK_CODEC_THREAD_SANITIZER AND
@@ -168,6 +186,60 @@ if(YZK_CODEC_SANITIZERS)
   target_link_options(yzk_codec_core INTERFACE -fsanitize=address,undefined)
 endif()
 
+if(YZK_CODEC_LOT_CORE_API OR YZK_CODEC_LOT_NATIVE_PREVIEW)
+  target_sources(yzk_codec_core_objects PRIVATE core/lot_movie.cc)
+  target_compile_definitions(yzk_codec_core_objects PRIVATE YZK_CODEC_LOT_CORE_API)
+  target_compile_definitions(yzk_codec_core INTERFACE YZK_CODEC_LOT_CORE_API)
+endif()
+if(YZK_CODEC_LOT_NATIVE_PREVIEW)
+  target_compile_definitions(yzk_codec_core_objects PRIVATE YZK_CODEC_LOT_NATIVE_PREVIEW)
+endif()
+
+if(YZK_CODEC_LOT_REFERENCE)
+  target_compile_definitions(yzk_codec_core_objects PRIVATE YZK_CODEC_LOT_REFERENCE)
+  foreach(witness IN ITEMS lot_i_witness lot_playback_witness)
+    add_executable(codec_${witness} core/research/${witness}.cc)
+    target_link_libraries(codec_${witness} PRIVATE yzk_codec_core)
+    if(YZK_CODEC_SANITIZERS)
+      target_compile_options(codec_${witness} PRIVATE
+        -g -O1 -fno-omit-frame-pointer -fno-pie
+        -fsanitize=address,undefined -fno-sanitize-recover=all)
+      target_link_options(codec_${witness} PRIVATE -no-pie)
+    endif()
+  endforeach()
+endif()
+
+if(YZK_LOT_WORKER_TRANSPORT_DIR)
+  if(NOT YZK_CODEC_LOT_CORE_API OR YZK_BUILD_GDEXTENSION)
+    message(FATAL_ERROR "The LOT worker witness requires the guarded standalone core.")
+  endif()
+  # Pin the unchanged D worker/seek/lease transport from ed578e1. Changing
+  # those inputs requires a deliberate requalification of this witness.
+  set(pin_mei_prefetch.h e78af963fd5fbfa36ebaf2e057eee6bf0ab5e97aadbd6f3e10a165993ab3dff1)
+  set(pin_decode_worker.h a8686c6f72b7fdc45d8c462e92f3b4cba179aec527c7291146d2f3e2c741694b)
+  set(pin_media_budget.h 5b96c5fb558bb2c30550d250034f208f6913657f7383c6b87cb7968b8c4003b6)
+  foreach(header IN ITEMS mei_prefetch.h decode_worker.h media_budget.h)
+    if(NOT EXISTS "${YZK_LOT_WORKER_TRANSPORT_DIR}/${header}")
+      message(FATAL_ERROR "Missing D worker header: ${header}")
+    endif()
+    file(SHA256 "${YZK_LOT_WORKER_TRANSPORT_DIR}/${header}" actual)
+    if(NOT "${actual}" STREQUAL "${pin_${header}}")
+      message(FATAL_ERROR "Unqualified D worker header: ${header}")
+    endif()
+  endforeach()
+  find_package(Threads REQUIRED)
+  find_package(OpenSSL REQUIRED COMPONENTS Crypto)
+  add_executable(codec_lot_worker_witness core/research/lot_worker_witness.cc)
+  target_include_directories(codec_lot_worker_witness PRIVATE "${YZK_LOT_WORKER_TRANSPORT_DIR}")
+  target_link_libraries(codec_lot_worker_witness PRIVATE yzk_codec_core Threads::Threads OpenSSL::Crypto)
+  if(YZK_CODEC_SANITIZERS)
+    target_compile_options(codec_lot_worker_witness PRIVATE
+      -g -O1 -fno-omit-frame-pointer -fno-pie
+      -fsanitize=address,undefined -fno-sanitize-recover=all)
+    target_link_options(codec_lot_worker_witness PRIVATE -no-pie)
+  endif()
+endif()
+
 if(YZK_CODEC_CORE_TESTS OR YZK_BUILD_GDEXTENSION)
   find_package(Threads REQUIRED)
 endif()
@@ -234,8 +306,10 @@ if(YZK_CODEC_CORE_TESTS)
   endforeach()
   add_executable(codec_mei_tile_probe core/tests/mei_tile_probe.cc)
   target_link_libraries(codec_mei_tile_probe PRIVATE yzk_codec_core Threads::Threads)
+  add_executable(codec_eri_reference_base_probe core/tests/eri_reference_base_probe.cc)
+  target_link_libraries(codec_eri_reference_base_probe PRIVATE yzk_codec_core)
   if(YZK_CODEC_SANITIZERS)
-    foreach(test IN ITEMS codec_mei_tile_probe codec_public_consumer_test codec_shading_test
+    foreach(test IN ITEMS codec_mei_tile_probe codec_eri_reference_base_probe codec_public_consumer_test codec_shading_test
         codec_container_test codec_decode_test codec_valid_corpus_test codec_media_worker_test
         codec_media_prefetch_test codec_media_budget_test codec_mei_pcm_stream_test
         codec_mei_worker_concurrency_test codec_mei_adaptive_tiles_test)
@@ -244,6 +318,33 @@ if(YZK_CODEC_CORE_TESTS)
         -fsanitize=address,undefined -fno-sanitize-recover=all)
       target_link_options(${test} PRIVATE -no-pie -fsanitize=address,undefined)
     endforeach()
+  endif()
+endif()
+
+if(YZK_LOT_GODOT_WITNESS)
+  if(NOT DEFINED GODOTCPP_SOURCE_DIR OR NOT EXISTS "${GODOTCPP_SOURCE_DIR}/CMakeLists.txt")
+    message(FATAL_ERROR "GODOTCPP_SOURCE_DIR must point to the pinned godot-cpp source tree")
+  endif()
+  set(GODOTCPP_DEFAULT_API_VERSION "4.7" CACHE STRING "Godot GDExtension API version")
+  set(GODOTCPP_API_VERSION "4.7" CACHE STRING "Godot GDExtension API version")
+  set(GODOTCPP_TARGET "template_release" CACHE STRING "godot-cpp target profile")
+  set(GODOTCPP_BUILD_PROFILE "${CMAKE_CURRENT_SOURCE_DIR}/godot-bindings.json"
+    CACHE FILEPATH "Restricted Godot binding profile for the LOT witness")
+  add_subdirectory("${GODOTCPP_SOURCE_DIR}" "${CMAKE_BINARY_DIR}/godot-cpp")
+  add_library(yzk_lot_fixture_witness SHARED core/research/lot_godot_witness.cc)
+  target_compile_features(yzk_lot_fixture_witness PRIVATE cxx_std_17)
+  target_include_directories(yzk_lot_fixture_witness PRIVATE "${YZK_LOT_WORKER_TRANSPORT_DIR}")
+  target_link_libraries(yzk_lot_fixture_witness PRIVATE yzk_codec_core godot-cpp Threads::Threads OpenSSL::Crypto)
+  target_link_options(yzk_lot_fixture_witness PRIVATE -Wl,--no-undefined)
+  set_target_properties(yzk_lot_fixture_witness PROPERTIES
+    CXX_VISIBILITY_PRESET hidden VISIBILITY_INLINES_HIDDEN ON)
+  if(YZK_CODEC_SANITIZERS)
+    target_compile_definitions(godot-cpp PUBLIC ASAN_ENABLED UBSAN_ENABLED)
+    foreach(target IN ITEMS godot-cpp yzk_lot_fixture_witness)
+      target_compile_options(${target} PRIVATE -g -O1 -fno-omit-frame-pointer
+        -fsanitize=address,undefined -fno-sanitize-recover=all)
+    endforeach()
+    target_link_options(yzk_lot_fixture_witness PRIVATE -fsanitize=address,undefined)
   endif()
 endif()
 
@@ -272,6 +373,9 @@ add_library(yzk_codec SHARED
   "${CMAKE_CURRENT_LIST_DIR}/../yzk_codec.cc"
 
 )
+if(YZK_CODEC_LOT_NATIVE_PREVIEW)
+  target_compile_definitions(yzk_codec PRIVATE YZK_CODEC_LOT_NATIVE_PREVIEW YZK_CODEC_LOT_CORE_API)
+endif()
 target_link_libraries(yzk_codec PRIVATE godot-cpp yzk_codec_core_objects Threads::Threads)
 if(YZK_CODEC_USE_HIGHWAY)
   target_link_libraries(yzk_codec PRIVATE yzk_codec_mei_highway hwy)

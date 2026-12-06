@@ -108,6 +108,7 @@ public:
                     break;
                 case PcmMessage::end: result["status"] = "end"; break;
                 case PcmMessage::progress: result["status"] = "progress"; break;
+                case PcmMessage::seek_progress: result["status"] = "seek_progress"; break;
                 case PcmMessage::cancelled: result["status"] = "cancelled"; break;
                 case PcmMessage::error:
                     result["status"] = "error";

@@ -138,6 +138,7 @@ var movie_resource_request_instance_id: int = -1
 var movie_open_pending_owner := -1
 var movie_background_open_provider: Callable
 var movie_background_seek_provider: Callable
+var movie_background_transport_provider: Callable
 var movie_synchronous_native_seek_provider: Callable
 var movie_play_result: bool = false
 var movie_seek_result: bool = false
@@ -1594,6 +1595,25 @@ class MovieSeekTicket extends RefCounted:
 		scope = story_scope
 
 
+# Normal cooperating CSX controls hold their original receiver until this
+# scoped operation actually publishes, rather than pretending it is done.
+class MovieTransportTicket extends RefCounted:
+	enum Kind { PLAY, RANGE }
+	var kind: Kind
+	var owner_id: int
+	var resume_ip: int
+	var scope: int
+	var mode: int
+	var rewind: int
+	var ending: int
+	var repeat: bool
+	var owner_ref: WeakRef
+	var status := 1
+	var resolved := false
+	var consumed := false
+	var cancelled := false
+
+
 class HostSprite extends RefCounted:
 	# Original AdvScreen::copyAdvScreen ORs this flag into its source
 	# SpriteParam after GetParameter, then draws the whole sprAdvBase.
@@ -2972,7 +2992,7 @@ class HostSprite extends RefCounted:
 	func open_movie(p_filename: String) -> int:
 		filename = p_filename
 		var movie_instance_id := get_instance_id()
-		if host != null and not filename.is_empty() and host.movie_open_pending_owner < 0:
+		if host != null and not filename.is_empty() and host.movie_open_pending_owner == -1:
 			if host.movie_owner_instance_id != -1 and host.movie_owner_instance_id != movie_instance_id:
 				var prior_owner: Variant = host.movie_owner_ref.get_ref() if host.movie_owner_ref != null else null
 				if prior_owner != null:
@@ -2994,8 +3014,24 @@ class HostSprite extends RefCounted:
 			return 0
 		return 0
 
+
+	func begin_background_movie_transport(kind: MovieTransportTicket.Kind, mode: int, rewind: int, ending: int, repeat: bool, resume_ip: int) -> MovieTransportTicket:
+		if host == null or filename.is_empty() or host.movie_open_pending_owner != -1 or host.movie_owner_instance_id != get_instance_id() or not host.movie_background_transport_provider.is_valid():
+			return null
+		var ticket := MovieTransportTicket.new()
+		ticket.kind = kind
+		ticket.owner_id = get_instance_id()
+		ticket.resume_ip = resume_ip
+		ticket.scope = host.current_command_scope()
+		ticket.owner_ref = weakref(self)
+		ticket.mode = mode
+		ticket.rewind = movie_rewind_frame if kind == MovieTransportTicket.Kind.PLAY else rewind
+		ticket.ending = movie_end_frame if kind == MovieTransportTicket.Kind.PLAY else ending
+		ticket.repeat = movie_repeat if kind == MovieTransportTicket.Kind.PLAY else repeat
+		return ticket if bool(host.movie_background_transport_provider.call(ticket)) else null
+
 	func play_movie(mode: int = 0) -> int:
-		if host == null or filename.is_empty() or host.movie_open_pending_owner >= 0 or host.movie_owner_instance_id != get_instance_id():
+		if host == null or filename.is_empty() or host.movie_open_pending_owner != -1 or host.movie_owner_instance_id != get_instance_id():
 			return 0
 		host.movie_play_result = false
 		host.emit_signal("movie_requested", filename, mode, movie_rewind_frame, movie_end_frame, movie_repeat, get_instance_id())

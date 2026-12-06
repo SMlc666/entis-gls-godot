@@ -1,6 +1,9 @@
 extends SceneTree
 
 const TestSupport = preload("res://tests/test_support.gd")
+const Host = preload("res://scripts/csx_host.gd")
+const PlaybackWitness = preload("res://tests/native_mei_background_playback.gd")
+const Group = preload("res://scripts/mei_group_decoder.gd")
 
 var player: Node = null
 var test_save_dir := ""
@@ -27,6 +30,7 @@ func _run() -> void:
 	test_save_dir = TestSupport.configure_player_saves(player, "mei_fullstream")
 	player.set("game_dir", game_dir)
 	player.set("start_in_title", true)
+	PlaybackWitness.MediaSmokeDriver.select_native_pcm(player)
 	root.add_child(player)
 	for _frame in range(600):
 		if player.get("is_initialized"):
@@ -35,8 +39,13 @@ func _run() -> void:
 	if not player.get("is_initialized") or not TestSupport.uses_isolated_saves(player.get("host"), test_save_dir):
 		_fail("ADV player did not initialize with isolated test saves")
 		return
-	if not player.call("_start_native_mei_movie", mei_path, 0):
-		_fail("native MEI player refused opening.mei")
+	# This is the all-stored-pictures group decoder witness, not a claim
+	# that the 126-second mixer presentation was replayed in wall time.
+	player.set_process(false)
+	var owner := Host.HostSprite.new(9810, player.get("host"))
+	if not (await PlaybackWitness.MediaSmokeDriver.open(player, owner, mei_path.get_file())) \
+			or not (await PlaybackWitness.MediaSmokeDriver.play(player, owner, 0)) or not PlaybackWitness.MediaSmokeDriver.has_live_pcm(player):
+		_fail("deferred native MEI open/PlayMovie refused original opening.mei")
 		return
 	var frame_info: Array = player.get("mei_movie_frames")
 	if frame_info.size() != 2520:
@@ -46,8 +55,9 @@ func _run() -> void:
 	var decoded_count := 1 # the initial I-frame was decoded during movie startup
 	while decoded_count < frame_info.size():
 		if player.get("mei_movie_queue").is_empty():
-			if not player.call("_prepare_next_mei_group"):
-				_fail("MEI playback stopped preparing frames at display index %d" % decoded_count)
+			if (await PlaybackWitness.MediaSmokeDriver.group(player)) != Group.READY:
+				_fail("native MEI worker stopped preparing frame %d: %s" % [
+					decoded_count, str(player.get("mei_movie_last_decode_error"))])
 				return
 		var next: Dictionary = player.get("mei_movie_queue").pop_front()
 		var index := int(next.get("index", -1))
@@ -59,12 +69,16 @@ func _run() -> void:
 			_fail("MEI frame %d has invalid RGBA size %d" % [index, rgba.size()])
 			return
 		decoded_count += 1
+	if (await PlaybackWitness.MediaSmokeDriver.group(player)) != Group.END_OF_STREAM or owner.get_total_frame() != 2521:
+		_fail("native stored-picture EOF did not remain distinct from the declared terminal")
+		return
 	var current_hashes := [FileAccess.get_sha256(csx_path), FileAccess.get_sha256(noa_path), FileAccess.get_sha256(mei_path)]
 	if current_hashes != original_hashes:
 		_fail("original CSX, NOA, or MEI changed during the read-only full-stream smoke")
 		return
 	print("PASS complete MEI stream: %d frames decoded in %.2f seconds; original hashes unchanged" % [decoded_count, float(Time.get_ticks_usec() - start_usec) / 1000000.0])
-	player.call("_on_movie_stop_requested")
+	owner.close_movie()
+	player.call("_shutdown_runtime_session")
 	_cleanup()
 	quit(0)
 

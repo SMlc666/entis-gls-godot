@@ -4,6 +4,62 @@ extends RefCounted
 ## controller never changes the default WAV MovieSprite path.
 
 const Sink = preload("res://scripts/mei_pcm_generator.gd")
+
+# Utility for an admitted immutable reader's already decoded PCM16 mixer
+# packets. Outer runtime binds this object to source/owner and verifies the
+# owner at publication. It does not own another reader or change playback.
+class ShortPeriod extends RefCounted:
+	var first := 0
+	var end := 0
+	var next_sample := 0
+	var channels := 0
+	var pcm := PackedByteArray()
+
+	func configure(begin: int, ending: int, channels_count: int, ring_capacity: int) -> bool:
+		@warning_ignore("integer_division")
+		var cap := mini(Sink.MAX_SHORT_LOOP_FRAMES, ring_capacity / 4)
+		if begin < 0 or ending <= begin or ending - begin > cap or channels_count not in [1, 2]:
+			return false
+		if (ending - begin) * channels_count * 2 > Sink.MAX_SHORT_LOOP_RAW_BYTES:
+			return false
+		first = begin
+		end = ending
+		next_sample = begin
+		channels = channels_count
+		pcm = PackedByteArray()
+		return true
+
+	func accept_source_block(source_first: int, samples: PackedByteArray) -> bool:
+		if channels not in [1, 2] or source_first < 0:
+			return false
+		var stride := channels * 2
+		if samples.is_empty() or samples.size() % stride != 0:
+			return false
+		@warning_ignore("integer_division")
+		var frames := samples.size() / stride
+		if frames > Sink.MAX_TRANSFER_FRAMES or not Sink.can_append_transport(source_first, frames):
+			return false
+		var begin := maxi(first, source_first)
+		var ending := mini(end, source_first + frames)
+		if begin >= ending:
+			return true # Normal block wholly before/after the allowed window.
+		if begin != next_sample:
+			return false # Hole, repeated delivery, or retired source packet.
+		var allowance := (ending - begin) * stride
+		var bytes := samples.slice((begin - source_first) * stride, (ending - source_first) * stride)
+		var before := pcm.size()
+		if bytes.size() != allowance or before + allowance > Sink.MAX_SHORT_LOOP_RAW_BYTES:
+			return false
+		pcm.append_array(bytes)
+		if pcm.size() != before + allowance:
+			pcm.resize(before)
+			return false
+		next_sample = ending
+		return true
+
+	func is_complete() -> bool:
+		return channels in [1, 2] and next_sample == end and pcm.size() == (end - first) * channels * 2
+
 enum Phase { CLOSED, OPENING, BUFFERING, PLAYING, SUSPENDED, STARVED, ENDED, FAILED }
 var phase := Phase.CLOSED
 var fault := ""
@@ -21,6 +77,8 @@ var _retired_reader: Object
 var _player: AudioStreamPlayer
 var _request := 0
 var _read_target := -1
+var _open_first_sample := 0
+var _open_end_sample := -1
 var _packet: Dictionary = {}
 var _suspended := false
 var _authorized_initializers := false
@@ -56,20 +114,27 @@ func open_loose_file(player: AudioStreamPlayer, filename: String, qualified_init
 	return true
 
 
-func open_prepared(player: AudioStreamPlayer, native: Dictionary, qualified_initializers := false) -> bool:
+func open_prepared(player: AudioStreamPlayer, native: Dictionary, qualified_initializers := false,
+		first_sample := 0, end_sample := -1) -> bool:
 	if phase != Phase.CLOSED or _retired_reader != null or player == null or not native.get("ok", false):
+		return false
+	if first_sample < 0 or (end_sample != -1 and end_sample < first_sample):
 		return false
 	_reader = native["reader"]
 	_request = int(native["request"])
 	if _reader == null or _request <= 0:
 		return false
 	_begin_opening(player, qualified_initializers)
+	_open_first_sample = first_sample
+	_open_end_sample = end_sample
 	return true
 
 
 func _begin_opening(player: AudioStreamPlayer, qualified_initializers: bool) -> void:
 	_player = player
 	_authorized_initializers = qualified_initializers
+	_open_first_sample = 0
+	_open_end_sample = -1
 	_suspended = false
 	delivered_pcm_bytes = 0
 	decoder_reserved_bytes = 0
@@ -88,21 +153,26 @@ func commit_prepared() -> bool:
 	return true
 
 
-func request_seek(target: int) -> bool:
-	if _reader == null or not phase in [Phase.BUFFERING, Phase.PLAYING, Phase.STARVED, Phase.ENDED] or target < 0 or target > frames:
+func request_seek(target: int, end_sample := -1) -> bool:
+	var end := frames if end_sample < 0 else end_sample
+	if _reader == null or not phase in [Phase.BUFFERING, Phase.PLAYING, Phase.STARVED, Phase.ENDED] or target < 0 or target > end or end > frames:
 		return false
 	_reader.call("cancel")
 	_request = 0
 	_packet = {}
-	return _prepare_epoch(target)
+	return _prepare_epoch(target, end)
 
 
-func _prepare_epoch(target: int) -> bool:
+func _prepare_epoch(target: int, end: int) -> bool:
 	epoch += 1
-	if not sink.configure(_player, epoch, rate, channels, target, frames):
+	# Read once per PCM epoch, not on the engine tick. Start safely when
+	# the driver advertises a large buffer, without bending source time.
+	var latency := AudioServer.get_output_latency()
+	var latency_ms := ceili(clampf(latency, 0.0, 0.5) * 1000.0) if is_finite(latency) else 0
+	if not sink.configure(_player, epoch, rate, channels, target, end, Sink.DEFAULT_RING_SECONDS, latency_ms):
 		_set_failure(sink.failure)
 		return false
-	if target == frames:
+	if target == end:
 		committed_epoch = epoch
 		phase = Phase.ENDED
 		_read_target = -1
@@ -112,10 +182,63 @@ func _prepare_epoch(target: int) -> bool:
 	return true
 
 
+# The caller binds 'window' to the live prepared source and command
+# generation before this point. No new source reader after first commit.
+func begin_exact_cached_loop(window: ShortPeriod, next_epoch: int) -> int:
+	if window == null or not window.is_complete() or window.channels != channels or window.end != sink.end_exclusive:
+		return Sink.Submit.STALE
+	if _suspended or _reader == null or _retired_reader != null or _request != 0 or not _packet.is_empty():
+		return Sink.Submit.STALE
+	if phase not in [Phase.BUFFERING, Phase.PLAYING, Phase.STARVED]:
+		return Sink.Submit.STALE
+	var result := sink.begin_cached_loop_s16le(next_epoch, window.first, window.pcm,
+		Sink.MAX_TRANSFER_FRAMES, Callable(_reader, "pack_pcm16_stereo"))
+	if result == Sink.Submit.ACCEPTED:
+		epoch = next_epoch
+		if phase == Phase.PLAYING:
+			committed_epoch = epoch
+		# Release native leases on ordinary retirement; leave AudioStream
+		# playback and already queued device/mixer samples alone.
+		_reader.call("cancel")
+		_retired_reader = _reader
+		_reader = null
+		_read_target = -1
+	return result
+
+
+func _tick_exact_cached_loop(allow_refill: bool) -> void:
+	sink.update()
+	if sink.state == Sink.State.FAILED:
+		_set_failure(sink.failure)
+		return
+	if sink.state == Sink.State.STARVED:
+		phase = Phase.STARVED
+	if not allow_refill:
+		return
+	# Cache replay creates no new source packets or callback/producer work
+	# per period. Limit main-thread upload even when mixer wakes late.
+	for _upload in range(4):
+		var result := sink.fill_cached_loop(epoch)
+		if result == Sink.Submit.BACK_PRESSURE:
+			break
+		if result != Sink.Submit.ACCEPTED:
+			_set_failure("Cached PCM writer lost its live epoch or sink")
+			return
+	if autoplay_when_ready:
+		commit_prepared()
+
+
 func tick(allow_refill: bool = true) -> void:
 	if _retired_reader != null and _retired_reader.call("is_idle"):
 		_retired_reader = null
-	if _reader == null or _suspended or phase in [Phase.CLOSED, Phase.FAILED, Phase.ENDED]:
+	if _reader == null and _retired_reader == null:
+		decoder_reserved_bytes = 0
+	if _suspended or phase in [Phase.CLOSED, Phase.FAILED, Phase.ENDED]:
+		return
+	if sink._short_loop_period > 0:
+		_tick_exact_cached_loop(allow_refill)
+		return
+	if _reader == null:
 		return
 	if phase == Phase.OPENING:
 		var opened: Dictionary = _reader.call("poll", _request)
@@ -129,7 +252,11 @@ func tick(allow_refill: bool = true) -> void:
 		channels = int(opened["channels"])
 		frames = int(opened["frames"])
 		decoder_reserved_bytes = int(opened["reserved_bytes"])
-		if not _prepare_epoch(0):
+		var end := frames if _open_end_sample < 0 else _open_end_sample
+		if _open_first_sample > end or end > frames:
+			_set_failure("PCM interval is outside the validated source timeline.")
+			return
+		if not _prepare_epoch(_open_first_sample, end):
 			return
 
 	sink.update()
@@ -154,14 +281,16 @@ func tick(allow_refill: bool = true) -> void:
 				return
 			if int(result.get("epoch", -1)) != epoch:
 				return # Late data never enters this epoch's engine ring.
+			if status != "seek_progress":
+				_read_target = -1 # A real result means the worker installed this source cursor.
 			match status:
 				"samples":
 					_packet = result
 				"end":
-					if sink.submitted_until != frames:
+					if sink.submitted_until != sink.end_exclusive:
 						_set_failure("PCM source ended before its declared sample count")
 						return
-				"progress":
+				"progress", "seek_progress":
 					pass
 				_:
 					_set_failure("Native PCM stopped unexpectedly: " + status)
@@ -169,6 +298,11 @@ func tick(allow_refill: bool = true) -> void:
 	if not _packet.is_empty():
 		var raw: PackedByteArray = _packet["pcm"]
 		var first := int(_packet["first_frame"])
+		# A loop's exclusive authored boundary can land inside a codec
+		# block. Clip only this bounded packet, after exact decode.
+		var cap := maxi(0, sink.end_exclusive - first) * channels * 2
+		if raw.size() > cap:
+			raw = raw.slice(0, cap)
 		match sink.submit_s16le(epoch, first, raw, Callable(_reader, "pack_pcm16_stereo")):
 			Sink.Submit.ACCEPTED:
 				delivered_pcm_bytes += raw.size()
@@ -182,15 +316,13 @@ func tick(allow_refill: bool = true) -> void:
 				return
 	if autoplay_when_ready:
 		commit_prepared()
-	if _request == 0 and _packet.is_empty() and sink.submitted_until < frames:
+	if _request == 0 and _packet.is_empty() and sink.submitted_until < sink.end_exclusive:
 		# Leave backpressure visible. A second block never waits out of sight
 		# while the first one is outstanding in the bridge or engine ring.
 		_request = int(_reader.call("queue_read", epoch, _read_target, _authorized_initializers, Sink.MAX_TRANSFER_FRAMES))
 		if _request < 0:
 			_set_failure("Native PCM does not accept this request")
 			return
-		if _request > 0:
-			_read_target = -1
 
 
 func pause_application() -> void:
@@ -210,6 +342,22 @@ func resume_application() -> void:
 
 func media_seconds() -> float:
 	return float(sink.consumed_until) / float(rate) if rate > 0 else 0.0
+
+
+# Switch transport ownership after the retained successor packet sequence
+# has successfully entered this exact live sink. No play()/mixer reset.
+func adopt_cyclic_sink_from(previous: RefCounted) -> bool:
+	if previous == null or previous.sink == sink or previous.sink.generation != epoch:
+		return false
+	if previous.sink.state not in [Sink.State.PLAYING, Sink.State.STARVED]:
+		return false
+	var detached := sink
+	sink = previous.sink
+	previous.sink = Sink.new()
+	detached.close()
+	committed_epoch = epoch
+	phase = Phase.PLAYING if sink.state == Sink.State.PLAYING else Phase.STARVED
+	return true
 
 
 func close() -> void:

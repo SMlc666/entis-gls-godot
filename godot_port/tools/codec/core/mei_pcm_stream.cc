@@ -44,6 +44,14 @@ struct MeiPcmStream::State {
         au::bstr bytes;
         std::uint64_t offset_frames;
     };
+    struct SeekProgress {
+        std::uint64_t frame;
+        std::size_t target_chunk;
+        std::size_t next_chunk;
+        PcmWarmup warmup;
+        std::unique_ptr<audio::BaseAudioDecoder> decoder;
+    };
+    std::unique_ptr<SeekProgress> seeking;
     std::shared_ptr<const ImmutableMeiSource> source;
     audio::MioHeader header{};
     std::vector<Record> chunks;
@@ -87,13 +95,13 @@ Result<std::unique_ptr<MeiPcmStream>> MeiPcmStream::open(
     if (!source || source->view().size >= budget_bytes)
         return {{}, {ErrorCode::exhausted, "MEI stream source exceeds its reservation."}};
     const auto view = source->view();
-    const auto index = inspect_mei(view);
+    const auto index = detail::inspect_mei_for_native_playback(view);
     if (!index)
         return {{}, index.status};
     const auto &estimate = index.value.audio_estimate;
-    if (index.value.bits_per_sample != 16 || estimate.sound_info_offset > view.size
-        || view.size - estimate.sound_info_offset < 40)
-        return {{}, {ErrorCode::unsupported, "MEI PCM stream requires signed 16-bit PCM."}};
+    if ((index.value.bits_per_sample != 8 && index.value.bits_per_sample != 16)
+        || estimate.sound_info_offset > view.size || view.size - estimate.sound_info_offset < 40)
+        return {{}, {ErrorCode::unsupported, "MEI PCM stream requires unsigned PCM8 or signed PCM16."}};
 
     const auto peak = estimate_reservation(view.size, index.value);
     if (peak > budget_bytes)
@@ -130,7 +138,8 @@ Result<std::unique_ptr<MeiPcmStream>> MeiPcmStream::open(
 }
 
 MeiPcmFormat MeiPcmStream::format() const noexcept {
-    return {state_->header.sample_count, state_->header.channel_count, state_->header.sample_rate};
+    return {state_->header.sample_count, state_->header.channel_count, state_->header.sample_rate,
+        state_->header.bits_per_sample == 8 ? MeiPcmEncoding::u8 : MeiPcmEncoding::s16le};
 }
 
 std::uint64_t MeiPcmStream::next_frame() const noexcept { return state_->position; }
@@ -155,7 +164,7 @@ Result<PcmPull> MeiPcmStream::pull(PcmStreamSink output, PcmStreamCancel cancel)
         const auto offset = state_->pending->offset_frames;
         const auto count = record.input.samples - offset;
         if (count != 0) {
-            const auto stride = static_cast<std::size_t>(state_->header.channel_count) * 2;
+            const auto stride = format().channels * format().bytes_per_sample();
             const auto *pcm = state_->pending->bytes.get<const std::uint8_t>();
             const MeiPcmBlock block{record.first_frame + offset, count,
                 {pcm + offset * stride, static_cast<std::size_t>(count) * stride}};
@@ -183,6 +192,7 @@ Result<PcmPull> MeiPcmStream::pull(PcmStreamSink output, PcmStreamCancel cancel)
 
 Result<PcmSeek> MeiPcmStream::seek(std::uint64_t frame, std::size_t max_preroll_chunks,
                                   PcmStreamCancel cancel, PcmWarmup warmup) noexcept try {
+    discard_seek();
     if (frame > state_->header.sample_count)
         return {{}, {ErrorCode::invalid_input, "MEI audio seek is beyond the declared end."}};
     if (cancel.requested())
@@ -229,6 +239,71 @@ Result<PcmSeek> MeiPcmStream::seek(std::uint64_t frame, std::size_t max_preroll_
     return {{}, {ErrorCode::internal_error, error.what()}};
 } catch (...) {
     return {{}, {ErrorCode::internal_error, "Unknown MEI audio seek error."}};
+}
+
+void MeiPcmStream::discard_seek() noexcept {
+    state_->seeking.reset();
+}
+
+Result<PcmSeek> MeiPcmStream::seek_step(std::uint64_t frame, std::size_t chunk_budget,
+                                      PcmStreamCancel cancel, PcmWarmup warmup) noexcept try {
+    if (chunk_budget == 0 || frame > state_->header.sample_count) {
+        discard_seek();
+        return {{}, {ErrorCode::invalid_input, "MEI PCM seek step is outside its declared interval."}};
+    }
+    if (cancel.requested()) {
+        discard_seek();
+        return {PcmSeek::cancelled, {}};
+    }
+    if (frame == state_->header.sample_count)
+        return seek(frame, 0, cancel, warmup);
+
+    auto &staged = state_->seeking;
+    if (!staged || staged->frame != frame || staged->warmup != warmup) {
+        discard_seek(); // Do not admit three predictors by constructing first.
+        const auto location = std::upper_bound(state_->chunks.begin(), state_->chunks.end(), frame,
+            [](auto target, const auto &chunk) { return target < chunk.first_frame + chunk.input.samples; });
+        if (location == state_->chunks.end())
+            return {{}, {ErrorCode::invalid_input, "MEI PCM seek has no declared sample interval."}};
+        const auto target = static_cast<std::size_t>(location - state_->chunks.begin());
+        const auto first = warmup == PcmWarmup::validated_initializers ? location->restart_index : 0;
+        staged = std::make_unique<State::SeekProgress>(
+            State::SeekProgress{frame, target, first, warmup, make_decoder(state_->header)});
+    }
+    for (std::size_t count = 0; count < chunk_budget; ++count) {
+        if (cancel.requested()) {
+            discard_seek();
+            return {PcmSeek::cancelled, {}};
+        }
+        const auto at = staged->next_chunk;
+        auto decoded = state_->decode(*staged->decoder, at);
+        if (cancel.requested()) {
+            discard_seek();
+            return {PcmSeek::cancelled, {}};
+        }
+        if (at == staged->target_chunk) {
+            auto first_packet = std::make_unique<State::Pending>(
+                State::Pending{std::move(decoded), frame - state_->chunks[at].first_frame});
+            state_->pending = std::move(first_packet);
+            state_->decoder = std::move(staged->decoder);
+            state_->position = frame;
+            state_->chunk = at;
+            state_->failed = false;
+            discard_seek();
+            return {PcmSeek::positioned, {}};
+        }
+        ++staged->next_chunk;
+    }
+    return {PcmSeek::pending, {}};
+} catch (const std::bad_alloc &) {
+    discard_seek();
+    return {{}, {ErrorCode::allocation_failure, "Cannot allocate the staged MEI PCM predictor."}};
+} catch (const std::exception &error) {
+    discard_seek();
+    return {{}, {ErrorCode::internal_error, error.what()}};
+} catch (...) {
+    discard_seek();
+    return {{}, {ErrorCode::internal_error, "MEI PCM seek failed."}};
 }
 
 } // namespace yzk::codec

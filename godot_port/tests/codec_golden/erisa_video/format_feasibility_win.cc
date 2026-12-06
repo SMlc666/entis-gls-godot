@@ -18,6 +18,8 @@ struct Profile {
     DWORD width;
     DWORD height;
     DWORD frames;
+    DWORD transformation_override = 0;
+    bool with_pcm16 = false;
 };
 
 using Writer = ERIAnimationWriter;
@@ -39,6 +41,95 @@ static constexpr Profile profiles[] = {
     {"still-lot-rgb-411", Writer::fidImage, Encoder::ppLowQuality, 0, 0, ERI_RGB_IMAGE, 32, 64, 48, 1},
     {"dct-rgba-411-edges", Writer::fidMovie, Encoder::ppHighQuality, 0, 0, ERI_RGBA_IMAGE, 32, 61, 47, 7},
     {"dct-rgba-444-edges", Writer::fidMovie, Encoder::ppClearQuality, 0, 0, ERI_RGBA_IMAGE, 32, 61, 47, 7},
+    {"lot-rgb-411-wide", Writer::fidMovie, Encoder::ppLowQuality, 0, 0, ERI_RGB_IMAGE, 32, 96, 64, 7},
+    {"lot-rgb-444-wide", Writer::fidMovie, Encoder::ppLowQuality, ERISF_YUV_4_4_4, 0, ERI_RGB_IMAGE, 32, 96, 64, 7},
+    {"lot-rgb-411-tall", Writer::fidMovie, Encoder::ppLowQuality, 0, 0, ERI_RGB_IMAGE, 32, 48, 80, 7},
+    {"lot-rgb-444-tall", Writer::fidMovie, Encoder::ppLowQuality, ERISF_YUV_4_4_4, 0, ERI_RGB_IMAGE, 32, 48, 80, 7},
+    {"lot-rgb-411-square", Writer::fidMovie, Encoder::ppLowQuality, 0, 0, ERI_RGB_IMAGE, 32, 256, 256, 7},
+    {"lot-rgb-444-square", Writer::fidMovie, Encoder::ppLowQuality, ERISF_YUV_4_4_4, 0, ERI_RGB_IMAGE, 32, 256, 256, 7},
+    {"dct-rgb-411-tall", Writer::fidMovie, Encoder::ppLowQuality, 0, 0, ERI_RGB_IMAGE, 32, 48, 80, 7, CVTYPE_DCT_ERI},
+    {"dct-rgb-444-tall", Writer::fidMovie, Encoder::ppLowQuality, ERISF_YUV_4_4_4, 0, ERI_RGB_IMAGE, 32, 48, 80, 7, CVTYPE_DCT_ERI},
+    {"dct-rgb-411-wide", Writer::fidMovie, Encoder::ppLowQuality, 0, 0, ERI_RGB_IMAGE, 32, 96, 64, 7, CVTYPE_DCT_ERI},
+    {"dct-rgb-444-wide", Writer::fidMovie, Encoder::ppLowQuality, ERISF_YUV_4_4_4, 0, ERI_RGB_IMAGE, 32, 96, 64, 7, CVTYPE_DCT_ERI},
+    {"lot-rgb-411-pcm16", Writer::fidMovie, Encoder::ppLowQuality, 0, 0, ERI_RGB_IMAGE, 32, 96, 64, 7, 0, true},
+    {"lot-411-wide320", Writer::fidMovie, Encoder::ppLowQuality, 0, 0, ERI_RGB_IMAGE, 32, 320, 192, 7},
+    {"lot-411-wide512", Writer::fidMovie, Encoder::ppLowQuality, 0, 0, ERI_RGB_IMAGE, 32, 512, 288, 7},
+    {"lot-411-odd-width", Writer::fidMovie, Encoder::ppLowQuality, 0, 0, ERI_RGB_IMAGE, 32, 95, 64, 7},
+    {"lot-411-odd-height", Writer::fidMovie, Encoder::ppLowQuality, 0, 0, ERI_RGB_IMAGE, 32, 96, 63, 7},
+    {"lot-411-both-odd", Writer::fidMovie, Encoder::ppLowQuality, 0, 0, ERI_RGB_IMAGE, 32, 97, 65, 7},
+    {"lot-411-tall-odd", Writer::fidMovie, Encoder::ppLowQuality, 0, 0, ERI_RGB_IMAGE, 32, 47, 81, 7},
+    {"lot-411-alpha", Writer::fidMovie, Encoder::ppLowQuality, 0, 0, ERI_RGBA_IMAGE, 32, 64, 48, 7},
+    {"lot-411-alpha-both-odd", Writer::fidMovie, Encoder::ppLowQuality, 0, 0, ERI_RGBA_IMAGE, 32, 97, 65, 7},
+    {"lot-411-alpha-tall-odd", Writer::fidMovie, Encoder::ppLowQuality, 0, 0, ERI_RGBA_IMAGE, 32, 47, 81, 7},
+    {"lot-444-wide320", Writer::fidMovie, Encoder::ppLowQuality, ERISF_YUV_4_4_4, 0, ERI_RGB_IMAGE, 32, 320, 192, 7},
+    {"lot-444-wide512", Writer::fidMovie, Encoder::ppLowQuality, ERISF_YUV_4_4_4, 0, ERI_RGB_IMAGE, 32, 512, 288, 7},
+    {"lot-444-odd-width", Writer::fidMovie, Encoder::ppLowQuality, ERISF_YUV_4_4_4, 0, ERI_RGB_IMAGE, 32, 95, 64, 7},
+    {"lot-444-odd-height", Writer::fidMovie, Encoder::ppLowQuality, ERISF_YUV_4_4_4, 0, ERI_RGB_IMAGE, 32, 96, 63, 7},
+    {"lot-444-both-odd", Writer::fidMovie, Encoder::ppLowQuality, ERISF_YUV_4_4_4, 0, ERI_RGB_IMAGE, 32, 97, 65, 7},
+    {"lot-444-tall-odd", Writer::fidMovie, Encoder::ppLowQuality, ERISF_YUV_4_4_4, 0, ERI_RGB_IMAGE, 32, 47, 81, 7},
+    {"lot-444-alpha", Writer::fidMovie, Encoder::ppLowQuality, ERISF_YUV_4_4_4, 0, ERI_RGBA_IMAGE, 32, 64, 48, 7},
+    {"lot-444-alpha-both-odd", Writer::fidMovie, Encoder::ppLowQuality, ERISF_YUV_4_4_4, 0, ERI_RGBA_IMAGE, 32, 97, 65, 7},
+    {"lot-444-alpha-tall-odd", Writer::fidMovie, Encoder::ppLowQuality, ERISF_YUV_4_4_4, 0, ERI_RGBA_IMAGE, 32, 47, 81, 7},
+    {"lot-444-95x63-0", Writer::fidMovie, Encoder::ppLowQuality, ERISF_YUV_4_4_4, 0, ERI_RGB_IMAGE, 32, 95, 63, 7},
+    {"lot-444-95x63-1", Writer::fidMovie, Encoder::ppLowQuality, ERISF_YUV_4_4_4, 0, ERI_RGBA_IMAGE, 32, 95, 63, 7},
+    {"lot-444-63x47-0", Writer::fidMovie, Encoder::ppLowQuality, ERISF_YUV_4_4_4, 0, ERI_RGB_IMAGE, 32, 63, 47, 7},
+    {"lot-444-63x47-1", Writer::fidMovie, Encoder::ppLowQuality, ERISF_YUV_4_4_4, 0, ERI_RGBA_IMAGE, 32, 63, 47, 7},
+    {"lot-444-65x49-0", Writer::fidMovie, Encoder::ppLowQuality, ERISF_YUV_4_4_4, 0, ERI_RGB_IMAGE, 32, 65, 49, 7},
+    {"lot-444-65x49-1", Writer::fidMovie, Encoder::ppLowQuality, ERISF_YUV_4_4_4, 0, ERI_RGBA_IMAGE, 32, 65, 49, 7},
+    {"lot-444-159x95-0", Writer::fidMovie, Encoder::ppLowQuality, ERISF_YUV_4_4_4, 0, ERI_RGB_IMAGE, 32, 159, 95, 7},
+    {"lot-444-159x95-1", Writer::fidMovie, Encoder::ppLowQuality, ERISF_YUV_4_4_4, 0, ERI_RGBA_IMAGE, 32, 159, 95, 7},
+    {"lot-444-49x49-0", Writer::fidMovie, Encoder::ppLowQuality, ERISF_YUV_4_4_4, 0, ERI_RGB_IMAGE, 32, 49, 49, 7},
+    {"lot-444-49x49-1", Writer::fidMovie, Encoder::ppLowQuality, ERISF_YUV_4_4_4, 0, ERI_RGBA_IMAGE, 32, 49, 49, 7},
+    {"lot-444-61x47-0", Writer::fidMovie, Encoder::ppLowQuality, ERISF_YUV_4_4_4, 0, ERI_RGB_IMAGE, 32, 61, 47, 7},
+    {"lot-444-61x47-1", Writer::fidMovie, Encoder::ppLowQuality, ERISF_YUV_4_4_4, 0, ERI_RGBA_IMAGE, 32, 61, 47, 7},
+    {"lot-444-15x17-0", Writer::fidMovie, Encoder::ppLowQuality, ERISF_YUV_4_4_4, 0, ERI_RGB_IMAGE, 32, 15, 17, 7},
+    {"lot-444-15x17-1", Writer::fidMovie, Encoder::ppLowQuality, ERISF_YUV_4_4_4, 0, ERI_RGBA_IMAGE, 32, 15, 17, 7},
+    {"complete444-49x64-0", Writer::fidMovie, Encoder::ppLowQuality, ERISF_YUV_4_4_4, 0, ERI_RGB_IMAGE, 32, 49, 64, 7},
+    {"complete444-56x64-0", Writer::fidMovie, Encoder::ppLowQuality, ERISF_YUV_4_4_4, 0, ERI_RGB_IMAGE, 32, 56, 64, 7},
+    {"complete444-48x65-0", Writer::fidMovie, Encoder::ppLowQuality, ERISF_YUV_4_4_4, 0, ERI_RGB_IMAGE, 32, 48, 65, 7},
+    {"complete444-48x72-0", Writer::fidMovie, Encoder::ppLowQuality, ERISF_YUV_4_4_4, 0, ERI_RGB_IMAGE, 32, 48, 72, 7},
+    {"complete444-49x49-0", Writer::fidMovie, Encoder::ppLowQuality, ERISF_YUV_4_4_4, 0, ERI_RGB_IMAGE, 32, 49, 49, 7},
+    {"complete444-56x56-0", Writer::fidMovie, Encoder::ppLowQuality, ERISF_YUV_4_4_4, 0, ERI_RGB_IMAGE, 32, 56, 56, 7},
+    {"complete444-65x97-0", Writer::fidMovie, Encoder::ppLowQuality, ERISF_YUV_4_4_4, 0, ERI_RGB_IMAGE, 32, 65, 97, 7},
+    {"complete444-72x104-0", Writer::fidMovie, Encoder::ppLowQuality, ERISF_YUV_4_4_4, 0, ERI_RGB_IMAGE, 32, 72, 104, 7},
+    {"complete444-57x64-0", Writer::fidMovie, Encoder::ppLowQuality, ERISF_YUV_4_4_4, 0, ERI_RGB_IMAGE, 32, 57, 64, 7},
+    {"complete444-96x73-0", Writer::fidMovie, Encoder::ppLowQuality, ERISF_YUV_4_4_4, 0, ERI_RGB_IMAGE, 32, 96, 73, 7},
+    {"complete444-49x64-1", Writer::fidMovie, Encoder::ppLowQuality, ERISF_YUV_4_4_4, 0, ERI_RGBA_IMAGE, 32, 49, 64, 7},
+    {"complete444-56x64-1", Writer::fidMovie, Encoder::ppLowQuality, ERISF_YUV_4_4_4, 0, ERI_RGBA_IMAGE, 32, 56, 64, 7},
+    {"complete444-48x65-1", Writer::fidMovie, Encoder::ppLowQuality, ERISF_YUV_4_4_4, 0, ERI_RGBA_IMAGE, 32, 48, 65, 7},
+    {"complete444-48x72-1", Writer::fidMovie, Encoder::ppLowQuality, ERISF_YUV_4_4_4, 0, ERI_RGBA_IMAGE, 32, 48, 72, 7},
+    {"complete444-49x49-1", Writer::fidMovie, Encoder::ppLowQuality, ERISF_YUV_4_4_4, 0, ERI_RGBA_IMAGE, 32, 49, 49, 7},
+    {"complete444-56x56-1", Writer::fidMovie, Encoder::ppLowQuality, ERISF_YUV_4_4_4, 0, ERI_RGBA_IMAGE, 32, 56, 56, 7},
+    {"complete444-65x97-1", Writer::fidMovie, Encoder::ppLowQuality, ERISF_YUV_4_4_4, 0, ERI_RGBA_IMAGE, 32, 65, 97, 7},
+    {"complete444-72x104-1", Writer::fidMovie, Encoder::ppLowQuality, ERISF_YUV_4_4_4, 0, ERI_RGBA_IMAGE, 32, 72, 104, 7},
+    {"complete444-57x64-1", Writer::fidMovie, Encoder::ppLowQuality, ERISF_YUV_4_4_4, 0, ERI_RGBA_IMAGE, 32, 57, 64, 7},
+    {"complete444-96x73-1", Writer::fidMovie, Encoder::ppLowQuality, ERISF_YUV_4_4_4, 0, ERI_RGBA_IMAGE, 32, 96, 73, 7},
+    {"stock444-53x64-alpha", Writer::fidMovie, Encoder::ppLowQuality, ERISF_YUV_4_4_4, 0, ERI_RGBA_IMAGE, 32, 53, 64, 7},
+    {"stock444-96x71-alpha", Writer::fidMovie, Encoder::ppLowQuality, ERISF_YUV_4_4_4, 0, ERI_RGBA_IMAGE, 32, 96, 71, 7},
+    {"wide-800x600-444-rgb", Writer::fidMovie, Encoder::ppLowQuality, ERISF_YUV_4_4_4, 0, ERI_RGB_IMAGE, 32, 800, 600, 7},
+    {"wide-800x600-444-rgba", Writer::fidMovie, Encoder::ppLowQuality, ERISF_YUV_4_4_4, 0, ERI_RGBA_IMAGE, 32, 800, 600, 7},
+    {"wide-800x600-411-rgb", Writer::fidMovie, Encoder::ppLowQuality, ERISF_YUV_4_1_1, 0, ERI_RGB_IMAGE, 32, 800, 600, 7},
+    {"wide-800x600-411-rgba", Writer::fidMovie, Encoder::ppLowQuality, ERISF_YUV_4_1_1, 0, ERI_RGBA_IMAGE, 32, 800, 600, 7},
+    {"wide-960x540-444-rgb", Writer::fidMovie, Encoder::ppLowQuality, ERISF_YUV_4_4_4, 0, ERI_RGB_IMAGE, 32, 960, 540, 7},
+    {"wide-960x540-444-rgba", Writer::fidMovie, Encoder::ppLowQuality, ERISF_YUV_4_4_4, 0, ERI_RGBA_IMAGE, 32, 960, 540, 7},
+    {"wide-960x540-411-rgb", Writer::fidMovie, Encoder::ppLowQuality, ERISF_YUV_4_1_1, 0, ERI_RGB_IMAGE, 32, 960, 540, 7},
+    {"wide-960x540-411-rgba", Writer::fidMovie, Encoder::ppLowQuality, ERISF_YUV_4_1_1, 0, ERI_RGBA_IMAGE, 32, 960, 540, 7},
+    {"wide-1024x576-444-rgb", Writer::fidMovie, Encoder::ppLowQuality, ERISF_YUV_4_4_4, 0, ERI_RGB_IMAGE, 32, 1024, 576, 7},
+    {"wide-1024x576-444-rgba", Writer::fidMovie, Encoder::ppLowQuality, ERISF_YUV_4_4_4, 0, ERI_RGBA_IMAGE, 32, 1024, 576, 7},
+    {"wide-1024x576-411-rgb", Writer::fidMovie, Encoder::ppLowQuality, ERISF_YUV_4_1_1, 0, ERI_RGB_IMAGE, 32, 1024, 576, 7},
+    {"wide-1024x576-411-rgba", Writer::fidMovie, Encoder::ppLowQuality, ERISF_YUV_4_1_1, 0, ERI_RGBA_IMAGE, 32, 1024, 576, 7},
+    {"wide-601x801-444-rgb", Writer::fidMovie, Encoder::ppLowQuality, ERISF_YUV_4_4_4, 0, ERI_RGB_IMAGE, 32, 601, 801, 7},
+    {"wide-601x801-444-rgba", Writer::fidMovie, Encoder::ppLowQuality, ERISF_YUV_4_4_4, 0, ERI_RGBA_IMAGE, 32, 601, 801, 7},
+    {"wide-601x801-411-rgb", Writer::fidMovie, Encoder::ppLowQuality, ERISF_YUV_4_1_1, 0, ERI_RGB_IMAGE, 32, 601, 801, 7},
+    {"wide-601x801-411-rgba", Writer::fidMovie, Encoder::ppLowQuality, ERISF_YUV_4_1_1, 0, ERI_RGBA_IMAGE, 32, 601, 801, 7},
+    {"wide-513x513-444-rgb", Writer::fidMovie, Encoder::ppLowQuality, ERISF_YUV_4_4_4, 0, ERI_RGB_IMAGE, 32, 513, 513, 7},
+    {"wide-513x513-444-rgba", Writer::fidMovie, Encoder::ppLowQuality, ERISF_YUV_4_4_4, 0, ERI_RGBA_IMAGE, 32, 513, 513, 7},
+    {"wide-513x513-411-rgb", Writer::fidMovie, Encoder::ppLowQuality, ERISF_YUV_4_1_1, 0, ERI_RGB_IMAGE, 32, 513, 513, 7},
+    {"wide-513x513-411-rgba", Writer::fidMovie, Encoder::ppLowQuality, ERISF_YUV_4_1_1, 0, ERI_RGBA_IMAGE, 32, 513, 513, 7},
+    {"wide-1024x1024-444-rgb", Writer::fidMovie, Encoder::ppLowQuality, ERISF_YUV_4_4_4, 0, ERI_RGB_IMAGE, 32, 1024, 1024, 7},
+    {"wide-1024x1024-444-rgba", Writer::fidMovie, Encoder::ppLowQuality, ERISF_YUV_4_4_4, 0, ERI_RGBA_IMAGE, 32, 1024, 1024, 7},
+    {"wide-1024x1024-411-rgb", Writer::fidMovie, Encoder::ppLowQuality, ERISF_YUV_4_1_1, 0, ERI_RGB_IMAGE, 32, 1024, 1024, 7},
+    {"wide-1024x1024-411-rgba", Writer::fidMovie, Encoder::ppLowQuality, ERISF_YUV_4_1_1, 0, ERI_RGBA_IMAGE, 32, 1024, 1024, 7},
 };
 
 static bool write_all(HANDLE out, const void *ptr, DWORD size) {
@@ -78,6 +169,7 @@ extern "C" void mainCRTStartup() {
     info.nImageWidth = width;
     info.nImageHeight = -static_cast<LONG>(height);
     info.dwBitsPerPixel = profile.depth;
+    if (profile.transformation_override) info.fdwTransformation = profile.transformation_override;
     if (profile.sampling_override) info.dwSamplingFlags = profile.sampling_override;
     if (profile.architecture_override) info.dwArchitecture = profile.architecture_override;
     {
@@ -95,13 +187,36 @@ extern "C" void mainCRTStartup() {
     view.dwSizeOfImage = bytes;
     EMemoryFile file;
     Writer writer;
-    if (file.Create(0) || writer.Open(&file, profile.kind) || writer.BeginFileHeader(4, 0, 2)
+    if (file.Create(0) || writer.Open(&file, profile.kind) || writer.BeginFileHeader(4, profile.with_pcm16 ? 4 : 0, 2)
         || writer.WriteEriInfoHeader(info))
         ExitProcess(11);
     writer.SetImageCompressionParameter(parameters);
+    constexpr DWORD kPcmRate = 32000, kPcmFramesPerPicture = 1600;
+    SWORD *samples = nullptr;
+    if (profile.with_pcm16) {
+        samples = static_cast<SWORD *>(VirtualAlloc(0, kPcmFramesPerPicture * sizeof(SWORD),
+            MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE));
+        if (!samples) ExitProcess(2);
+        MIO_INFO_HEADER sound{};
+        sound.dwVersion = 0x00020100;
+        sound.fdwTransformation = CVTYPE_LOSSLESS_ERI;
+        sound.dwArchitecture = ERI_RUNLENGTH_HUFFMAN;
+        sound.dwChannelCount = 1;
+        sound.dwSamplesPerSec = kPcmRate;
+        sound.dwBitsPerSample = 16;
+        if (writer.WriteMioInfoHeader(sound)) ExitProcess(16);
+        MIOEncoder::PARAMETER sound_parameters;
+        writer.SetSoundCompressionParameter(sound_parameters);
+    }
     writer.EndFileHeader();
     if (writer.BeginStream()) ExitProcess(12);
     for (DWORD frame = 0; frame < profile.frames; frame++) {
+        if (profile.with_pcm16) {
+            for (DWORD i = 0; i < kPcmFramesPerPicture; ++i)
+                samples[i] = static_cast<SWORD>(
+                    static_cast<int>(((i + frame*kPcmFramesPerPicture) * 197U) % 16384U) - 8192);
+            if (writer.WriteWaveData(samples, kPcmFramesPerPicture)) ExitProcess(17);
+        }
         for (DWORD y = 0; y < height; y++) for (DWORD x = 0; x < width; x++) {
             if (profile.depth == 8) {
                 pixels[pitch*y+x] = (x*11+y*9+(x^y)*3 + frame*19) & 255;

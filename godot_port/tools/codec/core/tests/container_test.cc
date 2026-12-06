@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "container.h"
 #include "entis_fixture.h"
+#include "lot_movie.h"
 
 #include <algorithm>
 #include <array>
@@ -43,6 +44,18 @@ void verify_silent_audio(const MioDecodeEstimate &audio, unsigned chunks, unsign
 
 int main() {
     using namespace yzk::codec;
+
+#if defined(YZK_CODEC_LOT_CORE_API)
+    // Every geometry residue is admitted; a real packet must still prove
+    // that it carries a complete grid rather than an old half-tile stream.
+    for (std::size_t tail = 0; tail < 16; ++tail) {
+        CHECK(lot::LotMovie::admits_canvas(48 + tail, 64));
+        CHECK(lot::LotMovie::admits_canvas(96, 64 + tail));
+        CHECK(lot::LotMovie::admits_canvas(48 + tail, 64 + tail));
+    }
+    CHECK(lot::LotMovie::admits_canvas(1024, 1024));
+    CHECK(!lot::LotMovie::admits_canvas(1025, 288));
+#endif
 
     const auto eri = make_eri();
     const auto image = inspect_eri(view(eri));

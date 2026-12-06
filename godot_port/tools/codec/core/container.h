@@ -11,7 +11,7 @@ namespace yzk::codec {
 
 struct EriDecodeShape {
     std::size_t width = 0;
-    std::size_t height = 0; // Includes vertically stacked ImageFrm records.
+    std::size_t height = 0; // Includes vertically stacked image records.
 };
 
 struct MioChunkPcmRange {
@@ -53,6 +53,8 @@ constexpr std::size_t mei_blocks_per_macroblock(MeiChromaSampling sampling, bool
     return 0;
 }
 
+enum class MeiVideoProfile : std::uint8_t { dct, lapped_intra };
+
 struct MeiFrameRecord {
     std::string record_type;
     std::size_t offset = 0;
@@ -64,6 +66,7 @@ struct MeiFrameRecord {
     char picture_type = 'P';
     MeiChromaSampling chroma = MeiChromaSampling::yuv411;
     bool video_has_alpha = false;
+    MeiVideoProfile profile = MeiVideoProfile::dct;
 };
 
 // Owns its metadata but not the movie bytes. Offsets are only valid against
@@ -82,6 +85,7 @@ struct MeiIndexMetadata {
     std::uint32_t bits_per_sample = 0;
     MioDecodeEstimate audio_estimate;
     std::uint64_t metadata_estimate_bytes = 0;
+    MeiVideoProfile profile = MeiVideoProfile::dct;
 
     // Video-only MEI has no SoundInf, no SoundStm, and zero PCM metadata.
     bool has_audio() const noexcept { return channels != 0; }
@@ -93,6 +97,22 @@ Result<MioDecodeEstimate> inspect_mio(ByteView input) noexcept;
 Result<MeiIndexMetadata> inspect_mei(ByteView input) noexcept;
 
 namespace detail {
+#if defined(YZK_CODEC_LOT_NATIVE_PREVIEW)
+Result<MeiIndexMetadata> inspect_mei_native_preview(ByteView input) noexcept;
+#endif
+static inline Result<MeiIndexMetadata> inspect_mei_for_native_playback(ByteView input) noexcept {
+#if defined(YZK_CODEC_LOT_NATIVE_PREVIEW)
+    return inspect_mei_native_preview(input);
+#else
+    return inspect_mei(input);
+#endif
+}
+struct EriChainPacket {
+    std::size_t offset;
+    std::size_t size;
+    bool differential;
+};
+
 struct EriReadPlan {
     EriDecodeShape shape;
     // Nonzero size selects the qualified, independent DCT still payload.
@@ -104,6 +124,12 @@ struct EriReadPlan {
     std::uint64_t dct_working_set_bytes = 0;
     std::uint64_t lossless_padded_bytes = 0;
     std::uint64_t lossless_scratch_bytes = 0;
+    // Nonzero only for the SDK-qualified one-picture explicit-reference profile.
+    std::uint8_t explicit_reference_components = 0;
+    std::vector<EriChainPacket> chain;
+    std::size_t chain_frame_height = 0;
+    std::uint8_t chain_components = 0;
+    bool chain_bottom_up = false;
 };
 
 Result<EriReadPlan> inspect_eri_read_plan(ByteView input) noexcept;

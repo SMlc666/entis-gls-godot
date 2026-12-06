@@ -10,6 +10,14 @@
 #include "../mei_filter.h"
 #endif
 
+#if defined(YZK_CODEC_LOT_REFERENCE) || defined(YZK_CODEC_LOT_CORE_API)
+#include "research/lot_i_reference.h"
+#include "research/lot_playback.h"
+#if defined(YZK_CODEC_LOT_NATIVE_PREVIEW)
+#include "lot_movie.h"
+#endif
+#endif
+
 #include "dec/entis/common/huffman_tree.h"
 
 #include <algorithm>
@@ -26,6 +34,19 @@ namespace {
 // Values from Entis ERISADecoder::DecodeFlag in erisaimage.h.
 constexpr uint32_t kMeiPlayNoLoopFilter = 0x0400;
 constexpr uint32_t kMeiPlayUseLoopFilter = 0x0800;
+
+#if defined(YZK_CODEC_LOT_REFERENCE) || defined(YZK_CODEC_LOT_CORE_API)
+constexpr int16_t kLegacyIdctBasis[8][8] = {
+    {16385,16069,15137,13623,11585,9103,6271,3197},
+    {16385,13623,6271,-3196,-11585,-16069,-15137,-9102},
+    {16385,9103,-6270,-16069,-11585,3197,15137,13623},
+    {16385,3197,-15137,-9102,11585,13623,-6270,-16069},
+    {16385,-3196,-15137,9103,11585,-13623,-6270,16069},
+    {16385,-9102,-6270,16069,-11585,-3196,15137,-13623},
+    {16385,-13623,6271,3197,-11585,16069,-15137,9103},
+    {16385,-16069,15137,-13623,11585,-9102,6271,-3196}
+};
+#endif
 
 class MeiBitReader {
 public:
@@ -114,10 +135,10 @@ bool decode_mei_i_frame_coefficients(const uint8_t *frame, size_t frame_size,
     size_t width, size_t height, size_t blocks_per_macroblock, std::vector<int8_t> &coefficients,
     std::array<uint8_t, 128> &quantization, std::vector<int8_t> &operations,
     std::vector<int8_t> &motion_flags, std::vector<int8_t> &motion_vectors,
-    std::string &error) {
+    std::string &error, uint8_t required_encoding = 1) {
     using namespace au::dec::entis::common;
     if (!frame || frame_size < 4 || frame[0] != 0x28
-        || frame[2] != 1 || frame[3] != 8 || width == 0 || height == 0) {
+        || frame[2] != required_encoding || frame[3] != 8 || width == 0 || height == 0) {
         error = "First MEI image frame has unsupported ERI parameters.";
         return false;
     }
@@ -176,6 +197,18 @@ bool decode_mei_i_frame_coefficients(const uint8_t *frame, size_t frame_size,
             coefficients.insert(coefficients.end(), static_cast<size_t>(run), 0);
         } else {
             coefficients.push_back(yzk::wrap_s8(symbol));
+        }
+    }
+    if (required_encoding == 0) {
+        // A LOT anchor has a fixed number of coefficients. The SDK's
+        // ERINA writer flushes only zero padding to a 32-bit boundary.
+        // Refuse trailing encoded words or nonzero flush padding.
+        const auto tail = bits.remaining();
+        uint32_t padding = 0;
+        if (frame_size % 4 != 0 || tail >= 32
+            || !bits.read(static_cast<unsigned>(tail), padding) || padding != 0) {
+            error = "LOT anchor does not end at the complete lapped coefficient grid.";
+            return false;
         }
     }
     return true;
@@ -290,6 +323,26 @@ void mei_apply_local_loop_filter_421(std::vector<uint8_t> &rgba,
     }
 }
 
+#if defined(YZK_CODEC_LOT_REFERENCE) || defined(YZK_CODEC_LOT_CORE_API)
+void mei_finish_filter(std::vector<uint8_t> &rgba, size_t width, size_t height,
+    const std::vector<int8_t> *motion_flags, int operation_flags,
+    uint32_t play_mode_flags, std::vector<uint8_t> *reference_rgba) {
+    if ((play_mode_flags & kMeiPlayNoLoopFilter) == 0) {
+        MeiLoopFilterScratch scratch;
+        if ((operation_flags & 0x04) != 0 || (play_mode_flags & kMeiPlayUseLoopFilter) != 0) {
+            if (reference_rgba)
+                *reference_rgba = rgba;
+            scratch.apply(rgba, width, 0, 0, width, height);
+        } else if ((operation_flags & 0x08) != 0) {
+            // Authored local filtering updates the prediction surface in
+            // place. With no separate reference buffer, callers reuse the
+            // filtered display for subsequent P/B prediction.
+            mei_apply_local_loop_filter_421(rgba, width, height, motion_flags, scratch);
+        }
+    }
+}
+#endif
+
 bool reconstruct_mei_frame_pixels(size_t width, size_t height, MeiChromaSampling chroma, bool alpha,
     const std::vector<int8_t> &coefficients,
     const std::array<uint8_t, 128> &quantization,
@@ -369,6 +422,9 @@ bool reconstruct_mei_frame_pixels(size_t width, size_t height, MeiChromaSampling
         }
     }
 
+    // Win32 SDK SetupMovingVector bounds both axes by the picture width.
+    // Keep the real height bound as well: reference surfaces own only visible rows.
+    const int motion_height_limit = static_cast<int>(std::min(width, height));
     struct LumaRange {
         int minimum = 255;
         int maximum = 0;
@@ -391,7 +447,7 @@ bool reconstruct_mei_frame_pixels(size_t width, size_t height, MeiChromaSampling
                         int sx = static_cast<int>(dst_x) + static_cast<int>(yzk::floor_shift(cumulative_vectors[vector_index + component], 1));
                         int sy = static_cast<int>(dst_y) + static_cast<int>(yzk::floor_shift(cumulative_vectors[vector_index + component + 1], 1));
                         if (sx < 0 || sy < 0 || sx + 16 > static_cast<int>(width)
-                            || sy + 16 > static_cast<int>(height)) {
+                            || sy + 16 > motion_height_limit) {
                             sx = static_cast<int>(dst_x);
                             sy = static_cast<int>(dst_y);
                         }
@@ -656,15 +712,92 @@ Result<DecodedMeiFrame> decode_frame(ByteView payload, std::size_t width, std::s
 
 } // namespace
 
+#if defined(YZK_CODEC_LOT_REFERENCE) || defined(YZK_CODEC_LOT_CORE_API)
+#include "research/lot_i_reference.inc"
+#endif
+
 Result<DecodedMeiFrame> decode_mei_frame(ByteView encoded_frame, std::size_t width,
     std::size_t height, const MeiFrameRecord &record, ByteView previous_rgba,
     ByteView next_rgba, std::uint32_t flags, MeiTileExecutor executor) noexcept {
+#if defined(YZK_CODEC_LOT_NATIVE_PREVIEW)
+    if (record.profile == MeiVideoProfile::lapped_intra
+        && !lot::LotMovie::admits_canvas(width, height))
+        return {{}, {ErrorCode::unsupported, "LOT preview requires a guarded canvas."}};
+    if (record.profile == MeiVideoProfile::lapped_intra && record.picture_type == 'I') {
+        const auto mode = (flags & kMeiPlayNoLoopFilter) ? kMeiPlayNoLoopFilter
+            : (flags & kMeiPlayUseLoopFilter) ? kMeiPlayUseLoopFilter : 0;
+        auto picture = research::decode_lot_mixed_picture(
+            encoded_frame, width, height, record, {}, {}, mode);
+        if (!picture)
+            return {{}, picture.status};
+        DecodedMeiFrame frame;
+        frame.rgba = std::move(picture.value.rgba);
+        frame.reference_rgba = std::move(picture.value.reference_rgba);
+        frame.entropy_decoded = true;
+        return {std::move(frame), {}};
+    }
+#endif
     return decode_frame(encoded_frame, width, height, record, previous_rgba, next_rgba, flags, false, executor);
 }
 
 Result<DecodedMeiFrame> decode_mei_first_frame(ByteView encoded_frame,
     std::size_t width, std::size_t height, const MeiFrameRecord &record) noexcept {
+#if defined(YZK_CODEC_LOT_NATIVE_PREVIEW)
+    if (record.profile == MeiVideoProfile::lapped_intra)
+        return decode_mei_frame(encoded_frame, width, height, record, {}, {}, 0, {});
+#endif
     return decode_frame(encoded_frame, width, height, record, {}, {}, 0, true, {});
 }
+
+#if defined(YZK_CODEC_LOT_REFERENCE) || defined(YZK_CODEC_LOT_CORE_API)
+namespace research {
+
+Result<LotMixedPicture> decode_lot_mixed_picture(ByteView payload,
+    std::size_t width, std::size_t height, const MeiFrameRecord &record,
+    ByteView previous, ByteView next, std::uint32_t flags) noexcept try {
+    if (!payload.data || payload.size < 4 || payload.size != record.payload_size
+        || payload.size > 2U * 1024U * 1024U || width == 0 || height == 0
+        || width > 1024 || height > 1024
+        || mei_blocks_per_macroblock(record.chroma, record.video_has_alpha) == 0
+        || payload.data[0] != 0x28 || payload.data[3] != 8
+        || payload.data[1] != record.operation_flags || payload.data[2] != record.encode_type
+        || (flags != 0 && flags != kMeiPlayNoLoopFilter && flags != kMeiPlayUseLoopFilter))
+        return {{}, {ErrorCode::invalid_input, "Unsupported LOT mixed picture."}};
+
+    if (record.picture_type != 'I') {
+        if (record.encode_type != 1 || record.record_type != "DiffeFrm"
+            || !((record.picture_type == 'P' && record.operation_flags == 5)
+                || (record.picture_type == 'B' && record.operation_flags == 7)))
+            return {{}, {ErrorCode::unsupported, "LOT research admits only DCT delta pictures."}};
+        auto frame = decode_mei_frame(payload, width, height, record, previous, next, flags);
+        if (!frame) return {{}, frame.status};
+        return {{std::move(frame.value.rgba), std::move(frame.value.reference_rgba)}, {}};
+    }
+    if (record.encode_type != 0 || record.record_type != "ImageFrm" || record.operation_flags != 4)
+        return {{}, {ErrorCode::unsupported, "LOT research admits only LOT anchors."}};
+
+    auto image = decode_lot_i(payload, width, height, record.chroma, false, record.video_has_alpha);
+    if (!image) return {{}, image.status};
+    LotMixedPicture output;
+    if (record.video_has_alpha) {
+        output.rgba = std::move(image.value.rgba);
+    } else {
+        output.rgba.resize(width * height * 4, 255);
+        for (std::size_t pixel = 0; pixel < width * height; ++pixel)
+            std::copy_n(image.value.rgb.data() + 3 * pixel, 3, output.rgba.data() + 4 * pixel);
+    }
+    // Predictions use the raw anchor. Filtering only its displayed copy
+    // also matches the ordinary DCT full-picture filter contract.
+    mei_finish_filter(output.rgba, width, height, nullptr, record.operation_flags,
+        flags, &output.reference_rgba);
+    return {std::move(output), {}};
+} catch (const std::bad_alloc &) {
+    return {{}, {ErrorCode::allocation_failure, "Cannot allocate LOT mixed picture buffers."}};
+} catch (...) {
+    return {{}, {ErrorCode::internal_error, "Unknown LOT mixed picture error."}};
+}
+
+} // namespace research
+#endif
 
 } // namespace yzk::codec
