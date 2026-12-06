@@ -65,7 +65,10 @@ func _check_authored_layout() -> void:
 	var right := Style.layout_run("日月、火", left.caret.x, style, true)
 	_expect(right.line_ends.size() >= 2 and right.line_ends[0] == 1, "line-start punctuation moves the previous character with it")
 	_expect(right.caret.y >= 38, "wrap uses authored line step")
-	_expect(Style.decode_message("\\s;-27:\\h;38:\\b\\i\\f:本文").get("size") == -27, "signed escape")
+	var relative := Style.decode_message("\\s;-3:\\h;+2:\\b\\i\\f:本文")
+	var offset_style := Style.apply_message_overrides({"font":{"size":27}, "arrange":{"line_height":38}}, relative)
+	_expect(offset_style.font.size == 24 and offset_style.arrange.line_height == 40,
+		"a signed message escape adjusts active height; it is not a signed LOGFONT request")
 	_expect(Style._requested_faces(" ; A ;; B ; A") == PackedStringArray(["A", "B"]), "ordered face candidates")
 	var old_families := Style._installed_families
 	var old_enum := Style._families_enumerated

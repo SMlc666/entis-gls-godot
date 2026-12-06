@@ -17,18 +17,20 @@ static func decode_message(content: String) -> Dictionary:
 	if not content.begins_with("\\s"):
 		return {"content": content}
 	if _message_style_prefix == null:
-		_message_style_prefix = RegEx.create_from_string(r"^\\s(?:;(-?[0-9]{1,3}))?:\\h(?:;([0-9]{1,3}))?:(\\b|\\nb)(\\i|\\ni)\\f(?:;([^:\r\n]{1,128}))?:")
+		_message_style_prefix = RegEx.create_from_string(r"^\\s(?:;([+-]?[0-9]{1,3}))?:\\h(?:;([+-]?[0-9]{1,3}))?:(\\b|\\nb)(\\i|\\ni)\\f(?:;([^:\r\n]{1,128}))?:")
 	var header := _message_style_prefix.search(content)
 	if header == null:
 		return {"content": content}
 	var overrides := {"content": content.substr(header.get_end()), "bold": header.get_string(3) == "\\b", "italic": header.get_string(4) == "\\i"}
-	var size := header.get_string(1).to_int()
-	var line_height := header.get_string(2).to_int()
+	var size := header.get_string(1)
+	var line_height := header.get_string(2)
 	var face := header.get_string(5)
-	if not header.get_string(1).is_empty():
-		overrides["size"] = size
-	if line_height > 0:
-		overrides["line_height"] = line_height
+	# Unlike a LOGFONT height in a form, signs in message escapes mean
+	# a relative change to the active style.
+	if not size.is_empty():
+		overrides["size_offset" if size.begins_with("+") or size.begins_with("-") else "size"] = size.to_int()
+	if not line_height.is_empty() and (line_height.to_int() != 0 or line_height.length() > 1):
+		overrides["line_height_offset" if line_height.begins_with("+") or line_height.begins_with("-") else "line_height"] = line_height.to_int()
 	if not face.is_empty():
 		overrides["face"] = face
 	return overrides
@@ -40,7 +42,7 @@ static func apply_message_overrides(base: Dictionary, overrides: Dictionary) -> 
 	var font: Dictionary = base.get("font", {})
 	var bold := "true" if overrides["bold"] else "false"
 	var italic := "true" if overrides["italic"] else "false"
-	if not overrides.has("size") and not overrides.has("line_height") and not overrides.has("face") and font.get("bold", "false") == bold and font.get("italic", "false") == italic:
+	if not overrides.has("size") and not overrides.has("size_offset") and not overrides.has("line_height") and not overrides.has("line_height_offset") and not overrides.has("face") and font.get("bold", "false") == bold and font.get("italic", "false") == italic:
 		return base
 	var result := base.duplicate(true)
 	font = result.get("font", {})
@@ -48,12 +50,15 @@ static func apply_message_overrides(base: Dictionary, overrides: Dictionary) -> 
 	font["italic"] = italic
 	if overrides.has("size"):
 		font["size"] = overrides["size"]
+	elif overrides.has("size_offset"):
+		font["size"] = int(font.get("size", 16)) + int(overrides["size_offset"])
 	if overrides.has("face"):
 		font["face"] = overrides["face"]
 	result["font"] = font
-	if overrides.has("line_height"):
+	if overrides.has("line_height") or overrides.has("line_height_offset"):
 		var arrange: Dictionary = result.get("arrange", {})
-		arrange["line_height"] = overrides["line_height"]
+		arrange["line_height"] = overrides["line_height"] if overrides.has("line_height") else (
+			int(arrange.get("line_height", 16)) + int(overrides["line_height_offset"]))
 		result["arrange"] = arrange
 	return result
 
