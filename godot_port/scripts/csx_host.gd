@@ -7244,8 +7244,7 @@ func record_dialogue(speaker: String, text: String, voice: String = "") -> void:
 	text_history.append(entry)
 	current_speaker = speaker
 	current_dialogue = text
-	current_voice = voice
-	if not voice.is_empty():
-		play_voice(voice)
+	# This records the authored line, not a playback event. The CSX
+	# Resource.Play owns the live voice lane and History may replay it.
 	emit_signal("dialogue_updated", entry)
 	print("[CSX Dialogue] [%s] %s%s" % [speaker, text, (" (voice: %s)" % voice) if not voice.is_empty() else ""])
