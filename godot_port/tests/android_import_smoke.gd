@@ -100,7 +100,7 @@ func _verify(test_root: String) -> int:
 		return _fail("unexpected scratch files must cause refusal without partial deletion")
 	if FileAccess.get_sha256(source.path_join("data1.noa")) != first_hash or FileAccess.get_file_as_bytes(save) != PackedByteArray([0x81]):
 		return _fail("the caller's archive and independent saves must remain unchanged")
-	print("ANDROID_IMPORT PASS: picker contract, bounded worker cancellation, atomic publish, interrupted publish recovery, unknown-file refusal, originals and saves unchanged")
+	print("PASS android_import: picker contract, bounded worker cancellation, atomic publish, interrupted publish recovery, unknown-file refusal, originals and saves unchanged")
 	return 0
 
 
