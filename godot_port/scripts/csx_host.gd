@@ -4654,7 +4654,7 @@ func resolve_audio_channel(name: String, archive_hint: String = "") -> String:
 		return "voice"
 	if n.begins_with("system") or n.begins_with("sys"):
 		return "system"
-	var archive := archive_hint.get_file().to_lower()
+	var archive := GameResourcePath.logical_path(archive_hint).get_file().to_lower()
 	if archive == "voice.noa":
 		return "voice"
 	return ""

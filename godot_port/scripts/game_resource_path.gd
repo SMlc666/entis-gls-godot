@@ -31,3 +31,11 @@ static func child(root: String, relative_path: String) -> String:
 
 static func canonical(path: String) -> String:
 	return path if is_saf(path) else ProjectSettings.globalize_path(path).simplify_path()
+
+
+## The member path is for logical classification only. Keep the full URI
+## for FileAccess and physical archive/cache identity.
+static func logical_path(path: String) -> String:
+	if is_saf(path):
+		return path.get_slice("#", 1).uri_decode() if path.contains("#") else ""
+	return path

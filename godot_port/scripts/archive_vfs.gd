@@ -130,7 +130,7 @@ func _archive_matches_hint(archive_path: String, archive_hint: String) -> bool:
 	if GameResourcePath.is_saf(archive_path):
 		if GameResourcePath.is_saf(archive_hint):
 			return archive_path == archive_hint
-		var member := archive_path.get_slice("#", 1).uri_decode().to_lower()
+		var member := GameResourcePath.logical_path(archive_path).to_lower()
 		var hint := archive_hint.replace("\\", "/").simplify_path().to_lower()
 		return member == hint or (not hint.contains("/") and member.get_file() == hint)
 	if GameResourcePath.is_saf(archive_hint):
