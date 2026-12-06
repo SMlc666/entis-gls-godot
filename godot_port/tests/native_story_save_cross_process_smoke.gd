@@ -7,6 +7,8 @@ const TestSupport = preload("res://tests/test_support.gd")
 const SAVE_SLOT := 3
 const STORY_SCENARIO := "00_Z000"
 const RESTORE_SENTINEL_PREFIX := "__CROSS_PROCESS_RESTORE_SENTINEL__"
+const COLD_TITLE_TIMEOUT_USEC := 15_000_000
+const COLD_TITLE_POLL_SEC := 0.01
 
 var _owned_player: Node = null
 var _game_dir := ""
@@ -241,17 +243,9 @@ func _run_cold_title_restore() -> void:
 		await _finish(1)
 		return
 
-	var continue_button: TextureButton = null
-	for frame in range(600):
-		await process_frame
-		var title_window: Host.HostWindow = _active_window(player)
-		var menu_page: Host.HostSprite = _find_form_page(title_window.root_sprites, "ID_PAGE_MENU") if title_window != null else null
-		var continue_sprite: Host.HostSprite = menu_page.find_form_item("ID_CONTINUE") if menu_page != null else null
-		continue_button = _native_button(player, continue_sprite)
-		if continue_button != null and continue_button.is_visible_in_tree() and not continue_button.disabled:
-			break
-	if continue_button == null or not continue_button.is_visible_in_tree() or continue_button.disabled:
-		printerr("FAIL Cold-start Title did not expose an active original ID_CONTINUE")
+	var continue_button := await _wait_for_cold_title_continue(player)
+	if continue_button == null:
+		printerr("FAIL Cold-start Title did not expose an active original ID_CONTINUE; stack=%s" % _stack(player.vm.call_stack))
 		await _finish(1)
 		return
 	print("CHILD2_TITLE_READY pid=%d; dispatching InputEventMouseButton to original ID_CONTINUE" % OS.get_process_id())
@@ -316,17 +310,30 @@ func _run_cold_title_restore() -> void:
 
 	var restored_sc_obj: Variant = player.vm.globals_by_name.get("scObj", null)
 	var restored_scenario_call := str(restored_sc_obj.get_field("scenarioCall")) if restored_sc_obj is VM.CsxInstance else ""
+	var restored_cursor: Variant = restored_sc_obj.get_field("hitretCount") if restored_sc_obj is VM.CsxInstance else null
+	var saved_cursor: Variant = expected.get("hitret_count")
+	var cursor_matches: bool = not expected.has("hitret_count") or (
+		restored_cursor is int
+		and (saved_cursor is int or (saved_cursor is float and is_finite(saved_cursor) and saved_cursor == floorf(saved_cursor)))
+		and saved_cursor == restored_cursor
+	)
+	# Original Continue leaves main in the interpreter and calls
+	# ScenarioLoop itself. The projected Story first becomes visible after
+	# the title VM slice, so its entry IP and pending args are already gone.
+	# The synthetic launcher-load handoff never retains this native main.
 	if (
-		restored_sc_obj == null or restored_scenario_call != str(expected.get("scenario_call", ""))
-		or restored_scenario_call == sentinel
-		or player.vm.ip != int(player.vm.functions.get("ScenarioLoop", -1))
-		or player.vm.pending_call_args.size() != 1
-		or str(player.vm.pending_call_args[0]) != restored_scenario_call
+		not player.is_running or not player._native_application_running
+		or not _stack_contains(player.vm.call_stack, "ScenarioLoop")
+		or restored_scenario_call != str(expected.get("scenario_call", ""))
+		or restored_scenario_call == sentinel or not cursor_matches
 		or not player.vm.last_error.is_empty()
 	):
-		printerr("FAIL Cold-process load did not restore the saved continuation: expected='%s' actual='%s' ip=0x%X pending=%s vm_error='%s'" % [str(expected.get("scenario_call", "")), restored_scenario_call, player.vm.ip, str(player.vm.pending_call_args), player.vm.last_error])
+		printerr("FAIL Cold-process authored continuation mismatch: expected='%s' actual='%s' saved_cursor=%s actual_cursor=%s stack=%s, vm_error='%s'" %
+			[str(expected.get("scenario_call", "")), restored_scenario_call, str(saved_cursor), str(restored_cursor), _stack(player.vm.call_stack), player.vm.last_error])
 		await _finish(1)
 		return
+	print("CHILD2_NATIVE_CONTINUATION scene=%s cursor=%s exact_saved_cursor=%s" %
+		[restored_scenario_call, str(restored_cursor), str(expected.has("hitret_count"))])
 
 	if not await _wait_for_distinct_story_waits(player, 600):
 		printerr("FAIL Cold-process restored continuation did not advance through two distinct Story input waits; waiting=%s stack=%s" % [str(player.host.is_waiting_input), _stack(player.vm.call_stack)])
@@ -343,6 +350,27 @@ func _run_cold_title_restore() -> void:
 		return
 	print("PASS STORY_RESTORE_CHILD cold_title_continue=true slot=Save003 pid=%d restored_scenarioCall='%s' sentinel_replaced=true story_waits=2 distinct=true" % [OS.get_process_id(), restored_scenario_call])
 	await _finish(0)
+
+
+func _wait_for_cold_title_continue(player: Node) -> TextureButton:
+	# Authored Logo waits use time, not a number of engine frames. In
+	# headless CI hundreds of unpaced process_frames can pass in a flash.
+	var deadline := Time.get_ticks_usec() + COLD_TITLE_TIMEOUT_USEC
+	while Time.get_ticks_usec() < deadline:
+		await create_timer(COLD_TITLE_POLL_SEC, true, false, true).timeout
+		if not player.is_running or not player.vm.last_error.is_empty():
+			return null
+		if not _stack_contains(player.vm.call_stack, "Title"):
+			continue
+		var window := _active_window(player)
+		if window == null:
+			continue
+		for page_id: String in ["ID_PAGE_MENU", "ID_PAGE_MENU_FULL"]:
+			var menu := _find_form_page(window.root_sprites, page_id)
+			var button := _native_button(player, menu.find_form_item("ID_CONTINUE") if menu != null else null)
+			if button != null and button.is_visible_in_tree() and not button.disabled:
+				return button
+	return null
 
 
 func _inspect_committed_thumbnail(save_path: String) -> Dictionary:
