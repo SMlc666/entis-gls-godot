@@ -2,15 +2,18 @@
 extends SceneTree
 ## Samples the exact production projection and runtime entry against an
 ## existing read-only game fixture. Timed batches are CPU only: Godot draw,
-## viewport presentation and audio driver work are not inside the timers.
-## Usage: godot --headless --audio-driver Dummy --path godot_port --script
-## res://tests/profile_native_projection.gd -- <game-dir> <title|story>
+## viewport presentation and audio driver work are not inside those timers.
+## Optional "render" mode schedules real drawable frames and also reports
+## post-draw wall time and process-frame intervals on the given display.
+## Usage: godot [--headless] --audio-driver Dummy --path godot_port --script
+## res://tests/profile_native_projection.gd -- <game-dir> <title|story> [render]
 
 const TestSupport = preload("res://tests/test_support.gd")
 const Player = preload("res://scripts/adv_player.gd")
 const Host = preload("res://scripts/csx_host.gd")
 const TICK_USEC := 16667
 const SAMPLES := 1000
+const RENDER_SAMPLES := 180
 const WARMUP := 120
 const BOOT_LIMIT := 1800
 
@@ -21,8 +24,13 @@ func _initialize() -> void:
 
 func _run() -> void:
 	var args := OS.get_cmdline_user_args()
-	if args.size() != 2 or args[1] not in ["title", "story"]:
-		printerr("FAIL Pass original read-only game directory and title or story")
+	var measure_render := args.size() == 3 and args[2] == "render"
+	if (args.size() != 2 and not measure_render) or args[1] not in ["title", "story"]:
+		printerr("FAIL Pass original read-only game directory and title or story, optionally render")
+		quit(2)
+		return
+	if measure_render and DisplayServer.get_name() == "headless":
+		printerr("FAIL Drawing observations require a real display")
 		quit(2)
 		return
 	var game_dir := TestSupport.resolve_game_dir(PackedStringArray([args[0]]))
@@ -72,15 +80,37 @@ func _run() -> void:
 	var runtime: Array[int] = []
 	var initial_wrappers := player.host_sprite_controls.size()
 	var sampled_memory := _memory()
+	var projection_started := Time.get_ticks_usec()
 	for frame in SAMPLES:
 		var before := Time.get_ticks_usec()
 		player._sync_host_window_canvas()
 		projection.append(Time.get_ticks_usec() - before)
+	var projection_wall_usec := Time.get_ticks_usec() - projection_started
+	var runtime_started := Time.get_ticks_usec()
 	for frame in SAMPLES:
 		stamp += TICK_USEC
 		var before := Time.get_ticks_usec()
 		player.run_runtime_frame(float(TICK_USEC) / 1_000_000.0, stamp)
 		runtime.append(Time.get_ticks_usec() - before)
+	var runtime_wall_usec := Time.get_ticks_usec() - runtime_started
+	var frame_intervals: Array[int] = []
+	var post_draw: Array[int] = []
+	if measure_render:
+		# Remove intentional frame cap/vsync from this software-display
+		# measurement, while keeping the authored time steps identical.
+		Engine.max_fps = 0
+		DisplayServer.window_set_vsync_mode(DisplayServer.VSYNC_DISABLED)
+		var last_frame := 0
+		for frame in RENDER_SAMPLES:
+			await process_frame
+			stamp += TICK_USEC
+			var before := Time.get_ticks_usec()
+			if last_frame != 0:
+				frame_intervals.append(before - last_frame)
+			last_frame = before
+			player.run_runtime_frame(float(TICK_USEC) / 1_000_000.0, stamp)
+			await RenderingServer.frame_post_draw
+			post_draw.append(Time.get_ticks_usec() - before)
 	var final_wrappers := player.host_sprite_controls.size()
 	var held_scene := player.is_title_mode == (args[1] == "title") and player.is_running
 	var measured_memory := _memory()
@@ -93,6 +123,9 @@ func _run() -> void:
 		"scene": args[1], "samples": SAMPLES, "display_server": DisplayServer.get_name(),
 		"initial_wrappers": initial_wrappers, "final_wrappers": final_wrappers,
 		"projection_usec": _stats(projection), "runtime_usec": _stats(runtime),
+		"projection_wall_usec": projection_wall_usec, "runtime_wall_usec": runtime_wall_usec,
+		"render_samples": post_draw.size(), "frame_interval_usec": _stats(frame_intervals),
+		"frame_post_draw_usec": _stats(post_draw),
 		"before": sampled_memory, "measured": measured_memory, "drained": _memory(),
 	}))
 	quit(0)
@@ -122,6 +155,8 @@ func _memory() -> Dictionary:
 
 
 func _stats(values: Array[int]) -> Dictionary:
+	if values.is_empty():
+		return {}
 	values.sort()
 	var total := 0
 	for value: int in values:

@@ -4,6 +4,7 @@ extends RefCounted
 ## not a screenshot of the GPU renderer. Source images are never mutated.
 
 const Geometry = preload("res://scripts/native_render_geometry.gd")
+const BitmapTone = preload("res://scripts/native_bitmap_tone.gd")
 const MAX_SURFACE_EDGE := 16_384
 const MAX_SURFACE_PIXELS := 8_388_608
 const MAX_LAYER_PIXELS := 16_777_216
@@ -22,6 +23,7 @@ class Layer extends RefCounted:
 	var background_enabled := false
 	var background := Color.BLACK
 	var bitmap: Image
+	var tone: BitmapTone
 	var text_bitmap: Image
 	var mask: Image
 	var mask_range := 256
@@ -75,14 +77,6 @@ static func opacity_for_transparency(transparency: int) -> float:
 
 static func packed_rgb(rgb: int) -> Color:
 	return Color(float((rgb >> 16) & 0xff) / 255.0, float((rgb >> 8) & 0xff) / 255.0, float(rgb & 0xff) / 255.0, 1.0)
-
-
-static func sprite_transform(anchor: Vector2i, center: Vector2i, scale: Vector2, angle: float, crossing: float) -> Transform2D:
-	var radians := deg_to_rad(angle)
-	var cross_radians := deg_to_rad(angle + crossing)
-	var x_axis := Vector2(cos(radians), sin(radians)) * scale.x
-	var y_axis := Vector2(cos(cross_radians), sin(cross_radians)) * scale.y
-	return Transform2D(x_axis, y_axis, Vector2(anchor) - x_axis * center.x - y_axis * center.y)
 
 
 # These limits apply before readback allocation, cropping and DrawImage resize.
@@ -173,7 +167,8 @@ static func _paint_group_contents(source: Variant, layer: Layer, target: Image, 
 				return status
 		if layer.bitmap != null and not layer.bitmap.is_empty():
 			var status := _paint_layer(target, layer.bitmap, extent, placement, opacity, budget, Color.TRANSPARENT,
-				layer.mask if mask_own_bitmap and layer.mask_range > 0 and layer.mask_range < 256 else null, layer.mask_range, layer.mask_blend)
+				layer.mask if mask_own_bitmap and layer.mask_range > 0 and layer.mask_range < 256 else null,
+				layer.mask_range, layer.mask_blend, layer.tone)
 			if status != Status.OK:
 				return status
 	if layer.text_bitmap != null and not layer.text_bitmap.is_empty():
@@ -186,6 +181,12 @@ static func _paint_group_contents(source: Variant, layer: Layer, target: Image, 
 		var child := _layer(child_source, source, describe)
 		if child == null or not child.visible or child.transparency >= 256:
 			continue
+		if not child.transform.is_finite() or not is_finite(child.transform.determinant()):
+			return Status.INVALID_TRANSFORM
+		# A singular ancestor contributes no pixels, including its whole
+		# subtree. Testing before composition avoids roundoff resurrecting it.
+		if not Geometry.is_invertible(child.transform):
+			continue
 		var child_placement := placement * child.transform
 		var child_opacity := opacity * opacity_for_transparency(child.transparency)
 		var status := _paint_tree(child_source, child, target, child_placement, child_opacity, depth + 1, budget, result, describe)
@@ -195,14 +196,14 @@ static func _paint_group_contents(source: Variant, layer: Layer, target: Image, 
 
 
 static func _paint_layer(target: Image, source: Image, extent: Vector2i, placement: Transform2D, opacity: float,
-		budget: Budget, fill: Color, mask: Image = null, mask_range: int = 256, mask_blend: int = 0) -> int:
-	if not placement.is_finite():
+		budget: Budget, fill: Color, mask: Image = null, mask_range: int = 256, mask_blend: int = 0, tone: BitmapTone = null) -> int:
+	if not placement.is_finite() or not is_finite(placement.determinant()):
 		return Status.INVALID_TRANSFORM
-	if is_zero_approx(placement.determinant()):
+	if not Geometry.is_invertible(placement):
 		return Status.OK
 	var surface := Rect2i(Vector2i.ZERO, target.get_size())
 	# Integer, full-opacity copies retain their existing Godot native blit.
-	if placement.x.is_equal_approx(Vector2.RIGHT) and placement.y.is_equal_approx(Vector2.DOWN) and placement.origin.is_equal_approx(placement.origin.round()):
+	if placement.x == Vector2.RIGHT and placement.y == Vector2.DOWN and placement.origin.is_equal_approx(placement.origin.round()):
 		var rounded := placement.origin.round()
 		# Clip in floating coordinates before converting a translated origin.
 		if rounded.x >= surface.size.x or rounded.y >= surface.size.y or rounded.x <= -float(extent.x) or rounded.y <= -float(extent.y):
@@ -211,7 +212,21 @@ static func _paint_layer(target: Image, source: Image, extent: Vector2i, placeme
 		var visible := Rect2i(origin, extent).intersection(surface)
 		if not visible.has_area():
 			return Status.OK
-		if opacity == 1.0 and mask == null:
+		if (opacity == 1.0 and mask == null and tone != null and tone.can_remap_bytes()
+			and source != null and source.get_size() == extent
+			and source.get_format() in [Image.FORMAT_RGB8, Image.FORMAT_RGBA8]
+			and visible.get_area() <= budget.surface_pixels):
+			if visible.get_area() > budget.layer_pixels:
+				return Status.WORK_LIMIT
+			# Work only on the clipped region, never duplicate the original
+			# frame or allocate an image based on its offscreen extent.
+			var clip := source.get_region(Rect2i(visible.position - origin, visible.size))
+			budget.layer_pixels -= visible.get_area()
+			clip.convert(Image.FORMAT_RGBA8)
+			tone.remap_bytes(clip)
+			target.blend_rect(clip, Rect2i(Vector2i.ZERO, visible.size), visible.position)
+			return Status.OK
+		if opacity == 1.0 and mask == null and tone == null:
 			budget.layer_pixels -= visible.get_area()
 			if budget.layer_pixels < 0:
 				return Status.WORK_LIMIT
@@ -225,20 +240,22 @@ static func _paint_layer(target: Image, source: Image, extent: Vector2i, placeme
 					raster.convert(Image.FORMAT_RGBA8)
 				target.blend_rect(raster, Rect2i(visible.position - origin, visible.size), visible.position)
 				return Status.OK
-	return _blend_affine(target, source, extent, placement, opacity, budget, fill, mask, mask_range, mask_blend, false)
+	return _blend_affine(target, source, extent, placement, opacity, budget, fill, mask, mask_range, mask_blend, false, tone)
 
 
 static func draw_affine_bitmap(target: Image, source: Image, placement: Transform2D, transparency: int) -> int:
 	# Legacy transformed DrawImage always writes even hidden transparent RGB;
 	# preserve this and its direct nearest sample independently of readback.
-	if is_zero_approx(placement.determinant()):
-		return Status.OK if placement.is_finite() else Status.INVALID_TRANSFORM
+	if not placement.is_finite() or not is_finite(placement.determinant()):
+		return Status.INVALID_TRANSFORM
+	if not Geometry.is_invertible(placement):
+		return Status.OK
 	return _blend_affine(target, source, source.get_size(), placement, opacity_for_transparency(transparency),
 		null, Color.TRANSPARENT, null, 256, 0, true)
 
 
 static func _blend_affine(target: Image, source: Image, extent: Vector2i, placement: Transform2D, opacity: float,
-		budget: Budget, fill: Color, mask: Image, mask_range: int, mask_blend: int, plain_draw: bool) -> int:
+		budget: Budget, fill: Color, mask: Image, mask_range: int, mask_blend: int, plain_draw: bool, tone: BitmapTone = null) -> int:
 	var dimensions := Vector2(extent)
 	var inverse_value: Variant = Geometry.inverse_or_null(placement)
 	if inverse_value == null:
@@ -277,10 +294,13 @@ static func _blend_affine(target: Image, source: Image, extent: Vector2i, placem
 			var uv := Vector2.ZERO if plain_draw else point / dimensions
 			var sample := Vector2i(point) if plain_draw else Vector2i(uv * raster_size)
 			var color := source.get_pixelv(sample) if source != null else fill
+			if tone != null:
+				color = tone.apply(color)
 			if mask != null:
 				var mask_value := mask.get_pixelv(Vector2i(uv * mask_size)).r * 255.0
 				color.a *= clampf(floorf(mask_value * mask_range + 0.5) + alpha_base, 0.0, 255.0) / 255.0
 			color.a *= opacity
 			if plain_draw or color.a > 0.0:
-				target.set_pixel(x, y, target.get_pixel(x, y).blend(color))
+				var blended := target.get_pixel(x, y).blend(color)
+				target.set_pixel(x, y, tone.quantize(blended) if tone != null else blended)
 	return Status.OK

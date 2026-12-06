@@ -144,6 +144,39 @@ func _run() -> void:
 		return
 	print("CG_TONE_REAL owner=HostWindow shader_match=true lut_match=%s texture_alpha_mode=%d" % [str(host_tone_material.get_shader_parameter("tone_lut") == expected_tone_lut), texture_alpha_mode])
 
+	var adv_base := adv.get_field("sprAdvBase") as Host.HostSprite
+	var authored_tone := adv_base.tone_filter
+	if authored_tone == null:
+		await _finish(player, save_dir, 1, "B27A must provide an actual authored Tone LUT")
+		return
+	var native_start := Time.get_ticks_usec()
+	var authored_capture := story_window.readback_bitmap()
+	var native_usec := Time.get_ticks_usec() - native_start
+	var probe_tone := Host.HostToneFilter.new(null)
+	probe_tone.set_general_tone(256, 0, -256, 0, -256, 0, 0, 0)
+	# The running original scenario supplies the entire surface, including
+	# the tall clipped CG. Use a known nonidentity LUT so the test cannot pass
+	# by silently returning the untouched image.
+	adv_base.attach_tone_filter(probe_tone)
+	var start_readback := Time.get_ticks_usec()
+	var toned := story_window.readback_bitmap()
+	var readback_usec := Time.get_ticks_usec() - start_readback
+	adv_base.attach_tone_filter(authored_tone)
+	var witness := Vector2i(350, 100)
+	var expected := Color(1.0, 0.0, 0.0, 1.0)
+	var raw := sprite.image.get_pixelv(witness - sprite.position)
+	if toned.image == null or toned.image.get_pixelv(witness) != expected or raw == expected:
+		await _finish(player, save_dir, 1, "B27A Window readback must apply a nonidentity ADV LUT to the visible CG")
+		return
+	var expected_authored := Color8(authored_tone.red_table[raw.r8], authored_tone.green_table[raw.g8],
+		authored_tone.blue_table[raw.b8], authored_tone.alpha_table[raw.a8])
+	if authored_capture.image == null or (authored_tone.tone_flags & 12) != 0 or expected_authored.a != 1.0 or (
+		authored_capture.image.get_pixelv(witness) != expected_authored):
+		await _finish(player, save_dir, 1, "B27A readback must also apply its actual authored Tone LUT")
+		return
+	print("CG_TONE_READBACK_B27A plain=%s authored=%s probe=%s authored_usec=%d probe_usec=%d" % [
+		raw, expected_authored, toned.image.get_pixelv(witness), native_usec, readback_usec])
+
 	var replacement_tone_image := Image.create(256, 1, false, Image.FORMAT_RGBA8)
 	for index in range(256):
 		var value := float(index) / 255.0

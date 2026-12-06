@@ -7,6 +7,7 @@ var failed := false
 func _initialize() -> void:
 	_test_visible_dialogue()
 	_test_draw_image_bounds()
+	_test_tone_readback()
 	var host := Host.new()
 	var window := Host.HostWindow.new(host)
 	window.viewport_size = Vector2i(6, 4)
@@ -190,4 +191,70 @@ func _test_draw_image_bounds() -> void:
 		"Few pixels do not exempt a surface from the edge limit")
 	_expect(Bitmap.checked_scaled_extent(Vector2i(3, 2), Vector2(-1.5, 1.25)) == Vector2i(5, 3),
 		"Dimension rounding and flip semantics stay unchanged")
+	host.shutdown_runtime()
+
+func _test_tone_readback() -> void:
+	var host := Host.new()
+	var vm := VM.new(host)
+	var adv := VM.CsxInstance.new("AdvScreen")
+	vm.globals_by_name["adv"] = adv
+	var win := Host.HostWindow.new(host)
+	win.viewport_size = Vector2i(4, 2)
+	var scene_base := Host.HostSprite.new(0, host)
+	scene_base.size = win.viewport_size
+	scene_base.is_visible = true
+	win.add_sprite(0, scene_base)
+	var cg := _sprite(host, Vector2i(2, 1), Color8(128, 128, 128))
+	scene_base.add_sprite(10, cg)
+	var sibling := _sprite(host, Vector2i.ONE, Color8(128, 128, 128))
+	sibling.position = Vector2i(2, 0)
+	scene_base.add_sprite(0, sibling)
+	adv.set_field("sprAdvBase", scene_base)
+	adv.set_field("sprCg", cg)
+	var original_bytes := cg.image.get_data()
+	var flt := Host.HostToneFilter.new(host)
+	flt.set_general_tone(-128, 0, 64, 0, 32, 2, 0, 0)
+	scene_base.attach_tone_filter(flt)
+	var state := win.readback_bitmap()
+	_expect(state.image != null and state.omitted_features == 0, "Supported Tone does not mark a shader omission")
+	if state.image != null:
+		_expect(state.image.get_pixel(0, 0) == Color8(64, 159, 160), "authored ADV LUT reaches the CPU window CG")
+		_expect(state.image.get_pixel(2, 0) == Color8(128, 128, 128), "ADV CG Tone does not leak to unrelated siblings")
+	var target := _sprite(host, win.viewport_size, Color.TRANSPARENT)
+	_expect(target.draw_image(win) == 1 and target.image.get_pixel(0, 0) == Color8(64, 159, 160)
+		and target.window_readback_omissions == 0, "Window DrawImage transfers Tone pixels")
+	var params := VM.CsxInstance.new("SpriteParam")
+	params.set_field("nFlags", Host.HostSprite.DRAW_SPRITE_SUBTREE)
+	flt.set_general_tone(0, 0, 0, 0, 0, 0, -256, 0)
+	_expect(cg.readback_bitmap_subtree().image.get_pixel(0, 0).a == 0.0,
+		"CPU resolves a new alpha LUT immediately, without a projector or another frame")
+	flt.set_general_tone(-128, 0, 64, 0, 32, 2, 0, 0)
+	target.image.fill(Color.TRANSPARENT)
+	_expect(target.draw_image(scene_base, params) == 1 and target.image.get_pixel(0, 0) == Color8(64, 159, 160),
+		"the copy-ADV subtree DrawImage also transfers Tone")
+	cg.fields["effect_type"] = "MeshWarp"
+	_expect(target.draw_image(scene_base, params) == 1
+		and target.window_readback_omissions == Bitmap.Omission.SHADER,
+		"unsupported effect still reports a shader omission on subtree DrawImage")
+	cg.fields.erase("effect_type")
+	_expect(cg.image.get_data() == original_bytes, "Tone readback does not write source pixels")
+
+	scene_base.attach_tone_filter(null)
+	host.set_tone_filter("INVERT")
+	_expect(win.readback_bitmap().image.get_pixel(0, 0) == Color8(127, 127, 127),
+		"an authored ADV CG without a LUT uses the selected global Tone preset")
+	host.set_tone_filter("NORMAL")
+	sibling.attach_tone_filter(flt)
+	_expect(win.readback_bitmap().image.get_pixel(2, 0) == Color8(64, 159, 160),
+		"directly attached Tone changes its own bitmap")
+	var mask := Image.create(1, 1, false, Image.FORMAT_RGBA8)
+	mask.fill(Color8(128, 0, 0))
+	sibling.alpha_image = mask
+	sibling.alpha_range = 1
+	sibling.blending = 128
+	flt.set_general_tone(0, 0, 0, 0, 0, 0, -128, 0)
+	var pixel := win.readback_bitmap().image.get_pixel(2, 0)
+	_expect(absi(pixel.a8 - 63) <= 1, "separate mask multiplies alpha after the Tone alpha lookup")
+	win.detach_all_sprites()
+	vm.shutdown_runtime()
 	host.shutdown_runtime()

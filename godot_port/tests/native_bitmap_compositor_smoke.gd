@@ -1,6 +1,7 @@
 extends SceneTree
 
 const BitmapCompositor = preload("res://scripts/native_bitmap_compositor.gd")
+const Geometry = preload("res://scripts/native_render_geometry.gd")
 
 var failures := 0
 
@@ -47,12 +48,12 @@ func _test_scene_and_omissions() -> void:
 	source.extent = Vector2i(6, 6)
 	source.visible = false
 	source.transparency = 256
-	source.transform = BitmapCompositor.sprite_transform(Vector2i(25, 37), Vector2i(3, 1), Vector2.ONE, 0.0, 90.0)
+	source.transform = Geometry.sprite_transform(Vector2i(25, 37), Vector2i(3, 1), Vector2.ONE, 0.0, 90.0)
 	source.background_enabled = true
 	source.background = BitmapCompositor.packed_rgb(0x0000ff)
 	var group := BitmapCompositor.Layer.new()
 	group.z_order = 20
-	group.transform = BitmapCompositor.sprite_transform(Vector2i(3, 1), Vector2i.ZERO, Vector2.ONE, 90.0, 90.0)
+	group.transform = Geometry.sprite_transform(Vector2i(3, 1), Vector2i.ZERO, Vector2.ONE, 90.0, 90.0)
 	group.transparency = 64
 	group.children.append(_bitmap(Vector2i(2, 1), Color.RED, Vector2i.ZERO, 0))
 	group.omitted_features = BitmapCompositor.Omission.SHADER
@@ -112,7 +113,7 @@ func _test_plain_affine() -> void:
 	bitmap.set_pixel(0, 0, Color.RED)
 	bitmap.set_pixel(1, 0, Color.BLUE)
 	var dest := Image.create(6, 5, false, Image.FORMAT_RGBA8)
-	var placement := BitmapCompositor.sprite_transform(Vector2i(4, 1), Vector2i.ZERO, Vector2.ONE, 90.0, 90.0)
+	var placement := Geometry.sprite_transform(Vector2i(4, 1), Vector2i.ZERO, Vector2.ONE, 90.0, 90.0)
 	BitmapCompositor.draw_affine_bitmap(dest, bitmap, placement, 128)
 	var first := dest.get_pixel(3, 1)
 	var second := dest.get_pixel(3, 2)

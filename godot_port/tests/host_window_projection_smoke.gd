@@ -7,6 +7,17 @@ const VM = preload("res://scripts/csx_vm.gd")
 class ProbePlayer extends Player:
 	var canvas_sync_count := 0
 	var applied_sprite_count := 0
+	var membership_walks := 0
+	var coverage_visits := 0
+
+	func _host_window_contains_sprite(target: Host.HostSprite) -> bool:
+		membership_walks += 1
+		return super._host_window_contains_sprite(target)
+
+	func _host_sprite_covers_viewport(sprite: Host.HostSprite, viewport_rect: Rect2, canvas_inverse: Transform2D,
+			parent_visible: bool = true, parent_opacity: float = 1.0) -> bool:
+		coverage_visits += 1
+		return super._host_sprite_covers_viewport(sprite, viewport_rect, canvas_inverse, parent_visible, parent_opacity)
 
 	func _sync_host_sprite_surface(wrapper: Control, sprite: Host.HostSprite) -> void:
 		applied_sprite_count += 1
@@ -43,6 +54,7 @@ func _run() -> void:
 	_exercise_form_checked_choices(player, host, window)
 	_exercise_original_modal_focus_stack(player, host, window)
 	_exercise_cached_sibling_order_and_effect_retirement(player, host, vm, window)
+	_exercise_atomic_cg_projection(player, host, vm, window)
 
 	var sprite := _sprite(host)
 	var child := _sprite(host)
@@ -354,6 +366,77 @@ func _exercise_cached_sibling_order_and_effect_retirement(player: ProbePlayer, h
 	player._sync_host_window_canvas()
 
 
+func _exercise_atomic_cg_projection(player: ProbePlayer, host: Host, vm: VM, window: Host.HostWindow) -> void:
+	var adv := VM.CsxInstance.new("AdvScreen")
+	vm.globals_by_name["adv"] = adv
+	var sprite := _sprite(host)
+	var image := Image.create(4, 4, false, Image.FORMAT_RGBA8)
+	image.fill(Color.WHITE)
+	sprite.texture = ImageTexture.create_from_image(image)
+	adv.set_field("sprCg", sprite)
+	player.membership_walks = 0
+	player._update_bustups(false)
+	_expect(player.adv_cg_rect.texture == null and player.membership_walks == 0,
+		"Pre-VM tone preparation cannot publish or search for a detached CG")
+	player._sync_host_window_canvas()
+	_expect(player.adv_cg_layer.visible and player.adv_cg_rect.texture == sprite.texture and player.membership_walks == 0,
+		"A completed projection shows a detached CG without searching the authored tree again")
+
+	window.add_sprite(10, sprite, false)
+	player._sync_host_window_canvas()
+	var wrapper := player.host_sprite_controls[sprite.get_instance_id()] as Control
+	var native := wrapper.get_node("NativeTexture") as TextureRect
+	_expect(native.texture == sprite.texture and native.visible and not player.adv_cg_layer.visible
+		and player.adv_cg_rect.texture == null and player.adv_cg_material == null and player.membership_walks == 0,
+		"Current projection owns the attached CG and retires the fallback in the same batch")
+	player.applied_sprite_count = 0
+	player._sync_host_window_canvas()
+	_expect(player.applied_sprite_count == 0, "A plain CG can skip local projection writes")
+	player.tone_material.set_shader_parameter("filter_mode", 1)
+	player._sync_host_window_canvas()
+	_expect(native.material is ShaderMaterial and native.material.get_shader_parameter("filter_mode") == 1,
+		"Changing only the Tone inputs must invalidate the active CG")
+	player.tone_material.set_shader_parameter("filter_mode", 0)
+	player._sync_host_window_canvas()
+	_expect(native.material == null, "Retiring Tone must clear the CG material before caching the plain view")
+
+	# Tone can map an opaque source to non-opaque. Derive coverage from
+	# the exact active immutable table, not the raw source pixel alone.
+	var base_sprite := _sprite(host)
+	var filter := Host.HostToneFilter.new(host)
+	base_sprite.attach_tone_filter(filter)
+	adv.set_field("sprAdvBase", base_sprite)
+	player._update_bustups(false)
+	_expect(player._host_sprite_has_opaque_surface(sprite),
+		"The published identity Tone table keeps an opaque CG eligible for coverage")
+	filter.set_general_tone(0, 0, 0, 0, 0, 0, -128, 0)
+	player._update_bustups(false)
+	_expect(not player._host_sprite_has_opaque_surface(sprite),
+		"An alpha-reducing Tone endpoint must keep the background")
+	filter.set_general_tone(0, 0, 0, 0, 0, 0, 0, 0)
+	player._update_bustups(false)
+	_expect(player._host_sprite_has_opaque_surface(sprite),
+		"A newly published identity endpoint restores the coverage proof")
+	var external_image := Image.create(256, 1, false, Image.FORMAT_RGBA8)
+	external_image.fill(Color.WHITE)
+	player.tone_material.set_shader_parameter("tone_lut", ImageTexture.create_from_image(external_image))
+	_expect(not player._host_sprite_has_opaque_surface(sprite),
+		"An unproven replacement LUT cannot inherit the old table's opacity proof")
+	adv.set_field("sprAdvBase", null)
+	player._update_bustups(false)
+
+	window.detach_sprite(sprite)
+	player._sync_host_window_canvas()
+	_expect(player.adv_cg_layer.visible and player.adv_cg_rect.texture == sprite.texture and player.membership_walks == 0,
+		"Detachment restores the fallback without consulting an earlier frame")
+	var replacement := _sprite(host)
+	adv.set_field("sprCg", replacement)
+	_expect(player._is_current_adv_cg_sprite(replacement) and not player._is_current_adv_cg_sprite(sprite),
+		"Standalone inspection never uses the previous projection's CG identity")
+	vm.globals_by_name.erase("adv")
+	player._sync_host_window_canvas()
+
+
 func _exercise_conservative_coverage(player: ProbePlayer, host: Host, vm: VM, restore_window: Host.HostWindow) -> void:
 	var window := Host.HostWindow.new(host)
 	var parent := Host.HostSprite.new(31, host)
@@ -371,6 +454,17 @@ func _exercise_conservative_coverage(player: ProbePlayer, host: Host, vm: VM, re
 	player._sync_host_window_canvas()
 	var wrapper: Control = player.host_sprite_controls[parent.get_instance_id()]
 	_expect(player._host_window_has_viewport_surface(), "Unclipped opaque child fills the viewport")
+	parent.transparency = 1
+	player.coverage_visits = 0
+	_expect(not player._host_window_has_viewport_surface() and player.coverage_visits == 1,
+		"An alpha-reducing ancestor prunes coverage only, never child projection")
+	parent.transparency = 0
+	parent.is_visible = false
+	player.coverage_visits = 0
+	_expect(not player._host_window_has_viewport_surface() and player.coverage_visits == 1,
+		"An invisible ancestor cannot prove coverage through a descendant")
+	parent.is_visible = true
+	_expect(player._host_window_has_viewport_surface(), "Directly re-enabled parent can qualify in the very next coverage pass")
 	wrapper.clip_contents = true
 	_expect(not player._host_window_has_viewport_surface(), "An ancestor clip must prevent false full-viewport coverage")
 	wrapper.clip_contents = false

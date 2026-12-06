@@ -6,23 +6,31 @@
 
 `godot_port/tests/tone_shader_pixel_smoke.gd` renders only synthetic textures and samples actual SubViewport pixels. It covers tone with vertex/parent/child/self modulation, Tone+Alpha Mask, TileImage selection/scroll, parent-alpha fade, the production `HostToneFilter`-generated LUT through the shared Tone shader, and native `HostSprite` ShadingOff/ShadingLight through `_sync_host_sprite` and the production effect material. Shading additionally calls the in-process codec with a synthetic uniform 3×3 RGBA image and requires five preserved levels. These are project self-runtime regressions, not official EntisGLS parity. The test requires readable pixels and exits nonzero on null readback or mismatch. Cleanup clears test-held LUT and shading texture uniforms/references, drops generated sprite texture references, queues test Nodes for deletion, and drains three process frames on both success and failure before exit.
 
+## Extended ADV-base Tone and effect composition
+
+The active ADV-base Tone is now consumed by the same effect material on the HostWindow CG texture and the detached CG texture. Plain textures and mesh sampling use the same `native_tone_transfer.gdshaderinc` as the advanced effect shader. The port samples the displaced/tiled/morphed texel or Shading levels, applies the effect's color operation, applies the Tone transfer, then multiplies reveal, leaf mask, and canvas opacity. A nonidentity Tone alpha LUT must not turn a partially revealed surface opaque. Group masking still runs in its own pass. Disabling Tone preserves the prior effect channel/coverage math. The detached compatibility texture does not gain a MeshWarp renderer; the authored HostWindow owns MeshWarp.
+
+**Original evidence and limits.** The [official EntisGLS 4.07.03 archive](https://www.entis.jp/gls/bin/EntisGLS4.07.03.zip) contains `EntisGLS3/GLS3/Source/glscsobj_sprite.cpp`: `ECSSprite::RefreshRect` calls the base refresh, then `RefreshRectPostFilter` applies the sprite's own Tone to its refreshed bitmap, then the same sprite's alpha mask. `glssupsprite.cpp` shows `BeforeMTDraw` refreshing before mode-specific draw/preparation, including Shading. This does not make a Tone attached **directly** to an effect sprite interchangeable with tone attached to its **parent**. The original Windows PE also resolves `AttachToneFilter` to the method at `0x492490`, which binds the reference and requests redraw. Exact original main CSX decoded 1,414,381 instruction boundaries. Both attachment sites (`0xEFB4` in `AdvScreen::create`, `0x11024` in `AdvScreen::update`) target `sprAdvBase`; all three effect dispatcher sites (`0x10703`, `0x20DA5`, `0x21064`) target `sprCg`. Only `TileImage` is an explicit non-empty effect-type literal in that audit (two occurrences); `cg.effectParam` is dynamic. No direct attach on `sprCg` was found. The source supports distinguishing the parent/child operations; it does not prove that projecting a group filter into one child matches the original group bitmap at every masked or overlapping pixel.
+
+**Verified GPU cases.** The pinned Godot 4.7 software-rendered framebuffer matrix includes all four procedural filters with noncommuting Negative tone, RasterScroll and WaveCircle sampling a different texel, both Shading variants with native levels present, alpha-LUT preservation of the Raster reveal and owner handoff, and MeshWarp sample/leaf mask/reveal/retirement. The no-Tone FilterLight and Shading pixel controls are unchanged. Scope remains the port's ADV CG, not arbitrary direct Sprite Tone attachment, complete group/writeback parity, a Windows original differential for these combinations, or Android GPU parity. A separate original fixture attaching Tone to an actual effect sprite and a parent-composite pixel witness should gate those broader claims.
+
 ## Production CG composition and cache regression
 
-The projection shares immutable Tone, sprite-effect and group-mask `Shader` resources. Each effectful surface still has its own `ShaderMaterial` and uniforms. This does not give the CPU readback renderer new shader capabilities.
+The projection shares immutable Tone, sprite-effect and group-mask `Shader` resources. Each effectful surface still has its own `ShaderMaterial` and uniforms. The synchronous CPU Tone transfer is separate from these GPU programs; see the readback scope below.
 
 | Case | Verified contract |
 | --- | --- |
 | Active CG Tone + leaf Alpha Mask | HostWindow and the separate CG path use the same shader and sampling setup. Leaf alpha multiplies the post-Tone alpha. |
 | Active CG TileImage + Tone + leaf Alpha Mask | A one-pixel tile offset changes the source texel before the tone lookup. The mask uses surface UV, not tiled UV. |
 | Leaf mask removed | The tiled, toned texture is unchanged; stale mask alpha no longer applies. |
-| FilterLight, with a second FilterDark surface | The first surface retains the prior effect-only pixel value. Both surfaces use the same shader but independent uniform values and materials. |
+| FilterLight, with a second FilterDark surface | Both surfaces use the same shader but independent uniform values and materials. With Tone off, the effect-only pixel value is unchanged. |
 | ShadingOff/Light, then update the same ImageTexture | The generated levels change with the uploaded pixels. The old levels and reservation are retired immediately, and the next projection binds new levels. |
 
-The Linux pixel fixture uses a real RGBA8 framebuffer and separately bounds alpha and color error. It preserves the project’s existing separate-CG ordering when ownership moves to HostWindow. It does **not** prove original-game order for combinations with FilterWhite/Light/Black/Dark, RasterScroll, WaveCircle, Shading, MeshWarp, nor Android GPU parity. Those combinations are unchanged; require an original same-frame witness before changing their order. Group masking still composites the complete subtree in a separate pass. Native Shading budget retry remains per source; repeated same-ID uploads do not restart a pending refusal.
+The Linux pixel fixture uses a real RGBA8 framebuffer and separately bounds alpha and color error. This was the first production matrix. The extended combinations and original-evidence limits are described above. Group masking still composites the complete subtree in a separate pass. Native Shading budget retry remains per source; repeated same-ID uploads do not restart a pending refusal.
 
 ### MeshWarp interpolation audit
 
-`sprite_effect_smoke.gd` checks the current port geometry for four poses at degrees 0, 42, 85, 86, 170, 171, 255, and 256, with UV and endpoints preserved. Integer keyframe selection and truncated 85-step intervals yield test expectations for the existing port, not evidence that the original uses those weights. A read-only exact-string census (ASCII and UTF-16LE) of the reference Windows executable (SHA-256 `dcfda53443f02fead45a1bee1ae6998e75c2f499cc046f76548dc85614bf4aaf`) and main CSX (`157be9eb39cdc2d3cb654096340ca686f4ef48ac7fd7a6255673ba5f0c79afb6`) found no `MeshWarp` or `SetMeshWarpEffect`, while finding `SetEffectParameter` and `TileImage` in both. The lack of same-name strings does not exclude a differently named native entry or dynamic input. The interpolation formula is unchanged; do not smooth it without a native witness.
+See [the MeshWarp contract](native-mesh-warp-contract.md). The tested game executable and script do not establish that this title uses MeshWarp. A later official package includes GLS3 source with an independent MeshWarp implementation. Its integer intervals, binary32 pose arithmetic and quadratic transparency are verified separately from Tone and from original-title raster output.
 
 ## Expected values, geometry, and tolerances
 
@@ -55,3 +63,35 @@ The production `_sync_host_sprite` pixel fixture in `godot_port/tests/tone_shade
 Two CI jobs failed at commit `58e4821334793dfd16732cdea6688b409716479b`: run `46325123592` / job `141542015992` and run `46325123560` / job `141542016023`. In both, earlier tone/modulation and production HostToneFilter LUT samples passed, then ShadingOff expected `(0.0627,0.2824,0.6275,0.251)` but read `(0.3882,0.4431,0.5294,1.0)`. The source sequence left the opaque gray polygon from `_test_host_tone_filter()` visible in the transparent SubViewport before `_test_host_shading()` added its semitransparent HostSprite; this retained polygon contaminated the pixel sample. The test now isolates/hides that preceding polygon, and subsequent CI measured the expected isolated framebuffer output. This historical fixture failure was not evidence of a production shader defect or official-runtime mismatch.
 
 The historical failure path called cleanup and quit immediately, although cleanup queued viewport/canvas deletion; `_clear_shading_fixture()` also dropped its reference to the detached `fixture_player` without releasing that Node. Exit counts of one CanvasItem RID, nine ObjectDB instances, and three resources in use were plausible test-owned contributors, but did not identify ownership or establish a persistent production leak. Cleanup now hides the prior polygon, queues test Nodes (including the detached player) for deletion, and drains three process frames after idempotent cleanup on success and failure. RefCounted resources are released by clearing references, never manually freed. Successful pixel CI found no CanvasItem/ObjectDB/resource shutdown-leak lines; this is limited to those logs and is not a global leak-free claim. No official Runtime or game assets are used.
+
+## CPU readback scope
+
+CPU Window and Sprite-subtree readback now apply live Tone LUTs to bitmap
+samples before their leaf mask, group mask, or layer opacity. Readback obtains
+the authored ADV base and CG from the live VM, so it sees edits immediately
+even during a script-driven capture, without fetching a GPU texture or
+waiting for projection. The base's attached Tone is applied to the authored
+CG, not blindly inherited by each child. Direct attachments on other
+bitmaps affect only the bitmap; this is not a postprocess on text, back fill,
+or arbitrary child trees. The existing raw Sprite/Resource DrawImage path
+(without the subtree flag) is unchanged.
+
+The CPU transfer mirrors the port's RGBA LUT, grayscale and YUV flags,
+post-lookup RGB-by-alpha, and named CG presets. The common axis-aligned
+byte-LUT path remaps only the visible crop and reuses the native image blend;
+premultiplied RGB is rounded to the nearest byte. The affine/masked path
+preserves the existing clipping, pixel work budget and paint order. Group
+mask coverage is still applied to the already-composed group once. No
+shader, texture upload or persistent image cache is required for Tone
+readback.
+
+Regression covers both DrawImage entry points, unrelated sibling isolation,
+an authored LUT replacement without a render frame, independent alpha
+lookup/mask ordering, nonmutation of source bytes, an actual B27A capture
+against the authored table and a visibly different test LUT, and CPU/GLSL
+spot comparisons in the Mesa pixel suite. The target's original Windows
+framebuffer and generic group-level Tone semantics are not proven by
+these checks. Unsupported visual effects (including MeshWarp and Shading)
+are still marked `Omission.SHADER`, transferred through both capture routes.
+Tone processing does not imply that their geometry or sampling transfers.
+Input still uses the authored Host hit contract, not post-processed pixels.
