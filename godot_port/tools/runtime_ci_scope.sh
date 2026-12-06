@@ -98,7 +98,9 @@ if [[ "$event_name" != workflow_dispatch ]]; then
               godot_port/tools/codec*|godot_port/tools/yzk_codec.cc|\
               godot_port/tools/build_codec_extension.sh|godot_port/codec/*|\
               godot_port/tests/run_asset_free_ci_smoke.sh|\
-              godot_port/tests/native_codec*|godot_port/tests/native_save_writer_smoke.gd|godot_port/tests/mio_pcm8_playback_smoke.gd*|\
+              godot_port/tests/native_codec*|godot_port/tests/native_mei_background*|\
+              godot_port/tests/codec_decode_worker_test.cc|godot_port/tests/codec_mei_prefetch_test.cc|\
+              godot_port/tests/run_native_media_worker_smoke.sh|godot_port/tests/native_save_writer_smoke.gd|godot_port/tests/mio_pcm8_playback_smoke.gd*|\
               godot_port/tests/codec_defined_integer_test.cc|godot_port/tests/codec_asan_loader.c|\
               godot_port/tests/run_asset_free_ci_smoke.sh|\
               godot_port/tests/codec_golden/*)

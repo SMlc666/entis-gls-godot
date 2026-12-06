@@ -4,6 +4,16 @@ project(yzk_codec LANGUAGES CXX)
 option(YZK_BUILD_GDEXTENSION "Build the Godot C++ adapter" ON)
 option(YZK_CODEC_CORE_TESTS "Build standalone codec tests and benchmark" OFF)
 option(YZK_CODEC_SANITIZERS "Instrument the Linux codec with AddressSanitizer and UndefinedBehaviorSanitizer" OFF)
+option(YZK_CODEC_THREAD_SANITIZER "Instrument the standalone Linux codec/worker checks with ThreadSanitizer" OFF)
+if(YZK_CODEC_THREAD_SANITIZER AND
+    (YZK_CODEC_SANITIZERS OR YZK_BUILD_GDEXTENSION OR NOT YZK_CODEC_CORE_TESTS OR
+     NOT CMAKE_SYSTEM_NAME STREQUAL "Linux" OR NOT CMAKE_CXX_COMPILER_ID STREQUAL "GNU"))
+  message(FATAL_ERROR "Use ThreadSanitizer alone with Linux GCC and standalone codec tests")
+endif()
+if(YZK_CODEC_THREAD_SANITIZER)
+  add_compile_options(-g -O1 -fno-omit-frame-pointer -fsanitize=thread)
+  add_link_options(-fsanitize=thread)
+endif()
 if(YZK_CODEC_SANITIZERS AND
     (NOT CMAKE_SYSTEM_NAME STREQUAL "Linux" OR NOT CMAKE_CXX_COMPILER_ID STREQUAL "GNU"))
   message(FATAL_ERROR "YZK_CODEC_SANITIZERS currently requires Linux GCC")
@@ -48,6 +58,7 @@ add_library(yzk_codec_core_objects OBJECT
   core/container.cc
   core/erisan.cc
   core/mei_audio.cc
+  core/mei_pcm_stream.cc
   core/mei_frame.cc
   core/pcm_output.cc
   core/shading.cc
@@ -99,6 +110,10 @@ if(YZK_CODEC_SANITIZERS)
   target_link_options(yzk_codec_core INTERFACE -fsanitize=address,undefined)
 endif()
 
+if(YZK_CODEC_CORE_TESTS OR YZK_BUILD_GDEXTENSION)
+  find_package(Threads REQUIRED)
+endif()
+
 if(YZK_CODEC_CORE_TESTS)
   enable_testing()
   # This is a normal static-library client: no private include or compiler flags.
@@ -119,14 +134,31 @@ if(YZK_CODEC_CORE_TESTS)
   add_test(NAME codec_valid_corpus_properties COMMAND codec_valid_corpus_test)
   add_custom_target(codec_core_check_targets DEPENDS codec_public_consumer_test
     codec_shading_test codec_container_test codec_decode_test codec_valid_corpus_test)
+  add_executable(codec_media_worker_test ../../tests/codec_decode_worker_test.cc)
+  add_executable(codec_media_prefetch_test ../../tests/codec_mei_prefetch_test.cc)
+  add_executable(codec_media_budget_test ../../tests/codec_media_budget_test.cc)
+  foreach(test IN ITEMS codec_media_worker_test codec_media_prefetch_test codec_media_budget_test)
+    target_compile_features(${test} PRIVATE cxx_std_17)
+    target_link_libraries(${test} PRIVATE Threads::Threads)
+    add_test(NAME ${test} COMMAND ${test})
+  endforeach()
+  add_executable(codec_mei_pcm_stream_test core/tests/mei_pcm_stream_test.cc)
+  target_link_libraries(codec_mei_pcm_stream_test PRIVATE yzk_codec_core)
+  add_test(NAME codec_mei_pcm_stream COMMAND codec_mei_pcm_stream_test)
+  add_executable(codec_mei_worker_concurrency_test core/tests/mei_worker_concurrency_test.cc)
+  target_link_libraries(codec_mei_worker_concurrency_test PRIVATE yzk_codec_core Threads::Threads)
+  add_test(NAME codec_mei_worker_concurrency COMMAND codec_mei_worker_concurrency_test)
+  add_custom_target(codec_check_targets DEPENDS codec_core_check_targets codec_media_worker_test
+    codec_media_prefetch_test codec_media_budget_test codec_mei_pcm_stream_test codec_mei_worker_concurrency_test)
   add_executable(codec_core_benchmark core/tests/core_benchmark.cc)
   target_link_libraries(codec_core_benchmark PRIVATE yzk_codec_core)
   if(YZK_CODEC_SANITIZERS)
-    foreach(test IN ITEMS codec_public_consumer_test codec_shading_test codec_container_test codec_decode_test codec_valid_corpus_test)
+    foreach(test IN ITEMS codec_public_consumer_test codec_shading_test codec_container_test
+        codec_decode_test codec_valid_corpus_test codec_media_worker_test codec_media_prefetch_test codec_media_budget_test codec_mei_pcm_stream_test codec_mei_worker_concurrency_test)
       target_compile_options(${test} PRIVATE
         -g -O1 -fno-omit-frame-pointer -fno-pie
         -fsanitize=address,undefined -fno-sanitize-recover=all)
-      target_link_options(${test} PRIVATE -no-pie)
+      target_link_options(${test} PRIVATE -no-pie -fsanitize=address,undefined)
     endforeach()
   endif()
 endif()
@@ -156,7 +188,7 @@ add_library(yzk_codec SHARED
   "${CMAKE_CURRENT_LIST_DIR}/../yzk_codec.cc"
 
 )
-target_link_libraries(yzk_codec PRIVATE godot-cpp yzk_codec_core_objects)
+target_link_libraries(yzk_codec PRIVATE godot-cpp yzk_codec_core_objects Threads::Threads)
 target_compile_features(yzk_codec PRIVATE cxx_std_17)
 target_compile_options(yzk_codec PRIVATE -include cstdint)
 target_link_options(yzk_codec PRIVATE -Wl,--no-undefined)

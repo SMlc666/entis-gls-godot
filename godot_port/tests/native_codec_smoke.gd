@@ -1,10 +1,34 @@
 extends SceneTree
 
+const CsxHostClassForTest = preload("res://scripts/csx_host.gd")
+const AdvPlayerForTest = preload("res://scripts/adv_player.gd")
+const PcmForTest = preload("res://scripts/mei_pcm_playback_preview.gd")
 const AUDIO_RATE := 8000
 const MOVIE_WIDTH := 16
 const MOVIE_HEIGHT := 16
 
+class BusyPcmRetirement extends RefCounted:
+	func is_idle() -> bool:
+		return false
+
+
+class PackedMovieHarness extends "res://scripts/adv_player.gd":
+	func _ready() -> void:
+		_build_mei_player()
+		set_process(false)
+		host = CsxHostClass.new(game_dir)
+		host.movie_background_open_provider = _begin_background_movie_open
+		host.movie_requested.connect(_on_movie_requested)
+		host.movie_open_requested.connect(_on_movie_open_requested)
+		host.movie_close_requested.connect(_on_movie_close_requested)
+		host.movie_stop_requested.connect(_on_movie_stop_requested)
+
+
 func _initialize() -> void:
+	_run.call_deferred()
+
+
+func _run() -> void:
 	if not ClassDB.class_exists("YzkCodec"):
 		printerr("FAIL native GDExtension must register YzkCodec")
 		quit(1)
@@ -29,11 +53,73 @@ func _initialize() -> void:
 			printerr("FAIL native %s must reject empty input before decoding" % method_name)
 			quit(1)
 			return
-	if not _exercise_valid_media(codec):
+	if not await _exercise_valid_media(codec):
 		quit(1)
 		return
-	print("PASS GDExtension generated ERI pixels, MIO chunk PCM and MEI I/P/B and filter propagation")
+	if not await _exercise_detached_pcm8() or not await _exercise_native_pcm8_wav():
+		printerr("FAIL native PCM8 movie must keep the signed PCM8 WAV mapping")
+		quit(1)
+		return
+	print("PASS generated ERI, MIO, MEI frame and filter contracts, async open/playback and packaged fallback")
 	quit(0)
+
+
+func _exercise_detached_pcm8() -> bool:
+	var stream := AudioStreamWAV.new()
+	stream.format = AudioStreamWAV.FORMAT_8_BITS
+	stream.mix_rate = AUDIO_RATE
+	var source := PackedByteArray([0, 1, 127, 128, 129, 255])
+	var job := AdvPlayerForTest.DetachedMeiAudio.new(stream, source, 8, "pcm_u8")
+	if not job.begin():
+		return false
+	var deadline := Time.get_ticks_msec() + 3000
+	while not job.ready() and Time.get_ticks_msec() < deadline:
+		await create_timer(0.001).timeout
+	var completed := job.ready()
+	var prepared := job.finish()
+	return completed and prepared and source == PackedByteArray([0, 1, 127, 128, 129, 255]) \
+		and stream.data == PackedByteArray([128, 129, 255, 0, 1, 127])
+
+
+func _exercise_native_pcm8_wav() -> bool:
+	# Valid independently initialized mono PCM8 chunks; the four cumulative
+	# unsigned bytes are 96, 192, 32, 128 from four +96 differences.
+	var chunk := _section("SoundStm", PackedByteArray([1, 1, 0, 0, 4, 0, 0, 0, 0x60, 0x60, 0x40]))
+	var sound := _section("SoundInf", _words([0x00020100, 0x03020000, 0xfffffffc, 1, AUDIO_RATE, 2, 0, 8, 0, 8]))
+	var movie := _container("Moving Entis Image",
+		_section("FileHdr", _words([0x00020100, 0, 0, 3, 120])) +
+		_section("ImageInf", _image_info(MOVIE_WIDTH, MOVIE_HEIGHT, true)) + sound,
+		_section("ImageFrm", _movie_frame(0, 0)) +
+		_section("DiffeFrm", _movie_frame(3, 2)) +
+		_section("DiffeFrm", _movie_frame(1, 1)) + chunk + chunk)
+	var path := ProjectSettings.globalize_path("user://valid-mei-pcm8-%d.mei" % OS.get_process_id())
+	if FileAccess.file_exists(path):
+		return false
+	var out := FileAccess.open(path, FileAccess.WRITE)
+	if out == null:
+		return false
+	out.store_buffer(movie)
+	out.close()
+	var player := PackedMovieHarness.new()
+	player.game_dir = path.get_base_dir()
+	player.mei_stream_pcm16_enabled = true
+	root.add_child(player)
+	var owner := CsxHostClassForTest.HostSprite.new(4, player.host)
+	var ticket := owner.begin_background_movie_open(path.get_file(), 0)
+	var deadline := Time.get_ticks_msec() + 2000
+	var retried_as_wav := false
+	while ticket != null and not ticket.resolved and Time.get_ticks_msec() < deadline:
+		player._advance_background_movie_open()
+		retried_as_wav = retried_as_wav or player._mei_open_use_wav
+		await create_timer(0.002).timeout
+	var passed := ticket != null and retried_as_wav and owner.finish_background_movie_open(ticket) == 1
+	var wav := player.mei_audio_player.stream as AudioStreamWAV
+	passed = passed and wav != null and player._mei_stream_audio == null and (
+		player.mei_movie_decoded["audio_data"] == PackedByteArray([96, 192, 32, 128, 96, 192, 32, 128])
+		and wav.data == PackedByteArray([224, 64, 160, 0, 224, 64, 160, 0]))
+	owner.close_movie()
+	player.free()
+	return (DirAccess.remove_absolute(path) == OK) and passed
 
 
 func _exercise_valid_media(codec: Object) -> bool:
@@ -105,7 +191,157 @@ func _exercise_valid_media(codec: Object) -> bool:
 		if not unfiltered.get("ok", false) or unfiltered["rgba"] != impulse or unfiltered["reference_rgba"] != impulse:
 			printerr("FAIL generated MEI filter precedence: ", unfiltered.get("error", "display or reference mismatch"))
 			return false
-	return _exercise_mei_local_filter(codec, sound, chunk)
+	if not _exercise_mei_local_filter(codec, sound, chunk):
+		return false
+	return await _exercise_background_movie(movie, black, silence)
+
+
+func _exercise_background_movie(movie: PackedByteArray, black: PackedByteArray, silence: PackedByteArray) -> bool:
+	var path := ProjectSettings.globalize_path("user://valid-mei-worker-%d.mei" % OS.get_process_id())
+	if FileAccess.file_exists(path):
+		printerr("FAIL generated media worker fixture would overwrite an existing file")
+		return false
+	var writer := FileAccess.open(path, FileAccess.WRITE)
+	if writer == null:
+		printerr("FAIL cannot write isolated media worker fixture")
+		return false
+	writer.store_buffer(movie)
+	writer.close()
+	var codec: Object = ClassDB.instantiate("YzkCodec")
+	var generation: int = codec.call("queue_mei_open", path)
+	var opened := await _await_worker(codec, "poll_mei_open", generation)
+	var packed_route := _exercise_packed_movie(path)
+	var short_audio_route := await _exercise_short_audio_movie(path)
+	if DirAccess.remove_absolute(path) != OK:
+		printerr("FAIL cannot remove isolated media worker fixture")
+		return false
+	if not packed_route:
+		printerr("FAIL packaged MEI did not retain the engine FileAccess/WAV fallback even under the experimental gate")
+		return false
+	if not short_audio_route:
+		printerr("FAIL valid 1ms audio did not hand off to all three 120ms video indexes at natural EOF")
+		return false
+	if opened.get("status", -1) != 1:
+		printerr("FAIL async open: ", opened.get("error", "invalid result"))
+		return false
+	var decoded: Dictionary = opened["decoded"]
+	if decoded.get("audio_data") != silence or decoded.get("first_frame_rgba") != black or decoded.get("frame_record_count") != 3:
+		printerr("FAIL async open produced different generated video or audio")
+		return false
+	var frames_job: int = codec.call("queue_mei_background", PackedByteArray(), 0, black, 0, false, 16384, 16384)
+	var prepared := await _await_worker(codec, "poll_mei_background", frames_job)
+	var frames: Array = prepared.get("frames", [])
+	if prepared.get("status", -1) != 1 or frames.size() != 2 or frames[0]["index"] != 1 or frames[1]["index"] != 2 or frames[0]["rgba"] != black or frames[1]["rgba"] != black:
+		printerr("FAIL generated I/B/P asynchronous presentation order or pixels")
+		return false
+	return bool(codec.call("mei_background_idle"))
+
+
+func _exercise_packed_movie(loose_movie_path: String) -> bool:
+	var pack := ProjectSettings.globalize_path("user://codec-mei-pack-%d.pck" % OS.get_process_id())
+	var directory := "res://__codec_media_pck_probe_%d" % OS.get_process_id()
+	var virtual_path := directory.path_join("portable_mei.mei")
+	var virtual_shadow := directory.path_join("shadowed.mei")
+	var ordinary_directory := ProjectSettings.globalize_path(directory)
+	var ordinary_shadow := ProjectSettings.globalize_path(virtual_shadow)
+	if FileAccess.file_exists(pack) or FileAccess.file_exists(virtual_path) or DirAccess.dir_exists_absolute(ordinary_directory):
+		return false
+	if DirAccess.make_dir_absolute(ordinary_directory) != OK:
+		return false
+	var ordinary := FileAccess.open(ordinary_shadow, FileAccess.WRITE)
+	if ordinary == null:
+		DirAccess.remove_absolute(ordinary_directory)
+		return false
+	ordinary.store_string("distinct ordinary-file witness")
+	ordinary.close()
+	var source_hash := FileAccess.get_sha256(loose_movie_path)
+	var ordinary_hash := FileAccess.get_sha256(ordinary_shadow)
+	var writer := PCKPacker.new()
+	var passed := false
+	if writer.pck_start(pack) == OK:
+		var packed_only := writer.add_file(virtual_path, loose_movie_path) == OK
+		var packed_shadow := writer.add_file(virtual_shadow, loose_movie_path) == OK
+		if writer.flush() == OK and packed_only and packed_shadow and ProjectSettings.load_resource_pack(pack, true):
+			var priority_proved := ordinary_hash != source_hash and FileAccess.get_sha256(virtual_shadow) == source_hash
+			passed = priority_proved and _check_pck_wav(directory, "portable_mei.mei") and _check_pck_wav(directory, "shadowed.mei")
+	var removed_file := DirAccess.remove_absolute(ordinary_shadow) == OK
+	var removed_directory := DirAccess.remove_absolute(ordinary_directory) == OK
+	var removed_pack := not FileAccess.file_exists(pack) or DirAccess.remove_absolute(pack) == OK
+	return removed_file and removed_directory and removed_pack and passed
+
+
+func _check_pck_wav(directory: String, name: String) -> bool:
+	var player := PackedMovieHarness.new()
+	player.game_dir = directory
+	player.mei_stream_pcm16_enabled = true
+	root.add_child(player)
+	var owner := CsxHostClassForTest.HostSprite.new(3, player.host)
+	var passed := FileAccess.file_exists(directory.path_join(name)) and not player._native_mei_can_open_path(directory.path_join(name)) and owner.begin_background_movie_open(name, 0) == null and owner.open_movie(name) == 1 and owner.get_total_frame() == 3 and player.mei_audio_player.stream is AudioStreamWAV and player._mei_stream_audio == null
+	owner.close_movie()
+	player.free()
+	return passed
+
+
+func _exercise_short_audio_movie(loose_movie_path: String) -> bool:
+	var player := PackedMovieHarness.new()
+	player.game_dir = loose_movie_path.get_base_dir()
+	player.mei_stream_pcm16_enabled = true
+	root.add_child(player)
+	var owner := CsxHostClassForTest.HostSprite.new(3, player.host)
+	var request := owner.begin_background_movie_open(loose_movie_path.get_file(), 0)
+	var deadline := Time.get_ticks_msec() + 2000
+	while request != null and not request.resolved and Time.get_ticks_msec() < deadline:
+		player._advance_background_movie_open()
+		await create_timer(0.002).timeout
+	var audio_duration_passed := false
+	var indexes: Array[int] = []
+	var audio: RefCounted
+	if request != null and owner.finish_background_movie_open(request) == 1 and owner.play_movie(player.MEI_PLAY_FLAG_NO_SKIP_FRAME) == 1:
+		audio = player._mei_stream_audio
+		player._cancel_mei_background(true)
+		var retained: int = player._mei_stream_extra_bytes
+		player._mei_stream_extra_bytes = 256 * 1024 * 1024
+		if player._prepare_next_mei_group(player._new_mei_tick_budget()) != player.MEI_GROUP_DECODE_ERROR or player._mei_group_job != null:
+			printerr("FAIL native reservation refusal cannot fall through to unbudgeted scalar video")
+			owner.close_movie()
+			player.free()
+			return false
+		player._mei_stream_extra_bytes = retained
+		player._mei_retiring_stream = PcmForTest.new()
+		player._mei_retiring_stream._retired_reader = BusyPcmRetirement.new()
+		player._reap_mei_stream()
+		if player._queue_mei_background() != 0 or player._mei_background_generation != 0 or player._prepare_next_mei_group(player._new_mei_tick_budget()) != player.MeiGroupDecoder.PENDING:
+			printerr("FAIL video admission must wait for canceled-but-retained PCM work")
+			owner.close_movie()
+			player.free()
+			return false
+		player._finish_retiring_mei_stream()
+		indexes.append(player.mei_movie_displayed_index)
+		deadline = Time.get_ticks_msec() + 3000
+		while player.mei_movie_active and Time.get_ticks_msec() < deadline:
+			player._process_mei_movie(0.01)
+			if player.mei_movie_displayed_index != indexes.back():
+				indexes.append(player.mei_movie_displayed_index)
+			await create_timer(0.01).timeout
+		audio_duration_passed = audio != null and audio.sink.consumed_until == 8 and not player.mei_movie_active
+	owner.close_movie()
+	player.free()
+	audio = null
+	await create_timer(0.06).timeout
+	return audio_duration_passed and indexes == [0, 1, 2]
+
+
+func _await_worker(codec: Object, poll_method: String, generation: int) -> Dictionary:
+	if generation <= 0:
+		return {"status": -1, "error": "worker rejected known valid fixture"}
+	var deadline := Time.get_ticks_msec() + 5000
+	while Time.get_ticks_msec() < deadline:
+		var result: Dictionary = codec.call(poll_method, generation)
+		if result.get("status", -1) != 2:
+			return result
+		await create_timer(0.001).timeout
+	codec.call("cancel_mei_background", true)
+	return {"status": -1, "error": "decoder worker exceeded fixture deadline"}
 
 
 func _exercise_mei_local_filter(codec: Object, sound: PackedByteArray, chunk: PackedByteArray) -> bool:
