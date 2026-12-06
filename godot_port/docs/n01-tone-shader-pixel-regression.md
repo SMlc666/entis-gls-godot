@@ -16,7 +16,7 @@ The active ADV-base Tone is now consumed by the same effect material on the Host
 
 ## Production CG composition and cache regression
 
-The projection shares immutable Tone, sprite-effect and group-mask `Shader` resources. Each effectful surface still has its own `ShaderMaterial` and uniforms. This does not give the CPU readback renderer new shader capabilities.
+The projection shares immutable Tone, sprite-effect and group-mask `Shader` resources. Each effectful surface still has its own `ShaderMaterial` and uniforms. The synchronous CPU Tone transfer is separate from these GPU programs; see the readback scope below.
 
 | Case | Verified contract |
 | --- | --- |
@@ -66,9 +66,32 @@ The historical failure path called cleanup and quit immediately, although cleanu
 
 ## CPU readback scope
 
-CPU bitmap readback marks `Omission.SHADER` for Tone/effects. A pinned headless
-fixture with Tone on a base sprite and FilterLight on its child returned the
-raw bitmap from both the sprite subtree and native window; DrawImage propagated
-the omission. This does not establish Tone/effect color parity in CPU readback
-or in every native engine release. Input still uses the authored Host hit
-contract, not sampled post-shader pixels.
+CPU Window and Sprite-subtree readback now apply live Tone LUTs to bitmap
+samples before their leaf mask, group mask, or layer opacity. Readback obtains
+the authored ADV base and CG from the live VM, so it sees edits immediately
+even during a script-driven capture, without fetching a GPU texture or
+waiting for projection. The base's attached Tone is applied to the authored
+CG, not blindly inherited by each child. Direct attachments on other
+bitmaps affect only the bitmap; this is not a postprocess on text, back fill,
+or arbitrary child trees. The existing raw Sprite/Resource DrawImage path
+(without the subtree flag) is unchanged.
+
+The CPU transfer mirrors the port's RGBA LUT, grayscale and YUV flags,
+post-lookup RGB-by-alpha, and named CG presets. The common axis-aligned
+byte-LUT path remaps only the visible crop and reuses the native image blend;
+premultiplied RGB is rounded to the nearest byte. The affine/masked path
+preserves the existing clipping, pixel work budget and paint order. Group
+mask coverage is still applied to the already-composed group once. No
+shader, texture upload or persistent image cache is required for Tone
+readback.
+
+Regression covers both DrawImage entry points, unrelated sibling isolation,
+an authored LUT replacement without a render frame, independent alpha
+lookup/mask ordering, nonmutation of source bytes, an actual B27A capture
+against the authored table and a visibly different test LUT, and CPU/GLSL
+spot comparisons in the Mesa pixel suite. The target's original Windows
+framebuffer and generic group-level Tone semantics are not proven by
+these checks. Unsupported visual effects (including MeshWarp and Shading)
+are still marked `Omission.SHADER`, transferred through both capture routes.
+Tone processing does not imply that their geometry or sampling transfers.
+Input still uses the authored Host hit contract, not post-processed pixels.

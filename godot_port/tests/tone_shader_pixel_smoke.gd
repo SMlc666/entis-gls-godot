@@ -188,6 +188,30 @@ func _test_host_tone_filter() -> bool:
 	var passed := _assert_color(actual, Color(64.0 / 255.0, 159.0 / 255.0, 160.0 / 255.0, 1.0), "production HostToneFilter LUT")
 	if not passed:
 		return false
+	var sprite := CsxHostClass.HostSprite.new(0, null)
+	sprite.create_sprite(0x04000001, 1, 1)
+	sprite.image.fill(Color8(128, 128, 128))
+	sprite.attach_tone_filter(tone_filter)
+	var capture := sprite.readback_bitmap_subtree()
+	if capture.image == null or capture.omitted_features != 0:
+		_fail("Tone-only CPU subtree must provide complete RGBA")
+		return false
+	passed = _assert_color(actual, capture.image.get_pixel(0, 0), "Mesa framebuffer versus CPU Tone readback")
+	if not passed:
+		return false
+	# Exercise channel coupling and alpha lookup against the same real
+	# fragment shader before the compositor's separate blend/coverage step.
+	for flags: int in [2, 4, 8, 12]:
+		var input := Color8(61, 144, 201, 173)
+		tone_filter.set_general_tone(-40, 0, 23, 2, 21, 0, -32, 0, flags)
+		tone_lut_material.set_shader_parameter("tone_lut", tone_filter.get_tone_texture())
+		tone_lut_material.set_shader_parameter("tone_flags", flags)
+		polygon.texture = _solid_texture(input)
+		await process_frame
+		await process_frame
+		actual = _read_pixel()
+		if actual == null or not _assert_color(actual, tone_filter.snapshot_bitmap_tone().apply(input), "Tone CPU vs GPU flags=%d" % flags):
+			return false
 	tone_lut_material.set_shader_parameter("tone_lut", null)
 	polygon.material = material
 	tone_lut_material = null

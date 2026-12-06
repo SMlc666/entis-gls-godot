@@ -2981,16 +2981,7 @@ func _setup_tone_shader() -> void:
 
 
 func _on_tone_filter_updated(filter_type: String) -> void:
-	var mode := 0
-	var f_upper := filter_type.to_upper()
-	if f_upper == "SEPIA":
-		mode = 1
-	elif f_upper in ["MONO", "GRAY", "MONOCHROME"]:
-		mode = 2
-	elif f_upper in ["NEGATIVE", "INVERT"]:
-		mode = 3
-	else:
-		mode = 0
+	var mode := NativeBitmapCompositor.BitmapTone.preset_mode(filter_type)
 	if tone_material != null:
 		tone_material.set_shader_parameter("use_tone_lut", false)
 		tone_material.set_shader_parameter("tone_lut", null)

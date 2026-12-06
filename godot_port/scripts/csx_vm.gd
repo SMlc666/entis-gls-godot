@@ -311,6 +311,7 @@ func _init(p_host: CsxHostClass = null) -> void:
 		host = p_host
 	else:
 		host = CsxHostClass.new()
+	host.tone_source_vm = weakref(self)
 
 
 ## Final lifecycle hook. Call only after this VM has stopped executing and will

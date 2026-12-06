@@ -4,6 +4,7 @@ extends RefCounted
 ## not a screenshot of the GPU renderer. Source images are never mutated.
 
 const Geometry = preload("res://scripts/native_render_geometry.gd")
+const BitmapTone = preload("res://scripts/native_bitmap_tone.gd")
 const MAX_SURFACE_EDGE := 16_384
 const MAX_SURFACE_PIXELS := 8_388_608
 const MAX_LAYER_PIXELS := 16_777_216
@@ -22,6 +23,7 @@ class Layer extends RefCounted:
 	var background_enabled := false
 	var background := Color.BLACK
 	var bitmap: Image
+	var tone: BitmapTone
 	var text_bitmap: Image
 	var mask: Image
 	var mask_range := 256
@@ -165,7 +167,8 @@ static func _paint_group_contents(source: Variant, layer: Layer, target: Image, 
 				return status
 		if layer.bitmap != null and not layer.bitmap.is_empty():
 			var status := _paint_layer(target, layer.bitmap, extent, placement, opacity, budget, Color.TRANSPARENT,
-				layer.mask if mask_own_bitmap and layer.mask_range > 0 and layer.mask_range < 256 else null, layer.mask_range, layer.mask_blend)
+				layer.mask if mask_own_bitmap and layer.mask_range > 0 and layer.mask_range < 256 else null,
+				layer.mask_range, layer.mask_blend, layer.tone)
 			if status != Status.OK:
 				return status
 	if layer.text_bitmap != null and not layer.text_bitmap.is_empty():
@@ -193,7 +196,7 @@ static func _paint_group_contents(source: Variant, layer: Layer, target: Image, 
 
 
 static func _paint_layer(target: Image, source: Image, extent: Vector2i, placement: Transform2D, opacity: float,
-		budget: Budget, fill: Color, mask: Image = null, mask_range: int = 256, mask_blend: int = 0) -> int:
+		budget: Budget, fill: Color, mask: Image = null, mask_range: int = 256, mask_blend: int = 0, tone: BitmapTone = null) -> int:
 	if not placement.is_finite() or not is_finite(placement.determinant()):
 		return Status.INVALID_TRANSFORM
 	if not Geometry.is_invertible(placement):
@@ -209,7 +212,21 @@ static func _paint_layer(target: Image, source: Image, extent: Vector2i, placeme
 		var visible := Rect2i(origin, extent).intersection(surface)
 		if not visible.has_area():
 			return Status.OK
-		if opacity == 1.0 and mask == null:
+		if (opacity == 1.0 and mask == null and tone != null and tone.can_remap_bytes()
+			and source != null and source.get_size() == extent
+			and source.get_format() in [Image.FORMAT_RGB8, Image.FORMAT_RGBA8]
+			and visible.get_area() <= budget.surface_pixels):
+			if visible.get_area() > budget.layer_pixels:
+				return Status.WORK_LIMIT
+			# Work only on the clipped region, never duplicate the original
+			# frame or allocate an image based on its offscreen extent.
+			var clip := source.get_region(Rect2i(visible.position - origin, visible.size))
+			budget.layer_pixels -= visible.get_area()
+			clip.convert(Image.FORMAT_RGBA8)
+			tone.remap_bytes(clip)
+			target.blend_rect(clip, Rect2i(Vector2i.ZERO, visible.size), visible.position)
+			return Status.OK
+		if opacity == 1.0 and mask == null and tone == null:
 			budget.layer_pixels -= visible.get_area()
 			if budget.layer_pixels < 0:
 				return Status.WORK_LIMIT
@@ -223,7 +240,7 @@ static func _paint_layer(target: Image, source: Image, extent: Vector2i, placeme
 					raster.convert(Image.FORMAT_RGBA8)
 				target.blend_rect(raster, Rect2i(visible.position - origin, visible.size), visible.position)
 				return Status.OK
-	return _blend_affine(target, source, extent, placement, opacity, budget, fill, mask, mask_range, mask_blend, false)
+	return _blend_affine(target, source, extent, placement, opacity, budget, fill, mask, mask_range, mask_blend, false, tone)
 
 
 static func draw_affine_bitmap(target: Image, source: Image, placement: Transform2D, transparency: int) -> int:
@@ -238,7 +255,7 @@ static func draw_affine_bitmap(target: Image, source: Image, placement: Transfor
 
 
 static func _blend_affine(target: Image, source: Image, extent: Vector2i, placement: Transform2D, opacity: float,
-		budget: Budget, fill: Color, mask: Image, mask_range: int, mask_blend: int, plain_draw: bool) -> int:
+		budget: Budget, fill: Color, mask: Image, mask_range: int, mask_blend: int, plain_draw: bool, tone: BitmapTone = null) -> int:
 	var dimensions := Vector2(extent)
 	var inverse_value: Variant = Geometry.inverse_or_null(placement)
 	if inverse_value == null:
@@ -277,10 +294,13 @@ static func _blend_affine(target: Image, source: Image, extent: Vector2i, placem
 			var uv := Vector2.ZERO if plain_draw else point / dimensions
 			var sample := Vector2i(point) if plain_draw else Vector2i(uv * raster_size)
 			var color := source.get_pixelv(sample) if source != null else fill
+			if tone != null:
+				color = tone.apply(color)
 			if mask != null:
 				var mask_value := mask.get_pixelv(Vector2i(uv * mask_size)).r * 255.0
 				color.a *= clampf(floorf(mask_value * mask_range + 0.5) + alpha_base, 0.0, 255.0) / 255.0
 			color.a *= opacity
 			if plain_draw or color.a > 0.0:
-				target.set_pixel(x, y, target.get_pixel(x, y).blend(color))
+				var blended := target.get_pixel(x, y).blend(color)
+				target.set_pixel(x, y, tone.quantize(blended) if tone != null else blended)
 	return Status.OK

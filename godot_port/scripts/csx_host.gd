@@ -3,6 +3,7 @@ class_name CsxHost
 
 const NativeTextStyle = preload("res://scripts/native_text_style.gd")
 const NativeWindowTextReadback = preload("res://scripts/native_window_text_readback.gd")
+const NativeBitmapTone = preload("res://scripts/native_bitmap_tone.gd")
 const NativeBitmapCompositor = preload("res://scripts/native_bitmap_compositor.gd")
 const NativeRenderGeometry = preload("res://scripts/native_render_geometry.gd")
 
@@ -144,6 +145,9 @@ var movie_synchronous_native_seek_provider: Callable
 var movie_play_result: bool = false
 var movie_seek_result: bool = false
 var current_tone_filter: String = "NORMAL"
+# The VM owns Host; keep the reverse relationship weak. Resolve the live
+# authored ADV record during capture, never a previous frame's GPU material.
+var tone_source_vm: WeakRef
 var _command_events = HostCommandQueueClass.new()
 var command_overflow_count: int = 0
 var command_overflow_reported: bool = false
@@ -1025,6 +1029,17 @@ class HostToneFilter extends RefCounted:
 			for value in 256:
 				table[value] = 127
 		return table
+
+	func snapshot_bitmap_tone() -> NativeBitmapTone:
+		if red_table.size() != 256 or green_table.size() != 256 or blue_table.size() != 256 or alpha_table.size() != 256:
+			return null
+		var snapshot := NativeBitmapTone.new()
+		snapshot.red = red_table
+		snapshot.green = green_table
+		snapshot.blue = blue_table
+		snapshot.alpha = alpha_table
+		snapshot.flags = tone_flags
+		return snapshot
 
 	func get_tone_texture() -> ImageTexture:
 		if tone_texture != null:
@@ -2824,7 +2839,14 @@ class HostSprite extends RefCounted:
 		if src is HostSprite:
 			var flags: Variant = param.get_field("nFlags") if param != null and param.has_method("get_field") else null
 			if frame == 0:
-				src_img = src.readback_bitmap_subtree().image if flags != null and (int(flags) & DRAW_SPRITE_SUBTREE) != 0 else src.image
+				if flags != null and (int(flags) & DRAW_SPRITE_SUBTREE) != 0:
+					var snapshot: NativeBitmapCompositor.Readback = src.readback_bitmap_subtree()
+					if snapshot.status != NativeBitmapCompositor.Status.OK or snapshot.image == null:
+						return 0
+					src_img = snapshot.image
+					readback_omissions = snapshot.omitted_features
+				else:
+					src_img = src.image
 			elif frame > 0 and frame < src.animation_frames.size():
 				src_img = src.animation_frames[frame]
 		elif src is HostWindow and frame == 0:
@@ -2957,7 +2979,24 @@ class HostSprite extends RefCounted:
 			layer.omitted_features |= NativeBitmapCompositor.Omission.TEXT
 		if sprite.host != null and sprite.host.movie_opened and sprite.host.movie_owner_instance_id == sprite.get_instance_id():
 			layer.omitted_features |= NativeBitmapCompositor.Omission.MOVIE
-		if sprite.tone_filter != null or not str(sprite.fields.get("effect_type", "")).is_empty():
+		if layer.bitmap != null and not layer.bitmap.is_empty():
+			var tone_source := sprite.tone_filter
+			var mode := 0
+			if tone_source == null and sprite.host != null:
+				var adv: Variant = sprite.host._readback_adv_record()
+				if adv != null and adv.get_field("sprCg") == sprite:
+					var base := adv.get_field("sprAdvBase") as HostSprite
+					if base != null:
+						tone_source = base.tone_filter
+					mode = NativeBitmapTone.preset_mode(sprite.host.current_tone_filter)
+			if tone_source != null:
+				layer.tone = tone_source.snapshot_bitmap_tone()
+				if layer.tone == null:
+					layer.omitted_features |= NativeBitmapCompositor.Omission.SHADER
+			elif mode != 0:
+				layer.tone = NativeBitmapTone.new()
+				layer.tone.mode = mode
+		if not str(sprite.fields.get("effect_type", "")).is_empty():
 			layer.omitted_features |= NativeBitmapCompositor.Omission.SHADER
 		return layer
 
@@ -4065,6 +4104,14 @@ func set_command_cursor_override(position: Variant) -> void:
 func clear_command_cursor_override() -> void:
 	command_cursor_override_valid = false
 	command_cursor_override_expires_usec = 0
+
+
+func _readback_adv_record() -> Variant:
+	var vm: Object = tone_source_vm.get_ref() if tone_source_vm != null else null
+	if vm == null:
+		return null
+	var adv: Variant = vm.globals_by_name.get("adv")
+	return adv if adv is Object and adv.has_method("get_field") else null
 
 
 func set_tone_filter(type_name: String) -> void:
