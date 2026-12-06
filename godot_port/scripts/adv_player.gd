@@ -841,6 +841,7 @@ var _native_touch_scope := -1
 var _native_touch_window := -1
 var _native_touch_modal := -1
 var _native_touch_filter := -1
+var _native_touch_restore_wait := -1
 # The stock Android dispatcher can deliver the key and window callbacks
 # on different frames for the same physical Back.
 const NATIVE_SYSTEM_BACK_DUPLICATE_USEC := 100_000
@@ -871,6 +872,7 @@ func _clear_native_touch() -> void:
 	_native_touch_window = -1
 	_native_touch_modal = -1
 	_native_touch_filter = -1
+	_native_touch_restore_wait = -1
 
 
 func _native_touch_context_current() -> bool:
@@ -897,7 +899,13 @@ func _handle_native_touch_pointer(event: InputEventMouse) -> void:
 		return
 	if event.pressed:
 		_clear_native_touch()
-		if not _native_pointer_inside_canvas(event.position) or _presentation_held:
+		if not _native_pointer_inside_canvas(event.position):
+			get_viewport().set_input_as_handled()
+			return
+		# Budget stops can hold projection during the hidden MessageFrame's
+		# actual wait. Lease this gesture to that wait, never to old controls.
+		var restore := vm.native_dialogue_restore_wait() if not is_title_mode and is_running else null
+		if _presentation_held and restore == null:
 			get_viewport().set_input_as_handled()
 			return
 		_native_touch_down = true
@@ -905,10 +913,22 @@ func _handle_native_touch_pointer(event: InputEventMouse) -> void:
 		_native_touch_scope = host.current_command_scope() if host != null else -1
 		_native_touch_window = _native_input_identity(vm.native_ui_host_window()) if vm != null else -1
 		_native_touch_modal = _native_input_identity(vm.front_native_modal_frame()) if vm != null else -1
+		if restore != null:
+			var filter := host.platform_input_filter()
+			_native_touch_restore_wait = restore.get_instance_id()
+			_native_touch_body = filter != null
+			_native_touch_filter = _native_input_identity(filter)
+			get_viewport().set_input_as_handled()
 		return
 	# Let Controls receive the release and clear private grabs. The guard
 	# suppresses BaseButton.pressed from canceled/stale releases.
-	if not _native_touch_down or not _native_touch_context_current() or _presentation_held or not _native_pointer_inside_canvas(event.position):
+	var restore_tap := _native_touch_restore_wait != -1
+	var can_deliver := not _presentation_held
+	if restore_tap:
+		can_deliver = _native_input_identity(vm.native_dialogue_restore_wait()) == _native_touch_restore_wait
+		# There was no GUI press; the release cannot activate a Control.
+		get_viewport().set_input_as_handled()
+	if not _native_touch_down or not _native_touch_context_current() or not can_deliver or not _native_pointer_inside_canvas(event.position):
 		_native_pointer_commit_canceled = true
 		_clear_native_pointer_cancel.call_deferred()
 	elif _native_touch_body and not event.is_canceled() and not _native_touch_moved:

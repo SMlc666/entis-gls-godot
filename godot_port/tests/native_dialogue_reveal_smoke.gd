@@ -1,7 +1,10 @@
 extends "res://tests/native_modal_focus_smoke.gd"
 
+var touch_mode := false
+
 func _run() -> void:
 	Engine.max_fps = 100
+	touch_mode = OS.get_cmdline_user_args().has("--touch")
 	var game := TestSupport.resolve_game_dir(OS.get_cmdline_user_args())
 	var before: Array[String] = _original_hashes(game) if not game.is_empty() else []
 	var failure := await _exercise(game)
@@ -12,7 +15,7 @@ func _run() -> void:
 		printerr("FAIL native dialogue reveal: ", failure)
 		quit(1)
 	else:
-		print("PASS native dialogue X hides, first pointer click restores the same line, next pointer click advances")
+		print("PASS native dialogue X hides, first %s restores the same line, next %s advances" % ["touch" if touch_mode else "click", "touch" if touch_mode else "click"])
 		quit(0)
 
 func _exercise(game: String) -> String:
@@ -34,7 +37,10 @@ func _exercise(game: String) -> String:
 		return "scenario cursor unavailable"
 	var cursor: Variant = sc.get_field("hitretCount")
 	var revision: int = player.host.message_reveal_revision
-	_pointer_click(button)
+	if touch_mode:
+		_click_world(button.get_global_transform_with_canvas() * (button.size * 0.5))
+	else:
+		_pointer_click(button)
 	if not await _wait(func() -> bool:
 		for frame in player.vm.call_stack:
 			if frame.name == "TestHitret":
@@ -42,6 +48,15 @@ func _exercise(game: String) -> String:
 		return false, 200):
 		return "dialogue was not hidden by native close command"
 	var click_point := Vector2(640, 350)
+	if touch_mode:
+		_touch_world(click_point, true)
+		await process_frame
+		if sc.get_field("hitretCount") != cursor or box.transparency != 256:
+			return "dialogue reacted before touch release"
+		_touch_world(click_point, false, true)
+		await process_frame
+		if sc.get_field("hitretCount") != cursor or box.transparency != 256:
+			return "OS-canceled touch restored or advanced the dialogue"
 	_click_world(click_point)
 	if not await _wait(func() -> bool:
 		return box.transparency == 0 and _story_ready(), 200):
@@ -55,6 +70,10 @@ func _exercise(game: String) -> String:
 	return ""
 
 func _click_world(point: Vector2) -> void:
+	if touch_mode:
+		for down in [true, false]:
+			_touch_world(point, down)
+		return
 	var motion := InputEventMouseMotion.new()
 	motion.position = point
 	motion.global_position = point
@@ -66,3 +85,13 @@ func _click_world(point: Vector2) -> void:
 		event.button_index = MOUSE_BUTTON_LEFT
 		event.pressed = down
 		root.push_input(event, true)
+
+
+func _touch_world(point: Vector2, down: bool, canceled := false) -> void:
+	var touch := InputEventScreenTouch.new()
+	touch.index = 0
+	touch.position = point
+	touch.pressed = down
+	touch.canceled = canceled
+	Input.parse_input_event(touch)
+	Input.flush_buffered_events()
