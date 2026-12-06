@@ -26,7 +26,7 @@ static func make_surface(extent: Vector2i, budget: Budget) -> Image:
 
 
 static func paint(target: Image, content: String, origin: Vector2i, authored: Dictionary,
-		border: bool, visible_count: int, reveal: Vector3, budget: Budget) -> bool:
+		border: bool, visible_count: int, reveal: Vector3, budget: Budget, message: bool = false) -> bool:
 	if content.is_empty() or visible_count == 0:
 		return true
 	if content.length() > budget.characters or target == null:
@@ -36,22 +36,12 @@ static func paint(target: Image, content: String, origin: Vector2i, authored: Di
 	if origin.x >= target.get_width() or origin.y >= target.get_height():
 		return true
 	budget.characters -= content.length()
-	var attributes: Dictionary = authored.get("font", {})
-	var arrange: Dictionary = authored.get("arrange", {})
 	var text_info: Dictionary = authored.get("text", {})
 	var shadow: Dictionary = authored.get("shadow", {})
-	var font: Font = Style._authored_font(attributes)
-	if font == null:
-		font = ThemeDB.get_default_theme().get_font("normal_font", "RichTextLabel")
-	var size := Style._font_size(attributes)
-	if font == null or size > 256:
+	var layout := Style.layout_run(content, maxi(1, target.get_width() - origin.x), authored, message)
+	if not layout.get("ok", false):
 		return false
-	var width := maxi(1, target.get_width() - origin.x)
-	var paragraph := TextParagraph.new()
 	var server := TextServerManager.get_primary_interface()
-	var spacing := Style._line_spacing(arrange, font, size)
-	if spacing < -MAX_EXTENT or spacing > MAX_EXTENT:
-		return false
 	var foreground := Style._color(text_info)
 	var shadow_color := Style._color(shadow) if not shadow.is_empty() else Color.TRANSPARENT
 	var shadow_x := int(shadow.get("x", 0))
@@ -59,52 +49,34 @@ static func paint(target: Image, content: String, origin: Vector2i, authored: Di
 	if shadow_x < -MAX_EXTENT or shadow_x > MAX_EXTENT or shadow_y < -MAX_EXTENT or shadow_y > MAX_EXTENT:
 		return false
 	var shadow_offset := Vector2i(shadow_x, shadow_y)
-	var y := float(origin.y)
-	var index := 0
 	var complete := true
-	for line: String in content.replace("\r\n", "\n").split("\n", true):
-		paragraph.clear()
-		paragraph.width = float(width)
-		paragraph.break_flags = Style.SMART_BREAKS
-		paragraph.tab_align(PackedFloat32Array([maxf(1.0, 4.0 * (font.get_char_size(32, size).x + font.get_spacing(TextServer.SPACING_SPACE)))]))
-		if not line.is_empty():
-			paragraph.add_string(line, font, size)
-		var line_count := paragraph.get_line_count()
-		if line_count == 0:
-			y += font.get_height(size) + spacing
-		for li in range(line_count):
-			if y >= float(target.get_height()):
-				return complete
-			var measure := paragraph.get_line_size(li)
-			var x := float(origin.x)
-			match Style._alignment(arrange):
-				HORIZONTAL_ALIGNMENT_CENTER: x += floorf((float(width) - measure.x) * 0.5)
-				HORIZONTAL_ALIGNMENT_RIGHT: x += float(width) - measure.x
-			var baseline := y + paragraph.get_line_ascent(li)
-			var glyphs := server.shaped_text_get_glyphs(paragraph.get_line_rid(li))
-			for glyph: Dictionary in glyphs:
-				var start := index + int(glyph["start"])
-				var end := index + int(glyph["end"])
-				var fade := clampf((reveal.x - float(start) * reveal.y) / reveal.z, 0.0, 1.0) if reveal.z > 0.0 else 1.0
-				var repetitions := maxi(1, int(glyph["repeat"]))
-				if repetitions > budget.glyph_ops:
-					return false
-				budget.glyph_ops -= repetitions
-				for repeat in range(repetitions):
-					if fade > 0.0 and (visible_count < 0 or end <= visible_count):
-						var glyph_pos := Vector2(x, baseline) + Vector2(glyph["offset"])
-						var glyph_color := foreground
-						var outline_color := shadow_color
-						glyph_color.a *= fade
-						outline_color.a *= fade
-						if outline_color.a > 0.0:
-							complete = _glyph(server, target, glyph, glyph_pos + Vector2(shadow_offset), outline_color, 0, budget) and complete
-							if border:
-								complete = _glyph(server, target, glyph, glyph_pos, outline_color, 2, budget) and complete
-						complete = _glyph(server, target, glyph, glyph_pos, glyph_color, 0, budget) and complete
-					x += float(glyph["advance"])
-			y += measure.y + spacing
-		index += line.length() + 1
+	for entry: Dictionary in layout.placements:
+		var glyph: Dictionary = entry.glyph
+		var at := origin + Vector2i(entry.at)
+		if at.y > target.get_height() + 256:
+			break
+		var index: int = entry.index
+		if visible_count >= 0 and index >= visible_count:
+			continue
+		var fade := clampf((reveal.x - float(index) * reveal.y) / reveal.z, 0.0, 1.0) if reveal.z > 0.0 else 1.0
+		if fade <= 0.0:
+			continue
+		if budget.glyph_ops <= 0:
+			return false
+		budget.glyph_ops -= 1
+		if not glyph.has("font_rid"):
+			complete = false
+			continue
+		var pos := Vector2(at) + Vector2(glyph.offset)
+		var fg := foreground
+		var outline := shadow_color
+		fg.a *= fade
+		outline.a *= fade
+		if outline.a > 0.0:
+			complete = _glyph(server, target, glyph, pos + Vector2(shadow_offset), outline, 0, budget) and complete
+			if border:
+				complete = _glyph(server, target, glyph, pos, outline, 2, budget) and complete
+		complete = _glyph(server, target, glyph, pos, fg, 0, budget) and complete
 	return complete
 
 

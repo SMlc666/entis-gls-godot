@@ -53,20 +53,14 @@ func _check_projected_metrics() -> bool:
 	var label := wrapper.get_node_or_null("NativeText") as RichTextLabel if wrapper != null else null
 	if label == null or label.get_parsed_text() != sprite.display_text():
 		return false
-	var last := label.get_line_count() - 1
-	if last < 0 or label.get_theme_font_size("normal_font_size") != 36:
+	var surface := label.get_node_or_null("AuthoredGlyphs")
+	if surface == null or not surface._layout.get("ok", false) or label.get_theme_font_size("normal_font_size") != 36:
 		return false
-	var font := label.get_theme_font("normal_font")
-	var measured_line_height := label.get_theme_constant("line_separation") + roundi(font.get_height(36))
-	var width := float(label.get_line_width(last))
-	var right_edge := width
-	match label.horizontal_alignment:
-		HORIZONTAL_ALIGNMENT_CENTER: right_edge += floorf((label.size.x - width) * 0.5)
-		HORIZONTAL_ALIGNMENT_RIGHT: right_edge = label.size.x
-	var projected := Vector2i(roundi(right_edge), roundi(label.get_line_offset(last))) + sprite.message_origin
+	var layout: Dictionary = surface._layout
+	var measured_line_height: int = layout.line_step
+	var projected: Vector2i = layout.caret + sprite.message_origin
 	var logical := sprite.get_message_cursor_pos()
-	var error := (projected - logical).abs()
 	metrics_observed = true
-	print("FONT_METRICS size=36 line_height=%d chars=%d lines=%d logical=%s projected=%s" %
-		[measured_line_height, sprite.display_text().length(), last + 1, logical, projected])
-	return measured_line_height == 38 and error.x <= 1 and error.y <= 1
+	print("FONT_METRICS request=36 em=%d line_height=%d chars=%d lines=%d logical=%s projected=%s" %
+		[layout.em_size, measured_line_height, sprite.display_text().length(), layout.line_ends.size(), logical, projected])
+	return measured_line_height == 38 and layout.baseline == 37 and projected == logical
