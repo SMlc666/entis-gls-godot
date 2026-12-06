@@ -108,6 +108,9 @@ var _native_input_suspended := false
 var _native_pointer_commit_canceled := false
 var _native_input_blocked_viewport: WeakRef
 var _native_application_running := false
+var _presentation_held := false
+var _pending_tone_filter: Variant = null
+var _presented_activations: Dictionary[int, int] = {}
 var host_window_last_viewport_size: Vector2 = Vector2.ZERO
 var _projected_redraw_window_id: int = 0
 var _modal_focus_window_id := -1
@@ -314,6 +317,7 @@ var audio_right_players: Dictionary = {}
 var is_initialized := false
 var is_running := false
 var steps_per_frame := 3000
+const STORY_VM_WORK_USEC := 8000
 const NATIVE_TITLE_STEPS_PER_FRAME := 600
 # Values from Entis Cotopha stdtype.ch MovieSprite::PlayFlag.
 const MEI_PLAY_FLAG_LOOP := 0x0002
@@ -569,7 +573,6 @@ func _start_engine() -> void:
 	_restore_player_settings()
 	_apply_config_state(false)
 
-	host.bg_updated.connect(_on_bg_updated)
 	host.movie_requested.connect(_on_movie_requested)
 	host.movie_loop_portion_requested.connect(_on_movie_loop_portion_requested)
 	host.movie_open_requested.connect(_on_movie_open_requested)
@@ -636,17 +639,18 @@ func _start_engine() -> void:
 
 
 func _process(delta: float) -> void:
-	run_runtime_frame(delta, Time.get_ticks_usec())
+	run_runtime_frame(delta, Time.get_ticks_usec(), STORY_VM_WORK_USEC)
 
 
 ## Godot supplies ticks in production. Headless replay can supply the same
 ## sequence of frame instants without changing script or asset data.
-func run_runtime_frame(delta: float, now_usec: int) -> void:
-	_run_runtime_frame(delta, now_usec)
-	_sync_native_cursor_visibility()
+func run_runtime_frame(delta: float, now_usec: int, work_usec: int = 0) -> void:
+	_run_runtime_frame(delta, now_usec, work_usec)
+	if not _presentation_held:
+		_sync_native_cursor_visibility()
 
 
-func _run_runtime_frame(delta: float, now_usec: int) -> void:
+func _run_runtime_frame(delta: float, now_usec: int, work_usec: int) -> void:
 	if _mei_retiring_codec != null and _mei_retiring_codec.call("mei_background_idle"):
 		_mei_retiring_codec = null
 	_reap_packed_mei_reads()
@@ -665,14 +669,9 @@ func _run_runtime_frame(delta: float, now_usec: int) -> void:
 		_process_mei_movie(delta)
 	if not is_initialized:
 		return
-	_update_native_application_presentation()
-	if adv_temp_layer != null:
-		adv_temp_layer.visible = not is_title_mode
-	if is_title_mode:
-		if adv_cg_layer != null:
-			adv_cg_layer.visible = false
-		if bg_rect != null:
-			bg_rect.visible = true
+	# Clock-driven replay supplies no wall-time budget and uses synchronous
+	# cache misses so worker completion cannot change its frame sequence.
+	vm.allow_background_sprite_loads = work_usec > 0
 	if host != null:
 		host.advance_audio_envelopes(delta)
 	if mei_movie_active:
@@ -683,25 +682,24 @@ func _run_runtime_frame(delta: float, now_usec: int) -> void:
 			is_running = false
 			push_error(vm.last_error)
 		return
-	if is_title_mode:
+	if _runtime_is_in_title():
 		if not is_running:
 			return
-		host.advance_sprite_animations(delta)
+		_advance_runtime_animations(delta)
 		_process_native_application_menu(now_usec)
 		return
 	if _is_story_paused():
 		return
 
-	host.advance_sprite_animations(delta)
+	_advance_runtime_animations(delta)
 	runtime_kernel.settle_completed_reveal(vm, host)
-	_update_bustups(false)
-
-	var slice := runtime_kernel.run_slice(vm, host, now_usec, steps_per_frame, true)
+	var slice := runtime_kernel.run_slice(vm, host, now_usec, steps_per_frame, true, Callable(), Callable(), work_usec)
 	if slice.reason == NativeRuntimeKernel.Stop.ERROR:
 		is_running = false
 		message_label.show()
 		message_label.text = "[color=#e06c75]VM 执行中断: %s[/color]" % vm.last_error
 		print("[AdvPlayer] VM halted with error: ", vm.last_error)
+		return
 	# With the frontend acting as the outer game loop, a normal return from
 	# ScenarioLoop (including confirmed ID_TITLE) must resume the original
 	# Title entry after CSX runs cleanup. Never convert a VM failure into it.
@@ -712,12 +710,8 @@ func _run_runtime_frame(delta: float, now_usec: int) -> void:
 		if vm.is_halted:
 			_finish_native_application()
 			return
-		_update_native_application_presentation()
-	# Animation and any synchronous CSX mutations are ready to present.
-	# Project the final tree once, not the pre- and post-command trees
-	# inside the same Godot callback.
 	if _can_publish_after_slice(slice.reason):
-		_sync_host_window_canvas()
+		_publish_runtime_canvas()
 
 
 func _is_story_paused() -> bool:
@@ -740,10 +734,15 @@ func _pending_scroll_projection() -> CsxHostClass.HostSprite:
 
 
 func _can_publish_after_slice(slice_reason: int) -> bool:
-	# Never project the halfway-written page of a CSX scroll command. The VM
-	# retains its instruction limit; the previous complete scene stays visible.
-	if slice_reason == NativeRuntimeKernel.Stop.BUDGET and _pending_scroll_projection() != null:
+	# A Story budget stop can interrupt any authored scene update. Keep the
+	# existing projection until the continuation reaches a runtime boundary.
+	if slice_reason == NativeRuntimeKernel.Stop.RESOURCE_WAIT or (slice_reason == NativeRuntimeKernel.Stop.BUDGET and (
+		_presentation_held or not is_title_mode or not _runtime_is_in_title()
+		or _pending_scroll_projection() != null
+	)):
+		_presentation_held = true
 		return false
+	_presentation_held = false
 	_scroll_projection_source = null
 	_scroll_projection_scope = -1
 	return true
@@ -808,7 +807,7 @@ func _native_window_ready_for_input(window: CsxHostClass.HostWindow) -> bool:
 
 
 func _can_deliver_native_sprite_input(sprite: CsxHostClass.HostSprite) -> bool:
-	if _native_input_suspended or runtime_shutdown:
+	if _native_input_suspended or runtime_shutdown or _presentation_held:
 		return false
 	var owner := sprite.get_root_window() as CsxHostClass.HostWindow
 	if owner != null and not _native_window_ready_for_input(owner):
@@ -2965,12 +2964,6 @@ func _escape_native_message_brackets(text: String) -> String:
 	return "".join(parts)
 
 
-func _on_bg_updated(bg_name: String, texture: Texture2D) -> void:
-	if texture != null:
-		bg_rect.texture = texture
-		print("[AdvPlayer] Background updated to: ", bg_name)
-
-
 func _setup_tone_shader() -> void:
 	tone_material = ShaderMaterial.new()
 	tone_material.shader = NATIVE_TONE_SHADER
@@ -2982,6 +2975,13 @@ func _setup_tone_shader() -> void:
 
 
 func _on_tone_filter_updated(filter_type: String) -> void:
+	if host != null and (_presentation_held or host.runtime_slice_now_usec >= 0):
+		_pending_tone_filter = filter_type
+		return
+	_apply_tone_filter(filter_type)
+
+
+func _apply_tone_filter(filter_type: String) -> void:
 	var mode := NativeBitmapCompositor.BitmapTone.preset_mode(filter_type)
 	if tone_material != null:
 		tone_material.set_shader_parameter("use_tone_lut", false)
@@ -3026,7 +3026,10 @@ func _build_title_screen_ui() -> void:
 func _activate_runtime_entry(function_name: String, args: Array, context_id: String) -> bool:
 	if runtime_shutdown or host == null or vm == null:
 		return false
-	return runtime_kernel.begin_entry(vm, host, function_name, args, context_id)
+	if not runtime_kernel.begin_entry(vm, host, function_name, args, context_id):
+		return false
+	_presentation_held = false
+	return true
 
 
 func _reset_story_interaction_state(context_id: String = "story-transition") -> void:
@@ -3059,12 +3062,35 @@ func _update_native_application_presentation() -> void:
 		return
 	# These flags select existing renderer and input adapters only. No
 	# function calls, return values or control flow are chosen here.
-	is_title_mode = not _native_stack_contains("ScenarioLoop")
+	is_title_mode = _runtime_is_in_title()
 	native_appreciation_mode = is_title_mode and _native_stack_contains("Appreciation")
 	if title_panel != null:
 		title_panel.visible = is_title_mode
 	if is_title_mode and host_window_layer != null:
 		host_window_layer.show()
+
+
+func _runtime_is_in_title() -> bool:
+	return not _native_stack_contains("ScenarioLoop") if _native_application_running else is_title_mode
+
+
+func _advance_runtime_animations(delta: float) -> void:
+	host.advance_sprite_animations(delta, _presented_activations if _presentation_held else null)
+
+
+func _publish_runtime_canvas() -> void:
+	_update_native_application_presentation()
+	if _pending_tone_filter != null:
+		_apply_tone_filter(_pending_tone_filter)
+		_pending_tone_filter = null
+	if not is_title_mode:
+		_update_bustups(false)
+	_sync_host_window_canvas()
+	_presented_activations.clear()
+	for sprite_id: int in host.active_sprites:
+		var sprite := host.active_sprites[sprite_id].get_ref() as CsxHostClass.HostSprite
+		if sprite != null:
+			_presented_activations[sprite_id] = sprite.activation_generation
 
 
 func _finish_native_application() -> void:
@@ -3079,7 +3105,8 @@ func _finish_native_application() -> void:
 func _process_native_application_menu(now_usec: int) -> void:
 	if vm == null or host == null:
 		return
-	if _pending_scroll_projection() == null:
+	var was_held := _presentation_held
+	if not was_held and _pending_scroll_projection() == null:
 		_sync_host_window_canvas()
 	var slice := runtime_kernel.run_slice(vm, host, now_usec, NATIVE_TITLE_STEPS_PER_FRAME, false)
 	if slice.reason == NativeRuntimeKernel.Stop.ERROR:
@@ -3094,13 +3121,14 @@ func _process_native_application_menu(now_usec: int) -> void:
 	if vm.is_halted:
 		_finish_native_application()
 		return
-	_update_native_application_presentation()
 	var publish := _can_publish_after_slice(slice.reason)
-	if publish and slice.steps > 0:
-		_sync_host_window_canvas()
+	if publish and (slice.steps > 0 or was_held):
+		_publish_runtime_canvas()
 
 
 func _sync_host_window_canvas() -> bool:
+	if bg_rect != null and host != null and host.current_bg_texture != null:
+		bg_rect.texture = host.current_bg_texture
 	if host_window_canvas == null or vm == null or vm.data_vars.size() <= 4:
 		_set_story_window_compositor_active(false)
 		_remove_stale_host_sprite_wrappers({})
@@ -4414,7 +4442,7 @@ func _queue_host_sprite_command(sprite: CsxHostClass.HostSprite, cursor: Vector2
 	)
 	if queued and not sprite.apply_form_button_activation():
 		# Preserve programmatic selection for older pages without checked groups.
-		if not sprite.full_btn_id.is_empty() or sprite.btn_id in ["ID_REC", "ID_PAGE1", "ID_PAGE2", "ID_TAG"]:
+		if not bool(sprite.fields.get("form_button_backplate", false)) and (not sprite.full_btn_id.is_empty() or sprite.btn_id in ["ID_REC", "ID_PAGE1", "ID_PAGE2", "ID_TAG"]):
 			sprite.set_button_state("pushed")
 	return queued
 
@@ -4533,7 +4561,6 @@ func _shutdown_runtime_session() -> void:
 		host.movie_background_seek_provider = Callable()
 		host.movie_background_transport_provider = Callable()
 		host.movie_synchronous_native_seek_provider = Callable()
-		_disconnect_host_callback("bg_updated", "_on_bg_updated")
 		_disconnect_host_callback("movie_requested", "_on_movie_requested")
 		_disconnect_host_callback("movie_loop_portion_requested", "_on_movie_loop_portion_requested")
 		_disconnect_host_callback("movie_open_requested", "_on_movie_open_requested")
@@ -4626,8 +4653,6 @@ func _resume_loaded_scenario_from_current_state(context_id: String) -> bool:
 	if is_title_mode:
 		_exit_title_to_game()
 	is_running = true
-	if host.current_bg_texture != null and bg_rect != null:
-		bg_rect.texture = host.current_bg_texture
 	print("[AdvPlayer] Resumed loaded scenario '%s' via ScenarioLoop (%s)." % [current_sc, context_id])
 	return true
 

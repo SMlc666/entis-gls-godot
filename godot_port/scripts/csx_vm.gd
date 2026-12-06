@@ -173,6 +173,7 @@ class StackFrame extends RefCounted:
 	var last_new_var_name: String = ""
 	var last_new_stack_size: int = -1
 	var has_native_command_poll := false
+	var selection_input_roots: Array[WeakRef] = []
 	var authored_form_ref: WeakRef
 	var has_owned_modal_surface := false
 	var authored_input_filter_ref: WeakRef
@@ -277,6 +278,7 @@ var last_return_value: Variant = null
 var completed_entry_name := ""
 var last_error := ""
 var executed_instructions: int = 0
+var completed_skipped_story_page := false
 var max_call_depth: int = 1000
 var cooperative_sleep_deadline_usec: int = 0
 var cooperative_yield_requested: bool = false
@@ -294,6 +296,12 @@ class PendingModalCommand extends RefCounted:
 var _pending_modal_command: PendingModalCommand
 var _pending_movie_open: CsxHostClass.MovieOpenTicket
 var _pending_movie_owner: CsxHostClass.HostSprite
+var allow_background_sprite_loads := false
+var _sprite_image_decode: CsxHostClass.FormImageDecodeBatch.Candidate
+var _sprite_image_task := -1
+var _sprite_image_owner: CsxHostClass.HostSprite
+var _sprite_image_filename := ""
+var _sprite_image_resume_ip := -1
 var _pending_movie_seek: CsxHostClass.MovieSeekTicket
 var _pending_seek_owner: CsxHostClass.HostSprite
 var _pending_movie_transport: CsxHostClass.MovieTransportTicket
@@ -318,6 +326,7 @@ func _init(p_host: CsxHostClass = null) -> void:
 ## not be resumed. It severs reachable CSX container/object references before
 ## dropping VM roots so RefCounted cycles among those values can be released.
 func shutdown_runtime() -> void:
+	_clear_sprite_image_request()
 	_cancel_pending_movie_open()
 	_cancel_pending_movie_seek()
 	_cancel_pending_movie_transport()
@@ -819,6 +828,7 @@ func start_entry(func_name: String, args: Array = []) -> bool:
 		return false
 	_finish_deferred_window_detach()
 	_pending_modal_command = null
+	_clear_sprite_image_request()
 	_cancel_pending_movie_open()
 	_cancel_pending_movie_seek()
 	_cancel_pending_movie_transport()
@@ -1054,7 +1064,43 @@ func resume_completed_movie_transport() -> bool:
 	return true
 
 
+func has_pending_sprite_image() -> bool:
+	return _sprite_image_task >= 0
+
+
+func _defer_sprite_image(spr: CsxHostClass.HostSprite, args: Array) -> bool:
+	if not allow_background_sprite_loads or is_synchronous_call or has_pending_sprite_image() or args.is_empty() or spr.host != host:
+		return false
+	var filename := str(args[0])
+	var candidate := host.prepare_cold_sprite_image(filename, spr.archive_hint)
+	if candidate == null:
+		return false
+	var task := WorkerThreadPool.add_task(candidate.decode, true, "Entis sprite image decode")
+	if task < 0:
+		return false
+	_sprite_image_task = task
+	_sprite_image_decode = candidate
+	_sprite_image_owner = spr
+	_sprite_image_filename = filename
+	_sprite_image_resume_ip = ip
+	cooperative_yield_requested = true
+	return true
+
+
+func _clear_sprite_image_request() -> void:
+	if has_pending_sprite_image():
+		WorkerThreadPool.wait_for_task_completion(_sprite_image_task)
+	_sprite_image_task = -1
+	_sprite_image_decode = null
+	_sprite_image_owner = null
+	_sprite_image_filename = ""
+	_sprite_image_resume_ip = -1
+
+
 func refresh_cooperative_sleep() -> bool:
+	if not is_synchronous_call and has_pending_sprite_image() and not WorkerThreadPool.is_task_completed(_sprite_image_task):
+		cooperative_yield_requested = true
+		return true
 	if (_pending_movie_open != null and not _pending_movie_open.resolved) or (_pending_movie_seek != null and not _pending_movie_seek.resolved) or (_pending_movie_transport != null and not _pending_movie_transport.resolved):
 		cooperative_yield_requested = true
 		return true
@@ -1089,11 +1135,25 @@ func _request_cooperative_sleep(arguments: Array) -> void:
 
 
 func step() -> bool:
+	completed_skipped_story_page = false
 	if refresh_cooperative_sleep():
 		return true
 	# An error belongs to the previous step only; a failed synchronous call
 	# returns its own error and must not poison the next resumed VM instruction.
 	last_error = ""
+	if not is_synchronous_call and has_pending_sprite_image():
+		var owner := _sprite_image_owner
+		var filename := _sprite_image_filename
+		var candidate := _sprite_image_decode
+		var expected_ip := _sprite_image_resume_ip
+		_clear_sprite_image_request()
+		if expected_ip != ip:
+			last_error = "精灵图片解码完成时脚本续点已经变化。"
+			return false
+		var prepared := {}
+		if candidate.result.get("ok", false):
+			prepared[candidate.key] = candidate.result
+		eval_stack.append(_sprite_error_code(owner.load_image(filename, prepared), 1))
 	if _pending_movie_open != null:
 		if _pending_movie_open.resume_ip != ip:
 			_cancel_pending_movie_open()
@@ -1645,6 +1705,8 @@ func step() -> bool:
 					return true
 				elif receiver is CsxHostClass.HostSprite:
 					var spr := receiver as CsxHostClass.HostSprite
+					if func_name == "LoadImage" and _defer_sprite_image(spr, method_args):
+						return true
 					if func_name == "OpenMovie" and _defer_authored_movie_open(spr, method_args):
 						return true
 					if func_name == "SeekFrame" and _defer_authored_movie_seek(spr, method_args):
@@ -1779,6 +1841,8 @@ func step() -> bool:
 				return true
 
 			var frame: StackFrame = call_stack.pop_back()
+			if not is_synchronous_call and frame.name == "AdvScreen::hitret" and frame.this_obj is CsxInstance:
+				completed_skipped_story_page = is_truthy(frame.this_obj.get_field("fSkip"))
 			# The visible parent can return before its original script has
 			# resumed its input poll (and may still flush the window queue).
 			if not is_synchronous_call and frame.has_owned_modal_surface:
@@ -2425,6 +2489,25 @@ func native_modal_surfaces(frame: StackFrame) -> Array[CsxHostClass.HostSprite]:
 	var window := native_ui_host_window()
 	if frame == null or window == null:
 		return surfaces
+	# The authored selection command loop also handles the Story quick menu.
+	# Keep the loop's timed command wait while allowing its window's roots.
+	if frame.name == "AdvScreen::startSelect":
+		if frame.selection_input_roots.is_empty():
+			for root: CsxHostClass.HostSprite in window.root_sprites:
+				surfaces.append(root)
+				if frame.has_native_command_poll:
+					frame.selection_input_roots.append(weakref(root))
+		else:
+			for root_ref: WeakRef in frame.selection_input_roots:
+				var root := root_ref.get_ref() as CsxHostClass.HostSprite
+				if root != null and root.get_root_window() == window:
+					surfaces.append(root)
+		if frame.this_obj is CsxInstance:
+			for form_ref: WeakRef in frame.this_obj.authored_form_refs:
+				var form := form_ref.get_ref() as CsxHostClass.HostSprite
+				if form != null and form.get_root_window() == window and not surfaces.has(form):
+					surfaces.append(form)
+		return surfaces
 	var local := frame.authored_form_ref.get_ref() as CsxHostClass.HostSprite if frame.authored_form_ref != null else null
 	if frame.this_obj is CsxInstance:
 		var receiver := frame.this_obj as CsxInstance
@@ -2798,6 +2881,19 @@ func _to_float(v: Variant, default_val: float = 0.0) -> float:
 
 func _dispatch_int_method(target_ref: Variant, val: int, method: String, args: Array) -> Variant:
 	match method:
+		"ShiftLeft", "ShiftRight":
+			if args.size() != 1:
+				last_error = "%s 需要一个移位实参。" % method
+				return 0
+			# The original Integer methods mutate a signed dword and return its
+			# new value. The x86 shift instruction masks the count to five bits.
+			var bit := _to_int(args[0]) & 31
+			var signed_value := ((val & 0xffffffff) ^ 0x80000000) - 0x80000000
+			var shifted := signed_value << bit if method == "ShiftLeft" else signed_value >> bit
+			var new_val := ((shifted & 0xffffffff) ^ 0x80000000) - 0x80000000
+			if target_ref is CsxRef and not (target_ref as CsxRef).set_value(new_val):
+				last_error = "%s 数组/字段索引超过上限。" % method
+			return new_val
 		"TestBit":
 			var bit: int = _to_int(args[0]) if args.size() > 0 else 0
 			if bit < 0 or bit >= 64:

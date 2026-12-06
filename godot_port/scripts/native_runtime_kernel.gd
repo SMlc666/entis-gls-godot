@@ -7,7 +7,7 @@ const VM = preload("res://scripts/csx_vm.gd")
 const MAX_TRACE_EVENTS := 4096
 const MAX_TRACE_OBJECTS := 4096
 
-enum Stop { INACTIVE, INPUT, SLEEP, CONFIRMATION, ACTIVATION, COOPERATIVE_WAIT, BUDGET, HALTED, ERROR, HANDOFF }
+enum Stop { INACTIVE, INPUT, SLEEP, CONFIRMATION, ACTIVATION, COOPERATIVE_WAIT, BUDGET, HALTED, ERROR, HANDOFF, RESOURCE_WAIT, STORY_PAGE }
 
 class SliceResult extends RefCounted:
 	var reason: int = Stop.INACTIVE
@@ -99,13 +99,14 @@ func submit_modal_cancel(host: Host, window: Host.HostWindow, frame: VM.StackFra
 
 
 func run_slice(vm: VM, host: Host, now_usec: int, budget: int, watch_story_input: bool,
-		before_step: Callable = Callable(), after_step: Callable = Callable()) -> SliceResult:
+		before_step: Callable = Callable(), after_step: Callable = Callable(), work_usec: int = 0) -> SliceResult:
 	var result := SliceResult.new()
 	if vm == null or host == null or vm.host != host or host.runtime_shutdown or vm.is_synchronous_call:
 		return result
 	var prior_time := host.runtime_slice_now_usec
 	host.runtime_slice_now_usec = maxi(0, now_usec)
-	_run_slice(vm, host, maxi(0, budget), watch_story_input, before_step, after_step, result)
+	var deadline := Time.get_ticks_usec() + work_usec if work_usec > 0 else 0
+	_run_slice(vm, host, maxi(0, budget), watch_story_input, before_step, after_step, result, deadline)
 	host.runtime_slice_now_usec = prior_time
 	if _trace_capacity > 0:
 		_record({"kind": "slice", "tick": maxi(0, now_usec), "scope": host.current_command_scope(),
@@ -114,7 +115,7 @@ func run_slice(vm: VM, host: Host, now_usec: int, budget: int, watch_story_input
 
 
 func _run_slice(vm: VM, host: Host, budget: int, watch_story_input: bool,
-		before_step: Callable, after_step: Callable, result: SliceResult) -> void:
+		before_step: Callable, after_step: Callable, result: SliceResult, deadline: int) -> void:
 	# Active sprites unblock on a later frame; neither draining the queue
 	# nor resetting an input scope here would match authored timing.
 	host.yield_for_sprite_activation = false
@@ -135,7 +136,13 @@ func _run_slice(vm: VM, host: Host, budget: int, watch_story_input: bool,
 			result.reason = Stop.ACTIVATION
 		elif vm.cooperative_yield_requested:
 			result.reason = _cooperative_reason(vm)
+		elif result.steps > 0 and vm.completed_skipped_story_page:
+			# Fast-forward bypasses the authored input wait. Present at the
+			# completed page before allowing another update to start.
+			result.reason = Stop.STORY_PAGE
 		elif result.steps >= budget:
+			result.reason = Stop.BUDGET
+		elif deadline > 0 and result.steps > 0 and (result.steps & 31) == 0 and Time.get_ticks_usec() >= deadline:
 			result.reason = Stop.BUDGET
 		else:
 			var previous_instructions := vm.executed_instructions
@@ -169,6 +176,8 @@ func _blocked_on_story_input(vm: VM, host: Host, watch_story_input: bool) -> boo
 
 
 func _cooperative_reason(vm: VM) -> int:
+	if vm.has_pending_sprite_image():
+		return Stop.RESOURCE_WAIT
 	if vm.cooperative_sleep_deadline_usec > 0:
 		return Stop.SLEEP
 	if vm.awaiting_host_confirmation:

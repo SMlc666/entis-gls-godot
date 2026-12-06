@@ -44,17 +44,15 @@ func _run() -> void:
 		return
 	var sprite: Host.HostSprite = adv.get_field("sprCg")
 	frames = 0
-	while (sprite == null or not sprite.is_visible or sprite.texture == null) and frames < 600:
+	while not _has_published_image(player, sprite) and frames < 600:
 		await process_frame
 		frames += 1
-	if sprite == null or not sprite.is_visible or sprite.texture == null:
-		await _finish(player, save_dir, 1, "Original opening scenario must load its visible CG Sprite")
+	if not _has_published_image(player, sprite):
+		await _finish(player, save_dir, 1, "Original opening scenario must publish its visible CG Sprite")
 		return
 	if sprite.filename != "B27A.eri" or sprite.size != Vector2i(800, 1200) or sprite.position != Vector2i(0, -300):
 		await _finish(player, save_dir, 1, "The startup CG's original 800x1200 vertical-pan state must reach the renderer")
 		return
-	player._sync_host_window_canvas()
-	player._sync_adv_cg_sprite(sprite)
 	var story_window: Host.HostWindow = player.vm.data_vars[4].get("value", null) as Host.HostWindow if player.vm.data_vars.size() > 4 else null
 	if story_window == null:
 		await _finish(player, save_dir, 1, "Original Story HostWindow must be available for CG ownership inspection")
@@ -597,6 +595,14 @@ func _install_temp_renderer_fixture(player: Variant) -> Array[WeakRef]:
 	references.append(weakref(texture))
 	references.append(weakref(material))
 	return references
+
+
+func _has_published_image(player: Variant, sprite: Host.HostSprite) -> bool:
+	if sprite == null or not sprite.is_visible or sprite.texture == null:
+		return false
+	var wrapper: Control = player.host_sprite_controls.get(sprite.get_instance_id())
+	var view := wrapper.get_node_or_null("NativeTexture") as TextureRect if wrapper != null else null
+	return view != null and view.is_visible_in_tree() and view.texture == sprite.texture
 
 
 func _count_host_sprite_occurrences(sprites: Array, target_instance_id: int, parent_path: String = "root") -> int:

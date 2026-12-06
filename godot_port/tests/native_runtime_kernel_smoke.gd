@@ -18,11 +18,35 @@ func _run() -> void:
 	_expect(first.get("events", []).size() >= 10 and first.get("omitted") == 0, "Replay comparison must cover the complete trace")
 	_test_waiting_confirmation_and_handoff()
 	_test_timed_modal_command()
+	_test_skipped_story_boundary()
 	if failures > 0:
 		quit(1)
 		return
 	print("PASS production kernel deterministic replay: authored Window command, input ownership, explicit sleep/clock, confirmation and budget")
 	quit(0)
+
+
+func _test_skipped_story_boundary() -> void:
+	for skip: int in [-1, 0]:
+		var kernel := Kernel.new()
+		var host := Host.new("")
+		var vm := VM.new(host)
+		var screen := VM.CsxInstance.new("AdvScreen")
+		screen.set_field("fSkip", skip)
+		vm.image = PackedByteArray([9, 1, 9, 1])
+		vm.is_halted = false
+		vm.call_stack.append(VM.StackFrame.new("StoryFixture"))
+		vm.call_stack.append(VM.StackFrame.new("AdvScreen::hitret", 2, screen))
+		var result := kernel.run_slice(vm, host, 1000, 10, true)
+		if skip != 0:
+			_expect(result.reason == Kernel.Stop.STORY_PAGE and result.steps == 1 and vm.ip == 2 and not vm.is_halted,
+				"Fast-forward presents the completed page before executing the next instruction")
+			var resumed := kernel.run_slice(vm, host, 2000, 10, true)
+			_expect(resumed.reason == Kernel.Stop.HALTED, "Fast-forward page boundary must not block the next frame")
+		else:
+			_expect(result.reason == Kernel.Stop.HALTED and result.steps == 2, "A normal page return must not add a fast-forward yield")
+		vm.shutdown_runtime()
+		host.shutdown_runtime()
 
 
 func _replay_command_and_sleep() -> Dictionary:

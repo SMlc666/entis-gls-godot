@@ -6,11 +6,19 @@ var old_pixels: Dictionary = {}
 var old_matches := 0
 var compared := 0
 var fade_transparency_samples: Array[int] = []
+var first_fade_transparency := -1
+var held_incoming_frames := 0
+var image_wait_frames := 0
 
 
 func _run() -> void:
 	Engine.max_fps = 120
-	var game := TestSupport.resolve_game_dir(OS.get_cmdline_user_args())
+	var args := OS.get_cmdline_user_args()
+	var game := TestSupport.resolve_game_dir(args)
+	var step_budget := 3000
+	for arg: String in args:
+		if arg.begins_with("--steps="):
+			step_budget = clampi(int(arg.trim_prefix("--steps=")), 500, 10000)
 	if game.is_empty():
 		printerr("FAIL Pass the original read-only game directory after --")
 		quit(1)
@@ -20,6 +28,7 @@ func _run() -> void:
 		await _teardown()
 		quit(1)
 		return
+	player.steps_per_frame = step_budget
 	var last_advance := 0
 	var reached := false
 	for frame in range(3000):
@@ -28,6 +37,9 @@ func _run() -> void:
 		if window == null:
 			continue
 		if not old_pixels.is_empty():
+			if player.vm.has_pending_sprite_image():
+				image_wait_frames += 1
+				_expect(player._presentation_held, "A pending image decode must retain the previous presentation")
 			_probe_snapshot(window)
 		var message := _find_message(window.root_sprites)
 		if message == null or message.message_pending or not player.host.is_waiting_input or frame - last_advance < 6:
@@ -51,13 +63,16 @@ func _run() -> void:
 		_expect(fade_transparency_samples[i] > fade_transparency_samples[i - 1],
 			"The outgoing sky must fade monotonically over the incoming scene")
 	_expect(fade_transparency_samples.size() >= 2, "Real scene must expose more than one blended frame")
+	if step_budget <= 3000:
+		_expect(held_incoming_frames + image_wait_frames > 0, "Exercise a partially executed update while the presenter keeps the old scene")
+	_expect(first_fade_transparency == 0, "The incoming CG must first publish under a fully opaque outgoing snapshot")
 	await _teardown()
 	if not errors.is_empty():
 		for error in errors:
 			printerr("FAIL ",error)
 		quit(1)
 		return
-	print("PASS real Story cross-fade retained ",old_matches,"/",compared," sampled old RGB pixels; native caret and transparent dialogue groups; blended states=", fade_transparency_samples.size())
+	print("PASS real Story cross-fade retained ",old_matches,"/",compared," sampled old RGB pixels; budget=", step_budget, "; held frames=", held_incoming_frames, "; image wait frames=", image_wait_frames, "; blended states=", fade_transparency_samples.size())
 	quit()
 
 
@@ -90,9 +105,21 @@ func _probe_snapshot(window: Host.HostWindow) -> void:
 	var incoming: Host.HostSprite = adv.get_field("sprCg") if adv != null else null
 	if incoming == null or incoming.filename.to_lower() != "ea01e.eri":
 		return
+	var incoming_wrapper := player.host_sprite_controls.get(incoming.get_instance_id()) as Control
+	var incoming_view := incoming_wrapper.get_node_or_null("NativeTexture") as TextureRect if incoming_wrapper != null else null
+	if incoming_view == null or incoming_view.texture != incoming.texture:
+		held_incoming_frames += 1
+		return
 	for group: Host.HostSprite in window.root_sprites:
-		if group.z_order != 50950 or group.transparency <= 25 or group.transparency >= 150:
+		if group.z_order != 50950:
 			continue
+		if first_fade_transparency < 0:
+			first_fade_transparency = group.transparency
+			var initial_view := player.host_sprite_controls.get(group.get_instance_id()) as Control
+			_expect(initial_view != null and initial_view.is_visible_in_tree() and is_equal_approx(initial_view.modulate.a, 1.0),
+				"The first incoming CG frame must render beneath the visible outgoing overlay")
+		if group.transparency <= 25 or group.transparency >= 150:
+			return
 		for snapshot: Host.HostSprite in group.children:
 			var image := snapshot.image
 			var projected := player.host_sprite_controls.get(snapshot.get_instance_id()) as Control
@@ -113,6 +140,7 @@ func _probe_snapshot(window: Host.HostWindow) -> void:
 				old_matches += int(captured.a >= 0.9 and rgb_error < 0.018)
 				compared += 1
 			return
+	_expect(first_fade_transparency >= 0, "The incoming CG was drawn before the original fade overlay existed")
 
 
 func _verify_dialogue_surface(message: Host.HostSprite) -> void:

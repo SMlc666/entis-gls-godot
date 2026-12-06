@@ -88,12 +88,18 @@ func _run() -> void:
 		return
 
 	var config_page: CsxHostClass.HostSprite = null
+	var config_page_wrapper: Control
 	var native_config_started := false
 	for frame in range(600):
 		await process_frame
 		native_config_started = _stack_has(player.vm.call_stack, NATIVE_CONFIG_RUN)
 		config_page = _find_form_page(story_window.root_sprites, CONFIG_PAGE)
-		if config_page != null and native_config_started and not player.host.is_native_command_dispatch_pending(story_window_id):
+		config_page_wrapper = player.host_sprite_controls.get(config_page.get_instance_id()) if config_page != null else null
+		if (
+			config_page_wrapper != null and config_page_wrapper.is_visible_in_tree()
+			and native_config_started and player._native_window_ready_for_input(story_window)
+			and not player.host.is_native_command_dispatch_pending(story_window_id)
+		):
 			break
 	if config_page == null or not native_config_started or player.host.is_native_command_dispatch_pending(story_window_id):
 		var active_command: Dictionary = player.host.peek_command_for_window(story_window_id)
@@ -101,7 +107,6 @@ func _run() -> void:
 		await _fail_after_cleanup(player, save_dir, original_hashes, failure_message)
 		return
 
-	var config_page_wrapper: Control = player.host_sprite_controls.get(config_page.get_instance_id(), null)
 	if config_page_wrapper == null or not config_page_wrapper.is_visible_in_tree():
 		await _fail_after_cleanup(player, save_dir, original_hashes, "Original ID_PAGE_CONFIG did not project as a visible HostWindow page")
 		return

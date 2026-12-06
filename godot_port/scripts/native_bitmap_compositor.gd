@@ -224,7 +224,8 @@ static func _paint_layer(target: Image, source: Image, extent: Vector2i, placeme
 			budget.layer_pixels -= visible.get_area()
 			clip.convert(Image.FORMAT_RGBA8)
 			tone.remap_bytes(clip)
-			target.blend_rect(clip, Rect2i(Vector2i.ZERO, visible.size), visible.position)
+			var clip_rect := Rect2i(Vector2i.ZERO, visible.size)
+			_blend_bitmap_region(target, clip, clip_rect, visible.position)
 			return Status.OK
 		if opacity == 1.0 and mask == null and tone == null:
 			budget.layer_pixels -= visible.get_area()
@@ -238,9 +239,16 @@ static func _paint_layer(target: Image, source: Image, extent: Vector2i, placeme
 				if source.get_format() != Image.FORMAT_RGBA8:
 					raster = source.duplicate()
 					raster.convert(Image.FORMAT_RGBA8)
-				target.blend_rect(raster, Rect2i(visible.position - origin, visible.size), visible.position)
+				_blend_bitmap_region(target, raster, Rect2i(visible.position - origin, visible.size), visible.position)
 				return Status.OK
 	return _blend_affine(target, source, extent, placement, opacity, budget, fill, mask, mask_range, mask_blend, false, tone)
+
+
+static func _blend_bitmap_region(target: Image, source: Image, region: Rect2i, position: Vector2i) -> void:
+	if source.detect_alpha() == Image.ALPHA_NONE:
+		target.blit_rect(source, region, position)
+	else:
+		target.blend_rect(source, region, position)
 
 
 static func draw_affine_bitmap(target: Image, source: Image, placement: Transform2D, transparency: int) -> int:

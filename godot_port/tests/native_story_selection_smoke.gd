@@ -99,7 +99,12 @@ func _run() -> void:
 
 	var window: CsxHostClass.HostWindow = player.vm.data_vars[4].get("value") as CsxHostClass.HostWindow
 	var select_buttons: Array[CsxHostClass.HostSprite] = []
-	_collect_select_buttons(window.root_sprites, select_buttons)
+	for frame in range(600):
+		select_buttons.clear()
+		_collect_select_buttons(window.root_sprites, select_buttons)
+		if select_buttons.size() >= 2 and not player._presentation_held:
+			break
+		await process_frame
 	if select_buttons.size() < 2:
 		printerr("FAIL Original CSX did not create at least two ID_SELECT buttons in HostWindow")
 		print("HostWindow roots=%d stack=%s" % [window.root_sprites.size(), _stack_names(player.vm.call_stack)])
@@ -112,6 +117,50 @@ func _run() -> void:
 		await _cleanup(player, save_dir)
 		quit(1)
 		return
+	var config := _find_button_by_id(window.root_sprites, "ID_CONFIG")
+	var config_wrapper: Control = player.host_sprite_controls.get(config.get_instance_id()) if config != null else null
+	var config_view := config_wrapper.get_node_or_null("NativeButton") as TextureButton if config_wrapper != null else null
+	if config_view == null or config_view.disabled or not config_view.is_visible_in_tree():
+		printerr("FAIL Story quick menu must remain interactive during original choice")
+		await _cleanup(player, save_dir)
+		quit(1)
+		return
+	config_view.pressed.emit()
+	if not player.host.has_pending_commands():
+		printerr("FAIL Choice config click did not enqueue: held=", player._presentation_held, " modal=", player.vm.front_native_modal_frame(), " input=", player._can_deliver_native_sprite_input(config))
+		await _cleanup(player, save_dir)
+		quit(1)
+		return
+	for frame in range(900):
+		await create_timer(0.016).timeout
+		var modal: CsxVMReader.StackFrame = player.vm.front_native_modal_frame()
+		if modal != null and modal.name == "ConfigWindow::run" and modal.has_native_command_poll and not player._presentation_held:
+			break
+	if not player._native_stack_contains("ConfigWindow::run"):
+		printerr("FAIL Choice quick menu must open original ConfigWindow, stack=", _stack_names(player.vm.call_stack), " ip=", player.vm.ip, " error=", player.vm.last_error, " commands=", player.host.pending_commands_snapshot())
+		await _cleanup(player, save_dir)
+		quit(1)
+		return
+	for pressed in [true, false]:
+		var event := InputEventKey.new()
+		event.keycode = KEY_ESCAPE
+		event.pressed = pressed
+		root.push_input(event, true)
+	for frame in range(900):
+		await create_timer(0.016).timeout
+		if not player._native_stack_contains("ConfigWindow::run") and player._native_stack_contains(SELECT_FUNCTION) and not player._presentation_held:
+			break
+	if player._native_stack_contains("ConfigWindow::run") or not player._native_stack_contains(SELECT_FUNCTION):
+		printerr("FAIL Closing Config must restore the original pending choice, stack=", _stack_names(player.vm.call_stack), " ip=", player.vm.ip, " error=", player.vm.last_error)
+		await _cleanup(player, save_dir)
+		quit(1)
+		return
+	for frame in range(600):
+		var choice_wrapper: Control = player.host_sprite_controls.get(target_button.get_instance_id())
+		var choice_view := choice_wrapper.get_node_or_null("NativeButton") as TextureButton if choice_wrapper != null else null
+		if choice_view != null and choice_view.is_visible_in_tree() and not choice_view.disabled and not player._presentation_held:
+			break
+		await create_timer(0.016).timeout
 	var wrapper: Control = player.host_sprite_controls.get(target_button.get_instance_id(), null)
 	var native_button: TextureButton = wrapper.get_node_or_null("NativeButton") if wrapper != null else null
 	if native_button == null or not native_button.is_visible_in_tree() or native_button.disabled:
@@ -201,6 +250,16 @@ func _collect_select_buttons(sprites: Array, target: Array[CsxHostClass.HostSpri
 		if sprite.is_button and sprite.btn_id == "ID_SELECT":
 			target.append(sprite)
 		_collect_select_buttons(sprite.children, target)
+
+
+func _find_button_by_id(sprites: Array, id: String) -> CsxHostClass.HostSprite:
+	for sprite: CsxHostClass.HostSprite in sprites:
+		if sprite.btn_id == id:
+			return sprite
+		var nested := _find_button_by_id(sprite.children, id)
+		if nested != null:
+			return nested
+	return null
 
 
 func _find_choice_button(buttons: Array[CsxHostClass.HostSprite], text: String) -> CsxHostClass.HostSprite:

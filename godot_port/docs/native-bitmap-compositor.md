@@ -77,6 +77,63 @@ the parent speaker directly left both the nested dialog and the sampled
 speaker region unchanged; Escape closed the nested dialog. These are spot
 checks of this game's original screen, not a complete input-mapping audit.
 
+### Presentation during a suspended VM slice
+
+For the executable hash below, the live Wine method table and IDA resolve
+`Window.UpdateWindow` to `0x447F70`. It checks the paint lock before calling
+`0x404820`, which forwards to Win32 `UpdateWindow`. The window lock handlers
+at `0x4487B0` and `0x448900` change the same lock depth. The sprite
+`BeginActivation` handler at `0x491F70` calls `0x484BF0`, which records
+`timeGetTime()` during the call. These observations distinguish paint
+synchronization from animation setup. They do not establish every script-level
+paint boundary or the exact phase of the first original composited frame.
+
+The port's instruction budget can interrupt the original script after it
+replaces the live CG or portrait and before it attaches the outgoing bitmap.
+Publishing at that interruption exposes the incoming image, then returns to
+the old image when the overlay is attached. Story retains the last projection
+across budget stops. A newly started activation waits out any additional
+budget slices before advancing, so those host-only slices do not consume
+its initial pose. Already published activations keep their clocks.
+
+The Story surface contract checks the held frame, opaque start overlay, and
+intermediate outgoing pixels. Its `--steps=500`, `--steps=1000`,
+`--steps=3000`, and `--steps=10000` runs exercise different VM splits.
+Graphical captures at the ordinary budget also check the original sky-to-train
+cue and the `00_A001` portrait change from `CA02_05M` to `CA02_04M`.
+In one instrumented headless sky-to-train run, the 718 ms VM slice spent
+561 ms composing the outgoing sprite bitmap and 74 ms loading the incoming
+`EA01E.eri`. The in-process extension now remaps the bounded RGBA8 crop
+using the same lookup tables and premultiplication rounding. Opaque crops
+can use an image blit. The compositor regression checks both tone paths
+against scalar RGBA output.
+
+On the interactive path, eligible cold `Sprite.LoadImage` requests suspend
+the CSX instruction while the existing bounded ERI worker decodes its
+validated payload. The main thread still owns VFS selection, texture creation,
+cache publication, and the script return value. A resource wait retains the
+previous presentation just like a VM budget interruption. Interactive Story
+checks an 8 ms VM work deadline between groups of instructions. Synchronous
+calls and fixed-clock replays retain the synchronous image load path.
+
+Fast-forward bypasses the original story input wait. The return from an
+authored skipped page provides a presentation boundary before the next
+story update starts. An instruction budget stop inside that page continues
+to retain the previously committed picture.
+
+### Authored color flashes
+
+In the opening `sc00_Z000`, the call at CSX image offset `0xBB7766`
+requests `Flush("RED", 500, "")` immediately before the first pain line.
+`CreateRGBImage` fills the flash bitmap with a color packed by the authored
+`RGB` function. The latter calls the integer method `ShiftLeft` to pack
+the red and green channels. In the Windows executable, the integer method
+dispatch at `0x497B30` resolves `ShiftLeft` and `ShiftRight` to
+`0x4983D0` and `0x498470`. These update the receiver and return a signed
+32-bit value, using the x86 five-bit shift count. The missing method
+dispatch previously returned zero for both channels, leaving a black
+bitmap in the otherwise correctly scheduled fade.
+
 ### Same-depth sibling order
 
 The reference executable (SHA-256

@@ -16,11 +16,32 @@ func _run() -> void:
 	_test_scene_and_omissions()
 	_test_bounds_and_budgets()
 	_test_plain_affine()
+	_test_byte_tone()
 	if failures > 0:
 		quit(1)
 		return
 	print("PASS scene-free bitmap compositor: shared paint order, pixels, omissions, limits, and affine DrawImage")
 	quit(0)
+
+
+func _test_byte_tone() -> void:
+	var tone := BitmapCompositor.BitmapTone.new()
+	var source := PackedByteArray()
+	for i in range(256):
+		tone.red.append(255 - i)
+		tone.green.append((i + 109) % 256)
+		tone.blue.append(i ^ 170)
+		tone.alpha.append((i + 1) % 256)
+		source.append_array(PackedByteArray([i, 255 - i, i ^ 85, i]))
+	for flags: int in [0, 2]:
+		tone.flags = flags
+		var crop := Image.create_from_data(256, 1, false, Image.FORMAT_RGBA8, source)
+		var expected := PackedByteArray()
+		for i in range(256):
+			var mapped := tone.quantize(tone.apply(crop.get_pixel(i, 0)))
+			expected.append_array(PackedByteArray([mapped.r8, mapped.g8, mapped.b8, mapped.a8]))
+		tone.remap_bytes(crop)
+		_expect(crop.get_data() == expected, "RGBA8 remap matches the scalar tone including alpha and premultiplication")
 
 
 func _test_same_depth_attachment_order() -> void:
