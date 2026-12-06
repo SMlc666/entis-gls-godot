@@ -131,15 +131,18 @@ func _body_and_back(player: ProjectionProbe, host: Host, window: Host.HostWindow
 
 	await process_frame
 	player.notification(Node.NOTIFICATION_WM_GO_BACK_REQUEST)
+	await process_frame
 	var hardware := InputEventKey.new()
 	hardware.keycode = KEY_BACK
 	hardware.pressed = true
 	root.push_input(hardware, true)
 	expect(filter.get_joy_button_pushed(6) == 1 and not filter.is_joy_button_pushing(6),
-		"Android window Back and same-frame hardware Back produce one released authored Escape edge")
+		"Android window Back and next-frame hardware Back produce one released authored Escape edge")
 	filter.flush_joy_button_pushed()
+	root.propagate_notification(Node.NOTIFICATION_WM_GO_BACK_REQUEST)
+	expect(not host.has_pending_platform_input(), "Two window callbacks across frames still represent one Back")
 
-	await process_frame
+	await create_timer(0.13).timeout
 	player.vm.data_vars.resize(5)
 	player.vm.data_vars[4] = {"value": window}
 	var bottom = VM.StackFrame.new("FixtureParent")
@@ -152,7 +155,7 @@ func _body_and_back(player: ProjectionProbe, host: Host, window: Host.HostWindow
 	player.notification(Node.NOTIFICATION_WM_GO_BACK_REQUEST)
 	expect(not host.has_pending_scoped_input_press() and not host.has_pending_platform_input(),
 		"Modal without an observed binding must not close/navigate through its parent's filter")
-	await process_frame
+	await create_timer(0.13).timeout
 	var modal_filter := Host.HostInputFilter.new(host)
 	modal_filter.input_assignments = {"button:8": [{"device": "keyboard", "key": KEY_ESCAPE}]}
 	modal.authored_input_filter_ref = weakref(modal_filter)

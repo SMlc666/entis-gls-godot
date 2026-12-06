@@ -841,7 +841,10 @@ var _native_touch_scope := -1
 var _native_touch_window := -1
 var _native_touch_modal := -1
 var _native_touch_filter := -1
-var _native_back_frame := -1
+# The stock Android dispatcher can deliver the key and window callbacks
+# on different frames for the same physical Back.
+const NATIVE_SYSTEM_BACK_DUPLICATE_USEC := 100_000
+var _native_back_accepted_usec := -NATIVE_SYSTEM_BACK_DUPLICATE_USEC
 
 
 func _native_input_identity(object: Object) -> int:
@@ -989,10 +992,10 @@ func _dispatch_native_system_back() -> void:
 		return
 	# A backend delivering both a Back key and a window notification must
 	# not close a child and then accidentally cancel its parent.
-	var frame := Engine.get_process_frames()
-	if frame == _native_back_frame:
+	var now := Time.get_ticks_usec()
+	if now - _native_back_accepted_usec < NATIVE_SYSTEM_BACK_DUPLICATE_USEC:
 		return
-	_native_back_frame = frame
+	_native_back_accepted_usec = now
 	if _android_import_screen != null:
 		# The system picker is a separate activity; an idle importer stays
 		# visible, while a running copy has its own transactional cancel.

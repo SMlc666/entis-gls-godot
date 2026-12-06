@@ -29,6 +29,8 @@ godot --headless --path . --export-debug "Android ARM64" /path/to/Entis-Android-
 
 构建脚本可构建多种 ABI，发布预设只选择 `arm64-v8a`；所有 Android 解码使用 GDExtension 中的原生库，不执行 Linux helper。正式签名版本应配置自己的发行密钥并使用 `--export-release`，不要提交私钥或以 debug 签名替代发布签名。项目的公开导出预设排除了原版资源，即使桌面上已执行游戏资源暂存脚本也不应把暂存目录当 APK 交付源。
 
+Android 默认保留系统导航，不启用隐藏系统栏的沉浸模式，避免设备把首次边缘滑动用于唤出系统栏。手游内的返回仍交给当前原版脚本，不模拟侧滑或创建替代菜单。相隔很近的重复系统回调只交付一次。
+
 ## 验收边界
 
 `tests/android_import_smoke.gd` 在隔离目录验证路径协议、拒绝无效选择、按块取消、提交中断后恢复、导入文件逐字节校验和不碰原件/存档。Linux 上运行该测试不代表 Android 提供程序授权已经通过。本版本仍需用该 APK 真机验证：
