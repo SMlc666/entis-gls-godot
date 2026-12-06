@@ -73,3 +73,38 @@ claim, capture the original game on an appropriate Windows locale with known
 font files/versions, compare metrics with the same face and authored cue,
 then verify Linux and Android on those inputs. Missing glyph fallback needs
 its own witness; historical on-screen Android startup is not such a witness.
+
+## Default glyph fallback
+
+Coverage is decided independently for each source codepoint: keep a valid
+glyph from the authored face; on a miss, try the user's fallback (if
+configured), then a usable platform glyph, then **Entis CJK Symbols**.
+An uncovered printable codepoint draws a visible square instead of
+disappearing. The marker is only a raster glyph, not a substituted character
+in CSX, the transcript, or a save. Keep one-em spacing for fullwidth forms
+that had to fall back; an available primary glyph keeps its own advance.
+Whitespace and format controls do not acquire boxes. CPU bitmap readback and
+the drawn label use the same plan as the script's caret; neither reflows it
+with a separate font fallback policy.
+
+The bundled face covers typographical symbols (including fullwidth digits,
+ASCII and Latin-1, CJK punctuation and kana), **not** all Han characters.
+Coverage of Han and other scripts still depends on the selected and platform
+fonts. This is neither a Windows font substitute nor a claim of matching
+glyph outlines on every platform.
+
+The font and the deliberately limited test face are rebuilt using
+`fonttools==4.61.1` from [Noto Sans CJK SC Regular, Sans 2.004](https://github.com/notofonts/noto-cjk/blob/523d033d6cb47f4a80c58a35753646f5c3608a78/Sans/OTF/SimplifiedChinese/NotoSansCJKsc-Regular.otf);
+the builder verifies the exact input hash. Renamed derivatives are
+distributed under the [SIL OFL 1.1](../assets/fonts/OFL.txt);
+[attribution](../assets/fonts/NOTICE.txt) accompanies both.
+
+    python godot_port/tools/build_cjk_fallback_font.py NotoSansCJKsc-Regular.otf godot_port/assets/fonts/EntisCJKSymbols-Regular.otf
+    python godot_port/tools/build_cjk_fallback_font.py --test-primary NotoSansCJKsc-Regular.otf godot_port/tests/fixtures/fonts/EntisCJKCoverageFixture-Regular.otf
+
+The asset-free regression runs both reported sentences with a primary face
+deliberately missing `２０`, `２４`, `，` and `。`. It checks selected
+font RIDs, source indices, advances, partial reveal and CPU pixels, including
+a genuinely uncovered character. The Mesa lane additionally compares the
+same run with actual framebuffer output. This models the reported breakage
+but does not substitute for an Android-device visual check.

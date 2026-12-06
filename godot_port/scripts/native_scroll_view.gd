@@ -11,6 +11,7 @@ var knob_rect := Rect2()
 var vertical := false
 var _transparent_grabber: ImageTexture
 var _transparent_grabber_size := Vector2i.ZERO
+var _touch_pointer_offset := 0.0
 
 
 static func form_size(sprite: Host.HostSprite) -> Vector2:
@@ -47,9 +48,63 @@ static func cancel_drag(slider: Slider) -> void:
 	if not slider.get_meta("native_drag_active", false):
 		return
 	slider.set_meta("native_drag_active", false)
+	if slider.get_meta("native_touch_drag_active", false):
+		slider.set_meta("native_touch_drag_active", false)
+		return
 	if slider.visible:
 		slider.hide()
 		slider.show()
+
+
+## Godot's desktop Slider always recenters its thumb on mouse-down.
+## For touch, keep the grabbed point on the authored thumb stable and
+## sample the same track travel used for painting. A rail tap deliberately
+## jumps to the contact. This uses the engine's one emulated pointer and
+## leaves every desktop wheel, mouse, and keyboard path untouched.
+func handle_touch_input(event: InputEvent, slider: Slider) -> void:
+	if not event is InputEventMouse or event.device != InputEvent.DEVICE_ID_EMULATION:
+		return
+	if event is InputEventMouseButton and event.button_index == MOUSE_BUTTON_LEFT:
+		slider.accept_event()
+		if not event.is_pressed() or event.is_canceled() or not slider.editable:
+			cancel_drag(slider)
+			return
+		slider.set_meta("native_drag_active", true)
+		slider.set_meta("native_touch_drag_active", true)
+		var center := slider.size * 0.5
+		var ratio := slider.ratio
+		if vertical:
+			center.y = _transparent_grabber_size.y * 0.5 + maxf(0.0, slider.size.y - _transparent_grabber_size.y) * (1.0 - ratio)
+		else:
+			center.x = _transparent_grabber_size.x * 0.5 + maxf(0.0, slider.size.x - _transparent_grabber_size.x) * ratio
+		# The view may keep its last published bitmap during a cooperative
+		# batch. Compute the current grasp point from the shared Range
+		# and travel, not last frame's rounded physical thumb center.
+		_touch_pointer_offset = 0.0
+		var thumb_size := knob_rect.size
+		var thumb := Rect2((slider.position + center - thumb_size * 0.5).round() - slider.position, thumb_size)
+		var at: Vector2 = event.position
+		if thumb.has_point(at):
+			_touch_pointer_offset = at.y - center.y if vertical else at.x - center.x
+			return
+		_set_touch_position(slider, at)
+	elif event is InputEventMouseMotion:
+		slider.accept_event()
+		if slider.editable and slider.get_meta("native_touch_drag_active", false):
+			_set_touch_position(slider, event.position)
+
+
+func _set_touch_position(slider: Slider, local: Vector2) -> void:
+	var diameter := _transparent_grabber_size.y if vertical else _transparent_grabber_size.x
+	var track_length := slider.size.y if vertical else slider.size.x
+	var travel := track_length - diameter
+	if travel <= 0.0 or not local.is_finite():
+		return
+	var coordinate := local.y if vertical else local.x
+	var ratio := clampf((coordinate - _touch_pointer_offset - float(diameter) * 0.5) / travel, 0.0, 1.0)
+	# Direction is expressed in authored rail coordinates; the existing
+	# slider-value adapter maps VSlider's inverted value back to the Host.
+	slider.value = lerpf(slider.min_value, slider.max_value, 1.0 - ratio if vertical else ratio)
 
 
 func apply(slider: Slider, sprite: Host.HostSprite, input_allowed: bool, pointer_input: bool, retiring: bool) -> void:

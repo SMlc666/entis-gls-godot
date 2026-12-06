@@ -2586,6 +2586,26 @@ func native_ui_host_window() -> CsxHostClass.HostWindow:
 	return data_vars[4].get("value", null) as CsxHostClass.HostWindow if data_vars.size() > 4 else null
 
 
+## The message hide command waits for ordinary authored input in a nested
+## TestHitret. That same routine is also used for unrelated scene waits.
+func native_dialogue_restore_wait() -> StackFrame:
+	if is_synchronous_call or front_native_modal_frame() != null:
+		return null
+	for index in range(call_stack.size() - 1, 0, -1):
+		var wait := call_stack[index]
+		if wait.name != "TestHitret":
+			continue
+		var owner := call_stack[index - 1]
+		var receiver := owner.this_obj as CsxInstance
+		if owner.name != "AdvScreen::hitret" or receiver == null or owner.get_local("isShow") != -1:
+			return null
+		var message := receiver.get_field("msgFrame") as CsxInstance
+		if message != null and message.type_name == "MessageFrame" and message.get_field("isShow") == 0:
+			return wait
+		return null
+	return null
+
+
 func _consume_scoped_ui_filter_press(window: CsxHostClass.HostWindow, index: int, filter: CsxHostClass.HostInputFilter) -> bool:
 	if host == null or not host.has_pending_scoped_input_press() or call_stack.is_empty() or is_synchronous_call:
 		return false
