@@ -19,6 +19,8 @@ protected:
         ClassDB::bind_method(D_METHOD("queue_read", "epoch", "seek_frame", "qualified_initializers",
             "max_frames"), &YzkMeiPcmReader::queue_read);
         ClassDB::bind_method(D_METHOD("poll", "request"), &YzkMeiPcmReader::poll);
+        ClassDB::bind_method(D_METHOD("pack_pcm16_stereo", "pcm", "channels"),
+            &YzkMeiPcmReader::pack_pcm16_stereo);
         ClassDB::bind_method(D_METHOD("cancel"), &YzkMeiPcmReader::cancel);
         ClassDB::bind_method(D_METHOD("is_idle"), &YzkMeiPcmReader::is_idle);
     }
@@ -35,6 +37,7 @@ public:
         return static_cast<int64_t>(worker_->submit(kPcmNativeBudget,
             [state = native_, path = std::string(utf8.get_data(), static_cast<std::size_t>(utf8.length()))]
             (const auto &cancel) {
+                const media::CodecLaneScope lane;
                 return state->open(path, cancel);
             }));
     } catch (...) {
@@ -51,6 +54,7 @@ public:
         worker_ = std::make_unique<PcmPumpWorker>(kPcmNativeBudget);
         return static_cast<int64_t>(worker_->submit(kPcmNativeBudget,
             [state = native_, source = std::move(source)](const auto &cancel) {
+                const media::CodecLaneScope lane;
                 return state->open_shared(source, cancel);
             }));
     } catch (...) {
@@ -67,6 +71,7 @@ public:
             [state = native_, epoch = static_cast<uint64_t>(epoch), seek_frame, qualified,
              frames = static_cast<std::size_t>(max_frames)]
             (const auto &cancel) {
+                const media::CodecLaneScope lane;
                 return state->next(epoch, seek_frame, qualified, frames, cancel);
             }));
     } catch (...) {
@@ -121,6 +126,36 @@ public:
         result["status"] = "error";
         result["error"] = "Unknown experimental PCM error.";
         return result;
+    }
+
+    // Main-thread sink conversion only. It does not queue worker work,
+    // change the accepted PCM bytes, or own any packet/ring lifetime.
+    PackedVector2Array pack_pcm16_stereo(const PackedByteArray &pcm, int64_t channels) const {
+        PackedVector2Array output;
+        const auto source = bytes(pcm);
+        if (channels != 1 && channels != 2)
+            return output;
+        const auto stride = static_cast<std::size_t>(channels) * 2;
+        if (!source.data || source.size == 0 || source.size % stride != 0
+            || source.size / stride > kPacketFrameLimit)
+            return output;
+        const auto frames = source.size / stride;
+        if (output.resize(static_cast<int64_t>(frames)) != OK)
+            return {};
+        auto *destination = output.ptrw();
+        if (!destination)
+            return {};
+        const auto sample = [](const uint8_t *p) {
+            const int word = static_cast<int>(p[0]) + static_cast<int>(p[1]) * 256;
+            const int value = word < 0x8000 ? word : word - 0x10000;
+            return static_cast<real_t>(value) / static_cast<real_t>(32768);
+        };
+        const uint8_t *cursor = source.data;
+        for (std::size_t i = 0; i < frames; ++i, cursor += stride) {
+            const auto left = sample(cursor);
+            destination[i] = Vector2(left, channels == 2 ? sample(cursor + 2) : left);
+        }
+        return output;
     }
 
     void cancel() {

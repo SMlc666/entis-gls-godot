@@ -78,7 +78,7 @@ func configure(player: AudioStreamPlayer, epoch: int, rate: int, channels_count:
 	return true
 
 
-func submit_s16le(epoch: int, start_frame: int, pcm: PackedByteArray) -> int:
+func submit_s16le(epoch: int, start_frame: int, pcm: PackedByteArray, pack := Callable()) -> int:
 	if epoch != generation or state in [State.CLOSED, State.ENDED]:
 		return Submit.STALE
 	if state == State.FAILED or _playback == null:
@@ -94,14 +94,22 @@ func submit_s16le(epoch: int, start_frame: int, pcm: PackedByteArray) -> int:
 		return Submit.FAILED
 	if _playback.get_frames_available() < count:
 		return Submit.BACK_PRESSURE
+	# Pack only after admission. No extra float packet survives backpressure,
+	# and the raw packet remains the independent sample-clock witness.
 	var numbers := PackedVector2Array()
-	if numbers.resize(count) != OK:
-		_set_failure("Could not allocate a bounded audio upload")
-		return Submit.FAILED
-	for i in range(count):
-		var left := float(pcm.decode_s16(i * stride)) / 32768.0
-		var right := float(pcm.decode_s16(i * stride + 2)) / 32768.0 if channels == 2 else left
-		numbers[i] = Vector2(left, right)
+	if pack.is_valid():
+		numbers = pack.call(pcm, channels)
+		if numbers.size() != count:
+			_set_failure("Native pack could not stage a complete audio upload")
+			return Submit.FAILED
+	else:
+		if numbers.resize(count) != OK:
+			_set_failure("Could not allocate a bounded audio upload")
+			return Submit.FAILED
+		for i in range(count):
+			var left := float(pcm.decode_s16(i * stride)) / 32768.0
+			var right := float(pcm.decode_s16(i * stride + 2)) / 32768.0 if channels == 2 else left
+			numbers[i] = Vector2(left, right)
 	if not _playback.push_buffer(numbers):
 		return Submit.BACK_PRESSURE
 	submitted_until += count

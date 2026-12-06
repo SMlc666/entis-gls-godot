@@ -3,9 +3,63 @@
 
 #include <cstring>
 #include <new>
+#include <utility>
 #include <vector>
 
 namespace yzk::codec {
+namespace {
+
+// floor((center + floor((a+b)/2))/2) == floor((2*center+a+b)/4).
+// Do not use rounded-up averages (the independent MEI filter uses those).
+std::uint8_t sprite_filter(unsigned a, unsigned center, unsigned b) noexcept {
+    return static_cast<std::uint8_t>((a + 2 * center + b) >> 2);
+}
+
+constexpr std::size_t channels = 4;
+
+void horizontal_row(const std::uint8_t *input, std::uint8_t *output,
+    std::size_t stride) noexcept {
+    if (stride <= 2 * channels) {
+        std::memcpy(output, input, stride);
+        return;
+    }
+    std::memcpy(output, input, channels);
+    std::memcpy(output + stride - channels, input + stride - channels, channels);
+    for (std::size_t i = channels; i < stride - channels; ++i)
+        output[i] = sprite_filter(input[i - channels], input[i], input[i + channels]);
+}
+
+void shading_pass(std::uint8_t *image, std::size_t stride, std::size_t height,
+    std::uint8_t *rows) noexcept {
+    if (height <= 2) {
+        // Neither row needs the vertical stencil.
+        for (std::size_t y = 0; y < height; ++y, image += stride) {
+            horizontal_row(image, rows, stride);
+            std::memcpy(image, rows, stride);
+        }
+        return;
+    }
+
+    auto *above = rows;
+    auto *middle = rows + stride;
+    auto *below = rows + 2 * stride;
+    horizontal_row(image, above, stride);
+    horizontal_row(image + stride, middle, stride);
+    std::memcpy(image, above, stride);
+    image += stride;
+    for (std::size_t y = 1; y < height - 1; ++y, image += stride) {
+        // Read a row before replacing its predecessor. The ring retains all
+        // horizontally filtered inputs, including for the overwritten row.
+        horizontal_row(image + stride, below, stride);
+        for (std::size_t i = 0; i < stride; ++i)
+            image[i] = sprite_filter(above[i], middle[i], below[i]);
+        std::swap(above, middle);
+        std::swap(middle, below);
+    }
+    std::memcpy(image, middle, stride);
+}
+
+} // namespace
 
 Status build_shading_levels(ByteView rgba,
     std::int64_t width, std::int64_t height, ShadingSink sink, void *state) noexcept
@@ -15,46 +69,32 @@ try {
         || width * height > 33554432 || rgba.size != static_cast<std::size_t>(width * height * 4))
         return {ErrorCode::invalid_input, "Shading dimensions, input bytes, or output sink are invalid."};
 
-    const std::size_t w = static_cast<std::size_t>(width);
-    const std::size_t h = static_cast<std::size_t>(height);
-    std::vector<std::uint8_t> current(rgba.size);
-    std::memcpy(current.data(), rgba.data, current.size());
-    if (!sink(state, rgba.data, current.size()))
-        return {ErrorCode::sink_rejected, "Shading output sink rejected a level."};
-
-    // Keep integer rounds, edge handling and separate allocations exactly as
-    // the pre-extraction scalar path. Buffer reuse/SIMD is deliberately not part of extraction.
-    auto average = [](std::uint8_t a, std::uint8_t b) -> std::uint8_t {
-        return static_cast<std::uint8_t>((static_cast<unsigned>(a) + static_cast<unsigned>(b)) >> 1);
-    };
-    for (int level = 0; level < 4; ++level) {
-        for (int pass = 0; pass < 16; ++pass) {
-            std::vector<std::uint8_t> horizontal(current.size());
-            std::memcpy(horizontal.data(), current.data(), current.size());
-            if (w > 2) {
-                for (std::size_t y = 0; y < h; ++y) {
-                    for (std::size_t x = 1; x + 1 < w; ++x) {
-                        const std::size_t p = (y * w + x) * 4;
-                        for (std::size_t c = 0; c < 4; ++c)
-                            horizontal[p + c] = average(current[p + c], average(current[p - 4 + c], current[p + 4 + c]));
-                    }
-                }
-            }
-            std::vector<std::uint8_t> vertical(horizontal.size());
-            std::memcpy(vertical.data(), horizontal.data(), horizontal.size());
-            if (h > 2) {
-                for (std::size_t y = 1; y + 1 < h; ++y) {
-                    for (std::size_t x = 0; x < w; ++x) {
-                        const std::size_t p = (y * w + x) * 4;
-                        for (std::size_t c = 0; c < 4; ++c)
-                            vertical[p + c] = average(horizontal[p + c], average(horizontal[p - w * 4 + c], horizontal[p + w * 4 + c]));
-                    }
-                }
-            }
-            current.swap(vertical);
+    const auto sink_error = Status{ErrorCode::sink_rejected, "Shading output sink rejected a level."};
+    if (width <= 2 && height <= 2) {
+        // Neither stencil can affect the image. Preserve the initial source
+        // snapshot without allocating a working image or a row buffer.
+        std::uint8_t current[2 * 2 * channels];
+        std::memcpy(current, rgba.data, rgba.size);
+        if (!sink(state, rgba.data, rgba.size))
+            return sink_error;
+        for (int level = 0; level < 4; ++level) {
+            if (!sink(state, current, rgba.size))
+                return sink_error;
         }
+        return {};
+    }
+
+    const auto stride = static_cast<std::size_t>(width) * channels;
+    const auto rows = static_cast<std::size_t>(height);
+    std::vector<std::uint8_t> current(rgba.data, rgba.data + rgba.size);
+    if (!sink(state, rgba.data, rgba.size))
+        return sink_error;
+    std::vector<std::uint8_t> horizontal(stride * (rows <= 2 ? 1 : 3));
+    for (int level = 0; level < 4; ++level) {
+        for (int pass = 0; pass < 16; ++pass)
+            shading_pass(current.data(), stride, rows, horizontal.data());
         if (!sink(state, current.data(), current.size()))
-            return {ErrorCode::sink_rejected, "Shading output sink rejected a level."};
+            return sink_error;
     }
     return {};
 } catch (const std::bad_alloc &) {

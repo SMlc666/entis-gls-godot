@@ -22,10 +22,15 @@ public:
 
     yzk::media::DecodedPicture decode(std::size_t index, const yzk::media::Bytes &previous,
                                        const yzk::media::Bytes &next, uint32_t flags) const override {
+        return decode_with_tiles(index, previous, next, flags, {});
+    }
+
+    yzk::media::DecodedPicture decode_with_tiles(std::size_t index, const yzk::media::Bytes &previous,
+        const yzk::media::Bytes &next, uint32_t flags, codec::MeiTileExecutor executor) const {
         const auto &frame = records_.at(index);
         auto decoded = codec::decode_mei_frame(
             {bytes_ + frame.offset, frame.payload_size}, width_, height_, frame,
-            {previous.data(), previous.size()}, {next.data(), next.size()}, flags);
+            {previous.data(), previous.size()}, {next.data(), next.size()}, flags, executor);
         if (!decoded)
             return {{}, {}, decoded.status.message()};
         return {std::move(decoded.value.rgba), std::move(decoded.value.reference_rgba), {}};
