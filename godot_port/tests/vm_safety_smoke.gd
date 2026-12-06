@@ -164,6 +164,15 @@ func _run() -> void:
 	var overflowing_ref := VmClass.CsxRef.new(bounded_array, 65536)
 	vm._dispatch_int_method(overflowing_ref, 1, "SetBit", [0])
 	_check(not vm.last_error.is_empty() and bounded_array.is_empty(), "integer mutators must report refused oversized writes", failures)
+	vm.last_error = ""
+	var shift_target: Array = [255]
+	var shift_ref := VmClass.CsxRef.new(shift_target, 0)
+	var shifted_red: int = vm._dispatch_int_method(shift_ref, 255, "ShiftLeft", [16])
+	_check(shifted_red == 0xff0000 and shift_target[0] == shifted_red, "ShiftLeft must return and write the packed red channel", failures)
+	_check(vm._dispatch_int_method(shift_ref, 1, "ShiftLeft", [63]) == -2147483648, "ShiftLeft must wrap to a signed dword and mask its count", failures)
+	_check(vm._dispatch_int_method(shift_ref, 0x80000000, "ShiftRight", [31]) == -1 and shift_target[0] == -1, "ShiftRight must sign-extend and write the receiver", failures)
+	vm._dispatch_int_method(overflowing_ref, 1, "ShiftLeft", [1])
+	_check(not vm.last_error.is_empty() and bounded_array.is_empty(), "ShiftLeft must honor the VM reference bounds", failures)
 	vm = VmClass.new()
 	var bounded_append: Array = []
 	bounded_append.resize(65536)

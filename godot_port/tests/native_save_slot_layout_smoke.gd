@@ -32,8 +32,11 @@ func _exercise(game: String) -> String:
 	var hover_error := await _verify_card_hover(slot)
 	if not hover_error.is_empty():
 		return "Save " + hover_error
-	if not _activate(slot.find_form_item("ID_SELECT")):
+	var save_button := slot.find_form_item("ID_SELECT")
+	if not _activate(save_button):
 		return "authored slot not interactive"
+	if save_button.is_button_checked() or save_button.btn_state == "pushed":
+		return "saving a slot must not leave its momentary card selected"
 	var save_path: String = player.host.get_save_path("Save001.dat")
 	if not await _wait(func() -> bool: return FileAccess.file_exists(save_path), 450):
 		return "click did not persist the slot in the isolated directory"
@@ -53,6 +56,9 @@ func _exercise(game: String) -> String:
 	hover_error = await _verify_card_hover(slot)
 	if not hover_error.is_empty():
 		return "Load " + hover_error
+	var load_button := slot.find_form_item("ID_SELECT")
+	if load_button.is_button_checked() or load_button.btn_state == "pushed":
+		return "a saved slot must not retain a selected card background"
 	var badge := slot.find_form_item("ID_NEW")
 	var number := slot.find_form_item("ID_NUMBER")
 	var date := slot.find_form_item("ID_DATE")
@@ -129,11 +135,8 @@ func _verify_card_hover(card: Host.HostSprite) -> String:
 	root.push_input(motion, true)
 	await process_frame
 	var chosen := button.texture_hover
-	if chosen == null or chosen != face.btn_normal_tex:
-		return "pointer hover replaces the translucent authored card art"
-	var source := chosen.get_image()
-	if source == null or source.get_pixel(20, 45).a > 0.80 or source.get_pixel(20, 45).a < 0.60:
-		return "pointer hover must preserve the original approximately 70% alpha"
+	if chosen == null or chosen != face.btn_focus_tex or chosen == face.btn_normal_tex:
+		return "pointer hover must select the distinct authored focus artwork"
 	if not _is_interactive(button):
 		return "pointer hover must retain slot clickability"
 	return ""

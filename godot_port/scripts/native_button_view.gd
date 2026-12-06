@@ -23,9 +23,7 @@ static func apply(view: TextureButton, sprite: Host.HostSprite, input_allowed: b
 	var eligible := input_allowed and not authored_disabled and sprite.transparency < 256
 	var has_focus := (sprite.has_window_focus and not pointer_input) or sprite.btn_state == "focus"
 	view.texture_normal = hover if eligible and has_focus else base
-	# Godot's passive pointer hover must not replace the translucent form
-	# backplate with an opaque focus frame. Retain native keyboard/click art.
-	view.texture_hover = base if bool(sprite.fields.get("form_button_backplate", false)) else hover
+	view.texture_hover = hover
 	view.texture_pressed = active
 	view.texture_disabled = disabled_art if authored_disabled else base
 	view.disabled = not eligible

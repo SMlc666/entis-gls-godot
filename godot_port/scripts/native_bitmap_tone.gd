@@ -60,6 +60,12 @@ func can_remap_bytes() -> bool:
 
 func remap_bytes(crop: Image) -> void:
 	var bytes := crop.get_data()
+	if ClassDB.class_exists("YzkCodec") and ClassDB.class_has_method("YzkCodec", "remap_rgba8"):
+		var codec: RefCounted = ClassDB.instantiate("YzkCodec")
+		var mapped: PackedByteArray = codec.call("remap_rgba8", bytes, red, green, blue, alpha, (flags & 2) != 0)
+		if mapped.size() == bytes.size():
+			crop.set_data(crop.get_width(), crop.get_height(), false, Image.FORMAT_RGBA8, mapped)
+			return
 	if (flags & 2) == 0:
 		for i in range(0, bytes.size(), 4):
 			bytes[i] = red[bytes[i]]

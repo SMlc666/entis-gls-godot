@@ -341,6 +341,9 @@ protected:
     static void _bind_methods();
 
 public:
+    PackedByteArray remap_rgba8(const PackedByteArray &rgba, const PackedByteArray &red,
+        const PackedByteArray &green, const PackedByteArray &blue, const PackedByteArray &alpha,
+        bool premultiply) const;
     Dictionary decode_erisan(const PackedByteArray &input, int64_t expected_size) const;
     Dictionary encode_native_context(const PackedByteArray &input) const;
     Dictionary decode_native_context(const PackedByteArray &input, int64_t expected_size) const;
@@ -387,6 +390,8 @@ Dictionary YzkCodec::get_process_media_budget() const {
 }
 
 void YzkCodec::_bind_methods() {
+    ClassDB::bind_method(D_METHOD("remap_rgba8", "rgba", "red", "green", "blue", "alpha", "premultiply"),
+        &YzkCodec::remap_rgba8);
     ClassDB::bind_method(D_METHOD("get_process_media_budget"), &YzkCodec::get_process_media_budget);
     ClassDB::bind_method(D_METHOD("decode_erisan", "input", "expected_size"), &YzkCodec::decode_erisan);
     ClassDB::bind_method(D_METHOD("encode_native_context", "input"), &YzkCodec::encode_native_context);
@@ -411,6 +416,42 @@ void YzkCodec::_bind_methods() {
     ClassDB::bind_method(D_METHOD("mei_background_idle"), &YzkCodec::mei_background_idle);
     ClassDB::bind_method(D_METHOD("build_shading_levels", "rgba", "width", "height"), &YzkCodec::build_shading_levels);
     ClassDB::bind_method(D_METHOD("begin_shading_levels", "width", "height"), &YzkCodec::begin_shading_levels);
+}
+
+PackedByteArray YzkCodec::remap_rgba8(const PackedByteArray &rgba, const PackedByteArray &red,
+        const PackedByteArray &green, const PackedByteArray &blue, const PackedByteArray &alpha,
+        bool premultiply) const {
+    const auto size = static_cast<std::size_t>(rgba.size());
+    if (size == 0 || size % 4 != 0 || size > kMaxCodecOutputBytes
+        || red.size() != 256 || green.size() != 256 || blue.size() != 256 || alpha.size() != 256)
+        return {};
+
+    PackedByteArray result;
+    if (result.resize(rgba.size()) != godot::OK)
+        return {};
+    auto *output = result.ptrw();
+    if (!output)
+        return {};
+
+    const auto *source = rgba.ptr();
+    const auto *r = red.ptr();
+    const auto *g = green.ptr();
+    const auto *b = blue.ptr();
+    const auto *a = alpha.ptr();
+    for (std::size_t i = 0; i < size; i += 4) {
+        const unsigned opacity = a[source[i + 3]];
+        if (premultiply && opacity != 255) {
+            output[i] = (r[source[i]] * opacity + 127) / 255;
+            output[i + 1] = (g[source[i + 1]] * opacity + 127) / 255;
+            output[i + 2] = (b[source[i + 2]] * opacity + 127) / 255;
+        } else {
+            output[i] = r[source[i]];
+            output[i + 1] = g[source[i + 1]];
+            output[i + 2] = b[source[i + 2]];
+        }
+        output[i + 3] = opacity;
+    }
+    return result;
 }
 
 Dictionary YzkCodec::get_mei_index_stats() const try {

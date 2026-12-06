@@ -2012,10 +2012,10 @@ class HostSprite extends RefCounted:
 			style.merge(message_style, true) # explicit live CSX overrides win
 		return NativeTextStyle.apply_message_overrides(style, _decode_current_message()) if is_message_sprite else style
 
-	func load_image(p_filename: String) -> int:
+	func load_image(p_filename: String, prepared: Dictionary = {}) -> int:
 		filename = p_filename
 		if host != null:
-			var res := host.load_image(p_filename, archive_hint)
+			var res := host.load_image(p_filename, archive_hint) if prepared.is_empty() else host._load_image_internal(p_filename, archive_hint, prepared)
 			if res.get("ok", false):
 				image = res["image"]
 				texture = res["texture"]
@@ -2978,7 +2978,11 @@ class HostSprite extends RefCounted:
 				for offset in range(3, pixels.size(), 4):
 					pixels[offset] = (int(pixels[offset]) * (256 - draw_transparency) + 128) >> 8
 				source_view.set_data(scaled_size.x, scaled_size.y, false, Image.FORMAT_RGBA8, pixels)
-			image.blend_rect(source_view, Rect2i(Vector2i.ZERO, scaled_size), draw_origin)
+			var source_extent := Rect2i(Vector2i.ZERO, scaled_size)
+			if draw_transparency == 0 and source_view.get_format() == image.get_format() and source_view.detect_alpha() == Image.ALPHA_NONE:
+				image.blit_rect(source_view, source_extent, draw_origin)
+			else:
+				image.blend_rect(source_view, source_extent, draw_origin)
 			texture = ImageTexture.create_from_image(image)
 			return 1
 		return 0
@@ -3851,7 +3855,7 @@ func poll_advance_button(key: int, during_activation: bool, window_id: int = -1,
 	return 1 if pushed else 0
 
 
-func advance_sprite_animations(delta: float) -> void:
+func advance_sprite_animations(delta: float, presented_activations: Variant = null) -> void:
 	for sprite_id in active_messages.keys():
 		var sprite := active_messages[sprite_id].get_ref() as HostSprite
 		if sprite == null:
@@ -3862,7 +3866,9 @@ func advance_sprite_animations(delta: float) -> void:
 		var sprite := active_sprites[sprite_id].get_ref() as HostSprite
 		if sprite == null:
 			active_sprites.erase(sprite_id)
-		else:
+		elif presented_activations == null or presented_activations.get(sprite_id, -1) == sprite.activation_generation:
+			# An activation begun in a suspended bytecode batch must first
+			# reach the renderer at its authored start pose.
 			sprite.advance_activation(delta * 1000.0)
 	for sprite_id in active_animated_sprites.keys():
 		var sprite := active_animated_sprites[sprite_id].get_ref() as HostSprite
@@ -4454,6 +4460,25 @@ func _prepare_form_image_batch(sources: PackedStringArray, archive_hint: String)
 
 func load_image(filename: String, archive_hint: String = "") -> Dictionary:
 	return _load_image_internal(filename, archive_hint, {})
+
+
+func prepare_cold_sprite_image(filename: String, archive_hint: String) -> FormImageDecodeBatch.Candidate:
+	if filename.is_empty() or filename.get_extension().to_lower() == "dat":
+		return null
+	var norm := _normalize_vfs_path(filename)
+	if not norm.ends_with(".eri"):
+		norm += ".eri"
+	var matches := _archive_vfs.lookup(norm, archive_hint)
+	if matches.is_empty():
+		return null
+	var entry := matches[0]
+	var key := _vfs_cache_key(entry)
+	var reader := entry.get("reader") as NoaArchiveReader
+	if image_cache.has(key) or reader == null:
+		return null
+	var cap := FormImageDecodeBatch.MAX_ENTRY_BYTES
+	var stored := reader.read_stored_entry(int(entry.get("index", -1)), cap, cap)
+	return FormImageDecodeBatch.Candidate.new(key, stored) if stored.get("ok", false) else null
 
 
 func _load_image_internal(filename: String, archive_hint: String, prepared: Dictionary) -> Dictionary:
