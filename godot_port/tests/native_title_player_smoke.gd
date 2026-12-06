@@ -168,7 +168,15 @@ func _run() -> void:
 	player._sync_host_sprite(effect_sprite, player.host_window_canvas, {}, false)
 	effect_material = effect_texture.material as ShaderMaterial
 	if not _require(effect_material != null and effect_material.get_shader_parameter("effect_mode") == 8, "ShadingOff must reach the native shader renderer"): return
-	if not _require(effect_material.get_shader_parameter("shading_levels_ready") == true, "ShadingOff must build and bind all five native filtered image levels"): return
+	# A new HostSprite is hidden by default. The renderer deliberately
+	# allocates no Shading levels for an invisible surface.
+	if not _require(not effect_texture.is_visible_in_tree() and not effect_material.get_shader_parameter("shading_levels_ready")
+		and not effect_texture.has_meta("native_shading_reservation") and not effect_texture.has_meta("native_shading_retry"),
+		"Hidden ShadingOff must not allocate, bind or retry filter levels"): return
+	effect_sprite.is_visible = true
+	player._sync_host_sprite(effect_sprite, player.host_window_canvas, {}, false)
+	if not _require(effect_texture.is_visible_in_tree() and effect_material.get_shader_parameter("shading_levels_ready") == true,
+		"Visible ShadingOff must build and bind all five native filtered image levels"): return
 	var shading_levels: Array = effect_texture.get_meta("native_shading_levels", [])
 	if not _require(shading_levels.size() == 5, "ShadingOff must cache source and four native 4:2:1 filter levels"): return
 	var cached_second_level: Texture2D = shading_levels[1]
@@ -178,6 +186,13 @@ func _run() -> void:
 	if not _require(effect_sprite.set_effect_parameter(shading_effect) == 0, "Native ShadingLight parameters must be accepted"): return
 	player._sync_host_sprite(effect_sprite, player.host_window_canvas, {}, false)
 	if not _require(effect_material.get_shader_parameter("effect_mode") == 9 and effect_material.get_shader_parameter("shading_levels_ready") == true and effect_texture.get_meta("native_shading_levels")[1] == cached_second_level, "ShadingLight must reuse the native filtered levels"): return
+	# Closing the visibility gate is also a resource-lifetime transition.
+	effect_sprite.is_visible = false
+	player._sync_host_sprite(effect_sprite, player.host_window_canvas, {}, false)
+	if not _require(not effect_material.get_shader_parameter("shading_levels_ready")
+		and not effect_texture.has_meta("native_shading_levels") and not effect_texture.has_meta("native_shading_reservation"),
+		"Hiding ShadingLight must unbind levels and release the media-budget reservation"): return
+	print("PASS title Shading visibility gate: hidden=0 visible=5 hidden=0; ShadingLight reuses the same levels")
 	var tile_sprite := CsxHostClass.HostSprite.new(9002, player.host)
 	var original_tile_texture: Texture2D = start_sprite.btn_normal_tex if start_sprite.btn_normal_tex != null else start_sprite.texture
 	if not _require(original_tile_texture != null, "TileImage validation must use a texture loaded from the original game resources"): return
