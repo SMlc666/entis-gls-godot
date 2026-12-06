@@ -1,6 +1,8 @@
 extends SceneTree
 
+const VM = preload("res://scripts/csx_vm.gd")
 const AdvPlayerScript = preload("res://scripts/adv_player.gd")
+const TONE_SHADER: Shader = preload("res://shaders/native_tone.gdshader")
 const CsxHostClass = preload("res://scripts/csx_host.gd")
 const RGB_TOLERANCE := 0.01
 const ALPHA_TOLERANCE := 0.006
@@ -17,7 +19,6 @@ var effect_texture_rect: TextureRect
 var shade_source: ImageTexture
 var tone_filter: RefCounted
 var tone_lut_material: ShaderMaterial
-var tone_source_instance: Node
 var shutdown_started := false
 
 func _initialize() -> void:
@@ -26,8 +27,7 @@ func _initialize() -> void:
 
 func _run() -> void:
 	print("tone pixel renderer method: ", RenderingServer.get_current_rendering_method())
-	tone_source_instance = AdvPlayerScript.new()
-	var shader_source: String = tone_source_instance.get_script().get_script_constant_map()["TONE_SHADER_CODE"]
+	var shader_source: String = TONE_SHADER.code
 	var shader := Shader.new()
 	# Disable framebuffer blending so readback exposes fragment output RGBA directly.
 	shader.code = shader_source.replace("shader_type canvas_item;", "shader_type canvas_item;\nrender_mode blend_disabled;")
@@ -135,6 +135,8 @@ func _run() -> void:
 
 	if not await _test_host_tone_filter():
 		return
+	if not await _test_production_cg_and_effects():
+		return
 	if not await _test_host_shading():
 		return
 
@@ -152,7 +154,7 @@ func _test_host_tone_filter() -> bool:
 		_fail("HostToneFilter failed to generate its production LUT")
 		return false
 	var tone_shader := Shader.new()
-	tone_shader.code = tone_source_instance.get_script().get_script_constant_map()["TONE_SHADER_CODE"].replace("shader_type canvas_item;", "shader_type canvas_item;\nrender_mode blend_disabled;")
+	tone_shader.code = TONE_SHADER.code.replace("shader_type canvas_item;", "shader_type canvas_item;\nrender_mode blend_disabled;")
 	tone_lut_material = ShaderMaterial.new()
 	tone_lut_material.shader = tone_shader
 	tone_lut_material.set_shader_parameter("use_tone_lut", true)
@@ -187,6 +189,99 @@ func _test_host_tone_filter() -> bool:
 	tone_filter.tone_texture = null
 	tone_filter = null
 	return passed
+
+
+func _test_production_cg_and_effects() -> bool:
+	polygon.hide()
+	fixture_player = AdvPlayerScript.new()
+	fixture_player.vm = VM.new()
+	fixture_player.host_window_canvas = Control.new()
+	fixture_player.host_window_canvas.texture_filter = CanvasItem.TEXTURE_FILTER_NEAREST
+	viewport.add_child(fixture_player.host_window_canvas)
+	fixture_player.bg_rect = TextureRect.new()
+	fixture_player.host_window_canvas.add_child(fixture_player.bg_rect)
+	fixture_player._setup_tone_shader()
+	fixture_player._on_tone_filter_updated("NEGATIVE")
+	var cg := CsxHostClass.HostSprite.new(139, null)
+	var art := Image.create(2, 1, false, Image.FORMAT_RGBA8)
+	art.set_pixel(0, 0, Color8(204, 102, 51))
+	art.set_pixel(1, 0, Color8(64, 128, 192))
+	cg.image = art
+	cg.texture = ImageTexture.create_from_image(art)
+	cg.is_visible = true
+	cg.size = Vector2i(2, 1)
+	cg.alpha_texture = mask_texture
+	cg.alpha_range = 1
+	cg.blending = 128
+	var adv := VM.CsxInstance.new("ADV")
+	adv.set_field("sprCg", cg)
+	fixture_player.vm.globals_by_name["adv"] = adv
+	fixture_player._sync_host_sprite(cg, fixture_player.host_window_canvas, {}, false)
+	var item: Control = fixture_player.host_sprite_controls[cg.get_instance_id()]
+	var cg_view := item.get_node("NativeTexture") as TextureRect
+	var tone_view_material := cg_view.material as ShaderMaterial
+	var half := 128.0 / 255.0
+	if tone_view_material == null or tone_view_material.shader != TONE_SHADER or tone_view_material == fixture_player.tone_material:
+		_fail("CG uses a separate material with the shared production Tone shader")
+		return false
+	if not await _check_live_pixel(Color(51.0 / 255.0 * half, 153.0 / 255.0 * half,
+		204.0 / 255.0 * half, half), "host CG: Tone + leaf mask"):
+		return false
+
+	cg.fields["effect_type"] = "TileImage"
+	cg.fields["effect_size"] = Vector2i(4, 1)
+	cg.fields["effect_scroll"] = Vector2i(1, 0)
+	fixture_player._sync_host_sprite(cg, fixture_player.host_window_canvas, {}, false)
+	if cg_view.material != tone_view_material or not await _check_live_pixel(Color(191.0 / 255.0 * half,
+		127.0 / 255.0 * half, 63.0 / 255.0 * half, half), "host CG: TileImage + Tone + leaf mask"):
+		_fail("CG tile composition did not preserve the shared Tone material")
+		return false
+	cg.alpha_texture = null
+	fixture_player._sync_host_sprite(cg, fixture_player.host_window_canvas, {}, false)
+	if not await _check_live_pixel(Color8(191, 127, 63), "host CG: removed mask, retained TileImage + Tone"):
+		return false
+
+	# Two simultaneous effect sprites use one shader program, but changing
+	# the second sprite's parameters must not change the first one's pixels.
+	cg.fields["effect_type"] = "FilterLight"
+	cg.blending = 32
+	var second := CsxHostClass.HostSprite.new(141, null)
+	second.texture = cg.texture
+	second.size = cg.size
+	second.position = Vector2i(10, 0)
+	second.is_visible = true
+	second.fields["effect_type"] = "FilterDark"
+	second.blending = 192
+	fixture_player._sync_host_sprite(cg, fixture_player.host_window_canvas, {}, false)
+	fixture_player._sync_host_sprite(second, fixture_player.host_window_canvas, {}, false)
+	var second_item: Control = fixture_player.host_sprite_controls[second.get_instance_id()]
+	var first_fx := cg_view.material as ShaderMaterial
+	var second_fx := (second_item.get_node("NativeTexture") as TextureRect).material as ShaderMaterial
+	if first_fx == null or second_fx == null or first_fx == second_fx or first_fx.shader != second_fx.shader:
+		_fail("effect instances must share their Shader but retain independent Material state")
+		return false
+	if first_fx.get_shader_parameter("blend_degree") != 32 or second_fx.get_shader_parameter("blend_degree") != 192:
+		_fail("effect degrees leaked into another material")
+		return false
+	# Other effects + Tone were not established against the original. Lock
+	# down current effect-only behavior instead of choosing an order blind.
+	var passed := await _check_live_pixel(Color8(236, 134, 83), "host CG: FilterLight baseline, no speculative Tone")
+	fixture_player._release_host_sprite_renderer_refs(item)
+	fixture_player._release_host_sprite_renderer_refs(second_item)
+	fixture_player.vm = null
+	_clear_shading_fixture()
+	await process_frame
+	return passed
+
+
+func _check_live_pixel(expected: Color, label: String) -> bool:
+	await process_frame
+	await process_frame
+	var actual: Variant = _read_pixel()
+	if actual == null:
+		_fail("real pixel readback unavailable: " + label)
+		return false
+	return _assert_color(actual, expected, label)
 
 
 func _test_host_shading() -> bool:
@@ -272,6 +367,23 @@ func _test_host_shading() -> bool:
 	var passed := _assert_color(light, light_expected, "production ShadingLight")
 	if passed:
 		passed = _assert_channel(light.a, light_alpha, "production ShadingLight alpha")
+	if passed:
+		# Upload into the same ImageTexture while intentionally leaving
+		# sprite.image untouched. The renderer must use the newly uploaded
+		# pixels and retire the old cache reservation immediately.
+		var previous_levels: Array = effect_texture_rect.get_meta("native_shading_levels")
+		var previous_owner: WeakRef = weakref(effect_texture_rect.get_meta("native_shading_reservation"))
+		var same_id := shade_source.get_instance_id()
+		var replacement := Image.create(3, 3, false, Image.FORMAT_RGBA8)
+		replacement.fill(Color8(192, 64, 32, 128))
+		shade_source.update(replacement)
+		if shade_source.get_instance_id() != same_id or not previous_levels.is_empty() or previous_owner.get_ref() != null or effect_material.get_shader_parameter("shading_levels_ready") == true:
+			_fail("same-ID texture update left stale Shading levels or charged ownership")
+			_clear_shading_fixture(sprite)
+			return false
+		sprite.fields["effect_type"] = "ShadingOff"
+		fixture_player._sync_host_sprite(sprite, fixture_player.host_window_canvas, {}, false)
+		passed = await _check_live_pixel(Color8(24, 12, 8, 64), "production Shading after in-place texture upload")
 	_clear_shading_fixture(sprite)
 	return passed
 
@@ -301,6 +413,7 @@ func _clear_shading_fixture(sprite: RefCounted = null) -> void:
 			effect_texture_rect.remove_meta("native_effect_material")
 	if is_instance_valid(fixture_player):
 		if is_instance_valid(fixture_player.host_window_canvas):
+			fixture_player._release_host_sprite_renderer_refs(fixture_player.host_window_canvas)
 			fixture_player.host_window_canvas.queue_free()
 		fixture_player.host_sprite_controls.clear()
 		# AdvPlayer is a detached test-owned Node; dropping this reference alone
@@ -350,9 +463,6 @@ func _cleanup() -> void:
 		if is_instance_valid(polygon) and polygon.material == tone_lut_material:
 			polygon.material = null
 		tone_lut_material = null
-	if is_instance_valid(tone_source_instance):
-		tone_source_instance.queue_free()
-	tone_source_instance = null
 	polygon = null
 	parent_item = null
 	material = null

@@ -11,6 +11,8 @@ const CsxHostClass = preload("res://scripts/csx_host.gd")
 const PlayerSettingsState = preload("res://scripts/player_settings_state.gd")
 const NativeScrollView = preload("res://scripts/native_scroll_view.gd")
 const NativeGroupMask = preload("res://scripts/native_group_mask.gd")
+const NATIVE_TONE_SHADER: Shader = preload("res://shaders/native_tone.gdshader")
+const NATIVE_SPRITE_EFFECT_SHADER: Shader = preload("res://shaders/native_sprite_effect.gdshader")
 const NativeButtonView = preload("res://scripts/native_button_view.gd")
 const NativeTextStyle = preload("res://scripts/native_text_style.gd")
 const NativeMessageFadeEffect = preload("res://scripts/native_message_fade_effect.gd")
@@ -1082,17 +1084,21 @@ func _sync_adv_cg_sprite(sprite: Variant) -> void:
 		var tone_lut: Variant = tone_material.get_shader_parameter("tone_lut") if (tone_material.get_shader_parameter("use_tone_lut") == true) else null
 		adv_cg_material.set_shader_parameter("tone_lut", tone_lut)
 	var active_mask: bool = native_sprite.alpha_texture != null and native_sprite.alpha_range > 0 and native_sprite.alpha_range < 256
-	var tile_image := str(native_sprite.fields.get("effect_type", "")) == "TileImage"
-	var source_size := Vector2(native_sprite.texture.get_size())
-	var effect_size := Vector2(native_sprite.get_render_size())
-	var tile_scroll: Vector2i = native_sprite.fields.get("effect_scroll", Vector2i.ZERO)
-	adv_cg_material.set_shader_parameter("sprite_tile_image", tile_image)
-	adv_cg_material.set_shader_parameter("sprite_repeat_scale", effect_size / source_size if tile_image and source_size.x > 0.0 and source_size.y > 0.0 else Vector2.ONE)
-	adv_cg_material.set_shader_parameter("sprite_scroll_uv", Vector2(tile_scroll) / source_size if tile_image and source_size.x > 0.0 and source_size.y > 0.0 else Vector2.ZERO)
-	adv_cg_material.set_shader_parameter("alpha_mask_ready", active_mask)
-	adv_cg_material.set_shader_parameter("alpha_mask_range", float(native_sprite.alpha_range))
-	adv_cg_material.set_shader_parameter("alpha_mask_blend", float(native_sprite.blending))
-	adv_cg_material.set_shader_parameter("alpha_mask_texture", native_sprite.alpha_texture if active_mask else null)
+	_sync_cg_tone_sampling(adv_cg_material, native_sprite, active_mask)
+
+
+func _sync_cg_tone_sampling(material: ShaderMaterial, sprite: CsxHostClass.HostSprite, leaf_mask: bool) -> void:
+	var tile_image := str(sprite.fields.get("effect_type", "")) == "TileImage"
+	var source_size := Vector2(sprite.texture.get_size())
+	var valid_tile := tile_image and source_size.x > 0.0 and source_size.y > 0.0
+	var tile_scroll: Vector2i = sprite.fields.get("effect_scroll", Vector2i.ZERO)
+	material.set_shader_parameter("sprite_tile_image", valid_tile)
+	material.set_shader_parameter("sprite_repeat_scale", Vector2(sprite.get_render_size()) / source_size if valid_tile else Vector2.ONE)
+	material.set_shader_parameter("sprite_scroll_uv", Vector2(tile_scroll) / source_size if valid_tile else Vector2.ZERO)
+	material.set_shader_parameter("alpha_mask_ready", leaf_mask)
+	material.set_shader_parameter("alpha_mask_range", float(sprite.alpha_range))
+	material.set_shader_parameter("alpha_mask_blend", float(sprite.blending))
+	material.set_shader_parameter("alpha_mask_texture", sprite.alpha_texture if leaf_mask else null)
 
 
 func _release_adv_cg_renderer_refs() -> void:
@@ -2890,87 +2896,9 @@ func _on_bg_updated(bg_name: String, texture: Texture2D) -> void:
 		print("[AdvPlayer] Background updated to: ", bg_name)
 
 
-const TONE_SHADER_CODE = """
-shader_type canvas_item;
-
-uniform int filter_mode = 0; // fallback filter presets
-uniform float intensity : hint_range(0.0, 1.0) = 1.0;
-uniform bool use_tone_lut = false;
-uniform sampler2D tone_lut : filter_nearest;
-uniform int tone_flags = 0;
-uniform sampler2D alpha_mask_texture;
-uniform bool alpha_mask_ready = false;
-uniform float alpha_mask_range = 256.0;
-uniform float alpha_mask_blend = 0.0;
-uniform bool sprite_tile_image = false;
-uniform vec2 sprite_repeat_scale = vec2(1.0, 1.0);
-uniform vec2 sprite_scroll_uv = vec2(0.0, 0.0);
-
-float tone_coord(float value) {
-	return (floor(clamp(value, 0.0, 1.0) * 255.0 + 0.5) + 0.5) / 256.0;
-}
-
-varying vec4 canvas_color;
-
-void vertex() {
-	canvas_color = COLOR;
-}
-
-void fragment() {
-	vec2 source_uv = UV;
-	if (sprite_tile_image) source_uv = fract(UV * sprite_repeat_scale + sprite_scroll_uv);
-	vec4 c = texture(TEXTURE, source_uv);
-	if (use_tone_lut) {
-		if ((tone_flags & 8) != 0) {
-			float gray = dot(c.rgb, vec3(0.299, 0.587, 0.114));
-			c.rgb = vec3(gray);
-		} else if ((tone_flags & 4) != 0) {
-				// Match EntisGLS eglRGBtoYUV/eglYUVtoRGB byte coefficients.
-				float y = (c.r * 75.0 + c.g * 149.0 + c.b * 32.0) / 256.0;
-				float u = (c.r * -43.0 + c.g * -85.0 + c.b * 128.0) / 256.0 + 0.5;
-				float v = (c.r * 121.0 + c.g * -100.0 + c.b * -21.0) / 256.0 + 0.5;
-				// eglApplyToneTable receives blue, green, red tables. In YUV storage,
-				// byte 0 is Y, byte 1 is U and byte 2 is V.
-				y = texture(tone_lut, vec2(tone_coord(y), 0.5)).b;
-				u = texture(tone_lut, vec2(tone_coord(u), 0.5)).g - 0.5;
-				v = texture(tone_lut, vec2(tone_coord(v), 0.5)).r - 0.5;
-				c.rgb = clamp(vec3(
-					y + 1.5 * v,
-					y - 0.375 * u - 0.75 * v,
-					y + 1.75 * u), 0.0, 1.0);
-		} else {
-			c.r = texture(tone_lut, vec2(tone_coord(c.r), 0.5)).r;
-			c.g = texture(tone_lut, vec2(tone_coord(c.g), 0.5)).g;
-			c.b = texture(tone_lut, vec2(tone_coord(c.b), 0.5)).b;
-		}
-		c.a = texture(tone_lut, vec2(tone_coord(c.a), 0.5)).a;
-		if ((tone_flags & 2) != 0) c.rgb *= c.a;
-	} else if (filter_mode == 1) { // SEPIA
-		float gray = dot(c.rgb, vec3(0.299, 0.587, 0.114));
-		vec3 sepia = vec3(gray * 1.2, gray * 0.95, gray * 0.7);
-		c.rgb = mix(c.rgb, clamp(sepia, 0.0, 1.0), intensity);
-	} else if (filter_mode == 2) { // MONO
-		float gray = dot(c.rgb, vec3(0.299, 0.587, 0.114));
-		c.rgb = mix(c.rgb, vec3(gray), intensity);
-	} else if (filter_mode == 3) { // NEGATIVE
-		vec3 neg = vec3(1.0) - c.rgb;
-		c.rgb = mix(c.rgb, neg, intensity);
-	}
-	if (alpha_mask_ready && alpha_mask_range > 0.0 && alpha_mask_range < 256.0) {
-		float mask_value = texture(alpha_mask_texture, UV).r * 255.0;
-		float alpha_base = 256.0 - (alpha_mask_range * 256.0 + 256.0) * clamp(alpha_mask_blend, 0.0, 256.0) / 256.0;
-		float mask_factor = clamp(floor(mask_value * alpha_mask_range + 0.5) + alpha_base, 0.0, 255.0) / 255.0;
-		c.a *= mask_factor;
-	}
-	COLOR = c * canvas_color;
-}
-"""
-
 func _setup_tone_shader() -> void:
-	var shader := Shader.new()
-	shader.code = TONE_SHADER_CODE
 	tone_material = ShaderMaterial.new()
-	tone_material.shader = shader
+	tone_material.shader = NATIVE_TONE_SHADER
 	tone_material.set_shader_parameter("filter_mode", 0)
 	tone_material.set_shader_parameter("intensity", 1.0)
 	bg_rect.material = tone_material
@@ -3307,6 +3235,15 @@ const MAX_SHADING_SOURCE_PIXELS := 8388608
 
 
 func _clear_host_native_shading_cache(native_texture: TextureRect, effect_material: ShaderMaterial) -> void:
+	# Disconnect before dropping the bind record. It uses WeakRefs on both
+	# ends so an externally retained texture cannot keep an old surface alive.
+	var watch: Array = native_texture.get_meta("native_shading_watch", [])
+	if watch.size() == 2:
+		var source := (watch[0] as WeakRef).get_ref() as Texture2D
+		var callback: Callable = watch[1]
+		if source != null and source.changed.is_connected(callback):
+			source.changed.disconnect(callback)
+		native_texture.remove_meta("native_shading_watch")
 	if effect_material != null:
 		effect_material.set_shader_parameter("shading_levels_ready", false)
 		for parameter in ["shading_level_0", "shading_level_1", "shading_level_2", "shading_level_3", "shading_level_4"]:
@@ -3318,6 +3255,22 @@ func _clear_host_native_shading_cache(native_texture: TextureRect, effect_materi
 	for meta_name in ["native_shading_levels", "native_shading_key", "native_shading_retry", "native_shading_reservation"]:
 		if native_texture.has_meta(meta_name):
 			native_texture.remove_meta(meta_name)
+
+
+## A Resource ID identifies an object, not the pixels last uploaded to it.
+## Retire the old shader binds immediately; the next projection rebuilds
+## against the current image and reacquires the shared media reservation.
+func _on_host_native_shading_source_changed(target: WeakRef) -> void:
+	var native_texture := target.get_ref() as TextureRect
+	if native_texture == null:
+		return
+	var effect_material := native_texture.get_meta("native_effect_material") as ShaderMaterial if native_texture.has_meta("native_effect_material") else null
+	var pending_retry: Array = native_texture.get_meta("native_shading_retry", [])
+	_clear_host_native_shading_cache(native_texture, effect_material)
+	# No cached pixels exist on an admission refusal. Repeated uploads
+	# must not turn its per-source backoff into a retry on every frame.
+	if pending_retry.size() == 2:
+		native_texture.set_meta("native_shading_retry", pending_retry)
 
 
 func _begin_host_native_shading(sprite: CsxHostClass.HostSprite) -> Dictionary:
@@ -3371,6 +3324,9 @@ func _host_native_shading_levels(sprite: CsxHostClass.HostSprite, native_texture
 	if retry.size() == 2 and retry[0] == cache_key and now < int(retry[1]):
 		return []
 	_clear_host_native_shading_cache(native_texture, effect_material)
+	var callback := _on_host_native_shading_source_changed.bind(weakref(native_texture))
+	sprite.texture.changed.connect(callback)
+	native_texture.set_meta("native_shading_watch", [weakref(sprite.texture), callback])
 	var result := _begin_host_native_shading(sprite)
 	if result.get("busy", false):
 		# Leave no completed key or uncharged fallback cache. The active
@@ -3419,31 +3375,26 @@ func _is_current_adv_cg_sprite(sprite: CsxHostClass.HostSprite) -> bool:
 	return adv.get_field("sprCg") == sprite
 
 
-func _sync_host_native_cg_tone_material(native_texture: TextureRect) -> void:
-	if tone_material == null or tone_material.shader == null:
-		_clear_host_native_cg_tone_material(native_texture)
-		return
+func _host_native_cg_tone_active(sprite: CsxHostClass.HostSprite) -> bool:
+	if tone_material == null or tone_material.shader == null or not _is_current_adv_cg_sprite(sprite):
+		return false
+	var mode: Variant = tone_material.get_shader_parameter("filter_mode")
+	return tone_material.get_shader_parameter("use_tone_lut") == true or ((mode is int or mode is float) and int(mode) != 0)
+
+
+func _sync_host_native_cg_tone_material(native_texture: TextureRect, sprite: CsxHostClass.HostSprite, leaf_mask: bool) -> void:
 	var use_tone_lut: bool = (tone_material.get_shader_parameter("use_tone_lut") == true)
-	var raw_mode: Variant = tone_material.get_shader_parameter("filter_mode")
-	var filter_mode := int(raw_mode) if raw_mode is int or raw_mode is float else 0
-	if not use_tone_lut and filter_mode == 0:
-		_clear_host_native_cg_tone_material(native_texture)
-		return
 	var tone_variant: Variant = native_texture.get_meta("native_cg_tone_material") if native_texture.has_meta("native_cg_tone_material") else null
 	var cg_tone_material: ShaderMaterial = tone_variant as ShaderMaterial if tone_variant is ShaderMaterial else null
 	if cg_tone_material == null:
 		cg_tone_material = ShaderMaterial.new()
-		cg_tone_material.shader = tone_material.shader
+		cg_tone_material.shader = NATIVE_TONE_SHADER
 		native_texture.set_meta("native_cg_tone_material", cg_tone_material)
 	for parameter in ["filter_mode", "intensity", "use_tone_lut", "tone_flags"]:
 		cg_tone_material.set_shader_parameter(parameter, tone_material.get_shader_parameter(parameter))
 	var tone_lut: Variant = tone_material.get_shader_parameter("tone_lut") if use_tone_lut else null
 	cg_tone_material.set_shader_parameter("tone_lut", tone_lut)
-	cg_tone_material.set_shader_parameter("alpha_mask_texture", null)
-	cg_tone_material.set_shader_parameter("alpha_mask_ready", false)
-	cg_tone_material.set_shader_parameter("sprite_tile_image", false)
-	cg_tone_material.set_shader_parameter("sprite_repeat_scale", Vector2.ONE)
-	cg_tone_material.set_shader_parameter("sprite_scroll_uv", Vector2.ZERO)
+	_sync_cg_tone_sampling(cg_tone_material, sprite, leaf_mask)
 	native_texture.material = cg_tone_material
 
 
@@ -3883,106 +3834,15 @@ func _apply_host_sprite_projection(wrapper: Control, sprite: CsxHostClass.HostSp
 		var effect_type := str(sprite.fields.get("effect_type", ""))
 		var effect_mode: int = int({"TileImage": 1, "FilterWhite": 2, "FilterLight": 3, "FilterBlack": 4, "FilterDark": 5, "RasterScroll": 6, "WaveCircle": 7, "ShadingOff": 8, "ShadingLight": 9}.get(effect_type, 0))
 		var alpha_mask_active := not group_mask and sprite.alpha_texture != null and sprite.alpha_range > 0 and sprite.alpha_range < 256 and sprite.texture != null
-		if (effect_mode > 0 or alpha_mask_active) and sprite.texture != null:
+		# Owner transfer must preserve the separate CG path's TileImage
+		# sampling -> Tone -> leaf Alpha Mask order. Tone composition with
+		# other effects has no native witness; leave those modes unchanged.
+		var use_cg_tone := native_texture.visible and effect_mode <= 1 and _host_native_cg_tone_active(sprite)
+		if not use_cg_tone and (effect_mode > 0 or alpha_mask_active) and sprite.texture != null:
 			var effect_material: ShaderMaterial = native_texture.get_meta("native_effect_material") as ShaderMaterial if native_texture.has_meta("native_effect_material") else null
 			if effect_material == null:
-				var effect_shader := Shader.new()
-				effect_shader.code = """
-				shader_type canvas_item;
-			uniform vec2 repeat_scale = vec2(1.0, 1.0);
-			uniform vec2 scroll_uv = vec2(0.0, 0.0);
-			uniform int effect_mode = 0;
-			uniform int blend_degree = 0;
-			uniform int raster_degree = 0;
-			uniform float raster_shaking_width = 0.0;
-			uniform float raster_mesh_size = 1.0;
-			uniform float raster_frequency = 0.0;
-			uniform bool raster_transition = false;
-			uniform sampler2D alpha_mask_texture;
-			uniform bool alpha_mask_ready = false;
-			uniform float alpha_mask_range = 256.0;
-			uniform float alpha_mask_blend = 0.0;
-			uniform sampler2D shading_level_0;
-			uniform sampler2D shading_level_1;
-			uniform sampler2D shading_level_2;
-			uniform sampler2D shading_level_3;
-			uniform sampler2D shading_level_4;
-			uniform bool shading_levels_ready = false;
-			varying vec4 canvas_modulation;
-			void vertex() {
-				canvas_modulation = COLOR;
-			}
-			void fragment() {
-				vec2 uv = UV;
-				if (effect_mode == 1) uv = fract(UV * repeat_scale + scroll_uv);
-				if (effect_mode == 6) {
-					float degree = float(raster_degree);
-					float amplitude = raster_shaking_width;
-					if (degree < 256.0) amplitude *= degree / 256.0;
-					float source_y = UV.y / TEXTURE_PIXEL_SIZE.y;
-					float phase = 3.14159265 * raster_frequency * degree / 256.0;
-					float wavelength = 3.14159265 / max(1.0, raster_mesh_size);
-					float shift = round(amplitude * sin(source_y * wavelength + phase));
-					float source_width = 1.0 / TEXTURE_PIXEL_SIZE.x;
-					uv.x = UV.x * (1.0 + 2.0 * raster_shaking_width / source_width)
-						- raster_shaking_width / source_width - shift / source_width;
-				}
-				if (effect_mode == 7) {
-					vec2 source_size = 1.0 / TEXTURE_PIXEL_SIZE;
-					vec2 grid_count = ceil(source_size / max(vec2(raster_mesh_size), vec2(1.0)));
-					vec2 grid_pos = UV * grid_count;
-					vec2 radial = grid_pos - grid_count * 0.5;
-					float distance_to_center = length(radial);
-					float wave_front = float(raster_degree) / 256.0 * raster_frequency;
-					if (distance_to_center > 0.0 && distance_to_center <= wave_front) {
-						float displacement = sin((wave_front - distance_to_center) * 0.78539816339) * raster_shaking_width;
-						if (displacement < 0.0 && (UV.x <= 0.0 || UV.y <= 0.0 || UV.x >= 1.0 || UV.y >= 1.0)) displacement = 0.0;
-						uv -= normalize(radial) * displacement / max(grid_count, vec2(1.0));
-					}
-				}
-				vec4 sampled = texture(TEXTURE, uv);
-				if ((effect_mode == 8 || effect_mode == 9) && shading_levels_ready) {
-					int shade_degree = clamp(blend_degree, 0, 256);
-					int shade_index = min(shade_degree >> 6, 3);
-					float shade_mix = float(shade_degree & 63) / 63.0;
-					if (shade_degree >= 256) shade_mix = 1.0;
-					vec4 shade_a = texture(shading_level_0, UV);
-					vec4 shade_b = texture(shading_level_1, UV);
-					if (shade_index == 1) { shade_a = texture(shading_level_1, UV); shade_b = texture(shading_level_2, UV); }
-					else if (shade_index == 2) { shade_a = texture(shading_level_2, UV); shade_b = texture(shading_level_3, UV); }
-					else if (shade_index == 3) { shade_a = texture(shading_level_3, UV); shade_b = texture(shading_level_4, UV); }
-					sampled = mix(shade_a, shade_b, shade_mix);
-					if (effect_mode == 9) sampled.rgb = mix(sampled.rgb, vec3(1.0), pow(float(shade_degree) / 256.0, 2.0));
-					if (raster_transition) sampled.a *= 1.0 - pow(float(shade_degree) / 256.0, 2.0);
-				}
-				if ((effect_mode == 6 || effect_mode == 7) && raster_transition) {
-					float transition_alpha = clamp(float(raster_degree) / 256.0, 0.0, 1.0);
-					sampled.a *= 1.0 - transition_alpha * transition_alpha;
-				}
-				vec3 channels = floor(sampled.rgb * 255.0 + vec3(0.5));
-				int degree = clamp(blend_degree, 0, 256);
-				if (effect_mode == 2 && degree > 0) {
-					channels = vec3(float(degree - 1)) + floor(channels * float(256 - degree) / 256.0);
-				} else if (effect_mode == 3) {
-					channels = min(channels + vec3(float(degree)), vec3(255.0));
-				} else if (effect_mode == 4) {
-					channels = floor(channels * float(256 - degree) / 256.0);
-				} else if (effect_mode == 5) {
-					channels = max(channels - vec3(float(degree)), vec3(0.0));
-				}
-				float output_alpha = sampled.a;
-				if (alpha_mask_ready && alpha_mask_range < 256.0) {
-					float mask_value = texture(alpha_mask_texture, UV).r * 255.0;
-					float alpha_base = 256.0 - (alpha_mask_range * 256.0 + 256.0) * clamp(alpha_mask_blend, 0.0, 256.0) / 256.0;
-					float mask_factor = clamp(floor(mask_value * alpha_mask_range + 0.5) + alpha_base, 0.0, 255.0) / 255.0;
-					output_alpha *= mask_factor;
-				}
-				vec4 output_color = vec4(clamp(channels / 255.0, vec3(0.0), vec3(1.0)), output_alpha);
-				COLOR = output_color * canvas_modulation;
-			}
-				"""
 				effect_material = ShaderMaterial.new()
-				effect_material.shader = effect_shader
+				effect_material.shader = NATIVE_SPRITE_EFFECT_SHADER
 				native_texture.set_meta("native_effect_material", effect_material)
 			var source_size := Vector2(sprite.texture.get_size())
 			var effect_size := Vector2(sprite.get_render_size())
@@ -4020,15 +3880,8 @@ func _apply_host_sprite_projection(wrapper: Control, sprite: CsxHostClass.HostSp
 			if cached_effect_material is ShaderMaterial:
 				_clear_shader_material_texture_refs(cached_effect_material as ShaderMaterial)
 				_clear_host_native_shading_cache(native_texture, cached_effect_material as ShaderMaterial)
-		var can_apply_host_cg_tone := (
-			_is_current_adv_cg_sprite(sprite)
-			and not is_mesh_warp
-			and effect_mode == 0
-			and not alpha_mask_active
-			and native_texture.visible
-		)
-		if can_apply_host_cg_tone:
-			_sync_host_native_cg_tone_material(native_texture)
+		if use_cg_tone:
+			_sync_host_native_cg_tone_material(native_texture, sprite, alpha_mask_active)
 		else:
 			_clear_host_native_cg_tone_material(native_texture)
 	var native_scroll := wrapper.get_node_or_null("NativeScroll") as Slider
