@@ -49,6 +49,7 @@ class NativeSpriteButton extends TextureButton:
 
 var game_dir: String = ""
 var save_dir_override: String = ""
+var use_cotomi_game_saves := false
 var csx_script_path: String = ""
 var host: CsxHostClass = null
 var vm: CsxVMReader = null
@@ -762,6 +763,14 @@ func _start_engine() -> void:
 	host.cursor_position_provider = Callable(self, "_get_host_cursor_position")
 	if not save_dir_override.is_empty():
 		host.save_dir = save_dir_override
+		host.use_cotomi_game_saves = use_cotomi_game_saves
+		if use_cotomi_game_saves:
+			var recovery := CsxHostClass.NativeFileCommit.recover(host.save_dir)
+			if not recovery.get("ok", false):
+				message_label.show()
+				message_label.text = "Cotomi 存档恢复失败：%s" % recovery.get("error", "")
+				push_error(message_label.text)
+				return
 	host.bgm_player = bgm_player
 	if _object_has_property(host, "system_player"):
 		host.set("system_player", system_player)
@@ -5196,7 +5205,7 @@ func _readable_slot_path(slot: int) -> String:
 
 
 func _is_valid_save_document(path: String) -> bool:
-	return not host.read_save_snapshot(path, false, true, false).is_empty()
+	return not host.read_save_snapshot(path, false, true, host.use_cotomi_game_saves).is_empty()
 
 
 # ==============================================================================

@@ -13,6 +13,23 @@ static func slot_filename(slot: int) -> String:
 	return "Save%03d.dat" % slot if slot >= 0 and slot < SLOT_COUNT else ""
 
 
+static func eligible_filename(name: String) -> String:
+	var lower := name.to_lower()
+	var suffix := ".bak" if lower.ends_with(".bak") else ""
+	var stem := lower.trim_suffix(suffix) if not suffix.is_empty() else lower
+	if stem == "system.dat" or stem == "config.dat":
+		return stem + suffix
+	if stem == "qsave.dat":
+		return "QSave.dat" + suffix
+	if stem.length() == 11 and stem.begins_with("save") and stem.ends_with(".dat"):
+		var number := stem.substr(4, 3)
+		if number.is_valid_int():
+			var canonical := slot_filename(int(number))
+			if canonical.to_lower() == stem:
+				return canonical + suffix
+	return ""
+
+
 static func encode_slot(story: Variant, thumbnail: Image) -> Dictionary:
 	var bmp := pack_thumbnail(thumbnail)
 	if not bmp.get("ok", false):
@@ -92,6 +109,25 @@ static func project_system_for_slot(system: Variant, slot: int) -> Dictionary:
 	out_fields["newBookmarkIndex"] = _integer(slot)
 	out_fields["bookmark"]["items"] = items
 	return {"ok": true, "payload": out}
+
+
+## Keep the whole index. Only remove the two port-only clock extensions.
+static func normalize_system_clock_fields(system: Dictionary) -> Dictionary:
+	if system.get("__type__") != "CsxInstance" or system.get("class_name") != "SystemObject" or not system.get("fields") is Dictionary:
+		return _fail("Expected a serialized SystemObject.")
+	var copy := system.duplicate(true)
+	var bookmark: Variant = copy["fields"].get("bookmark")
+	if not bookmark is Dictionary or bookmark.get("__type__") != "Array" or not bookmark.get("items") is Array or bookmark["items"].size() != SLOT_COUNT:
+		return _fail("SystemObject is missing its original bookmark table.")
+	for entry: Variant in bookmark["items"]:
+		if not entry is Dictionary or entry.get("__type__") != "CsxInstance" or entry.get("class_name") != "Bookmark" or not entry.get("fields") is Dictionary:
+			return _fail("Invalid Bookmark in the original bookmark table.")
+		var time: Variant = entry["fields"].get("time")
+		var projected := _project_time(time, true)
+		if projected.is_empty():
+			return _fail("Invalid Bookmark::time; system data was not changed.")
+		entry["fields"]["time"] = projected
+	return {"ok": true, "payload": copy}
 
 
 static func _project_time(value: Variant, selected: bool) -> Dictionary:
