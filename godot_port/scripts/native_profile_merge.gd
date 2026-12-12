@@ -8,20 +8,7 @@ const Numbered = preload("res://scripts/native_numbered_profile.gd")
 const MAX_PROFILE_BYTES := 64 * 1024 * 1024
 
 static func eligible_filename(name: String) -> String:
-	var lower := name.to_lower()
-	var suffix := ".bak" if lower.ends_with(".bak") else ""
-	var stem := lower.trim_suffix(suffix) if not suffix.is_empty() else lower
-	if stem == "system.dat" or stem == "config.dat":
-		return stem + suffix
-	if stem == "qsave.dat":
-		return "QSave.dat" + suffix
-	if stem.length() == 11 and stem.begins_with("save") and stem.ends_with(".dat"):
-		var number := stem.substr(4, 3)
-		if number.is_valid_int():
-			var canonical := Numbered.slot_filename(int(number))
-			if canonical.to_lower() == stem:
-				return canonical + suffix
-	return ""
+	return Numbered.eligible_filename(name)
 
 
 static func plan(base: Dictionary, incoming: Array[Dictionary], replace_slots: Array[int]) -> Dictionary:

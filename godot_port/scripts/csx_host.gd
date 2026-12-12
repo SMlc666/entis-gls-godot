@@ -182,6 +182,13 @@ var _runtime_registry_sweep_at: Dictionary = {}
 var runtime_shutdown: bool = false
 var runtime_redraw_revision: int = 0
 var save_dir: String = "user://saves"
+# Used only by the isolated native-write candidate. Normal launch keeps
+# existing profiles until original Windows and Android upgrade acceptance.
+var use_cotomi_game_saves := false
+var _cotomi_pending_slot: Dictionary = {}
+const NativeWriteFormat = preload("res://scripts/native_game_save_format.gd")
+const NativeFileCommit = preload("res://scripts/native_save_file_commit.gd")
+const NativeSaveNames = preload("res://scripts/native_numbered_profile.gd")
 const SAVE_SCHEMA_VERSION := 7
 const MAX_SAVE_DOCUMENT_BYTES := 16 * 1024 * 1024
 const MAX_SERIALIZATION_DEPTH := 256
@@ -5312,6 +5319,9 @@ func call_host_function(func_name: String, args: Array, vm: RefCounted) -> Dicti
 
 
 func save_thumbnail(filename: String, spr: Variant, w: int = 120, h: int = 90) -> bool:
+	if use_cotomi_game_saves and not NativeSaveNames.eligible_filename(filename).is_empty():
+		last_error = "Cotomi thumbnails must be part of the slot write."
+		return false
 	var thumbnail_data := _make_thumbnail_png(spr, w, h)
 	if not thumbnail_data.get("ok", false):
 		last_error = str(thumbnail_data.get("error", "无法生成缩略图"))
@@ -5557,6 +5567,12 @@ func save_object_file(filename: String, obj: Variant, captured_thumbnail: Dictio
 		last_error = "存档对象无法序列化: %s" % serialization_state.error
 		push_error(last_error)
 		return false
+	var native_name := NativeSaveNames.eligible_filename(filename)
+	if use_cotomi_game_saves and not native_name.is_empty():
+		if filename != filename.get_file() or native_name.ends_with(".bak") or not s_data is Dictionary:
+			last_error = "Invalid native game save target."
+			return false
+		return _save_cotomi_object(native_name, s_data, thumbnail_data)
 	var thumbnail_file := ""
 	var thumbnail_hash := ""
 	if thumbnail_data.get("has_image", false):
@@ -5586,6 +5602,42 @@ func save_object_file(filename: String, obj: Variant, captured_thumbnail: Dictio
 		return false
 	_cleanup_unreferenced_thumbnails(filename)
 	print("[CSX Host] Successfully saved object to: ", sp)
+	return true
+
+
+func _save_cotomi_object(name: String, graph: Dictionary, thumbnail_data: Dictionary) -> bool:
+	var thumbnail: Image
+	if name.begins_with("Save"):
+		if not thumbnail_data.get("has_image", false):
+			last_error = "Cannot save a numbered Cotomi slot without its thumbnail."
+			return false
+		thumbnail = Image.new()
+		if thumbnail.load_png_from_buffer(thumbnail_data["bytes"]) != OK:
+			last_error = "Cannot decode the captured Cotomi thumbnail."
+			return false
+	var encoded := NativeWriteFormat.encode(name, graph, thumbnail)
+	if not encoded.get("ok", false):
+		last_error = str(encoded.get("error", "Cotomi encoding failed."))
+		push_error(last_error)
+		return false
+	if name == "QSave.dat" or name.begins_with("Save"):
+		if not _cotomi_pending_slot.is_empty():
+			last_error = "A pending Cotomi slot must be committed with its system index."
+			push_error(last_error)
+			return false
+		_cotomi_pending_slot[name] = encoded["data"]
+		return true
+	var files := {name: encoded["data"]}
+	if name == "system.dat":
+		files.merge(_cotomi_pending_slot)
+	var result := NativeFileCommit.publish(save_dir, files)
+	if result.get("ok", false) and name == "system.dat":
+		_cotomi_pending_slot.clear()
+	if not result.get("ok", false):
+		last_error = str(result.get("error", "Cotomi write failed."))
+		push_error(last_error)
+		return false
+	print("[CSX Host] Saved native Cotomi object: ", name)
 	return true
 
 
