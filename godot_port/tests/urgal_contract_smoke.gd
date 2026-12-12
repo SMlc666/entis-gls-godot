@@ -42,11 +42,11 @@ func _initialize() -> void:
 		str(st["resolution"]), int(st["noa_count"]), int(st["csx_count"])
 	])
 
-	# 3. Cp932Decoder.decode compatibility
+	# 3. UrgalCp932Decoder.decode compatibility
 	var sjis := PackedByteArray([0x83, 0x88, 0x83, 0x58, 0x83, 0x4B]) # ヨスガ
-	var txt := Cp932Decoder.decode(sjis)
-	assert(txt == "ヨスガ", "Cp932Decoder.decode mismatch: " + txt)
-	print("[PASS] Cp932Decoder.decode('%s') OK" % txt)
+	var txt := UrgalCp932Decoder.decode(sjis)
+	assert(txt == "ヨスガ", "UrgalCp932Decoder.decode mismatch: " + txt)
+	print("[PASS] UrgalCp932Decoder.decode('%s') OK" % txt)
 
 	# 4. UrgalSaveSandbox atomic round-trip
 	var sav := "COTOMI_SANDBOX_SAVE".to_utf8_buffer()
