@@ -34,6 +34,7 @@ const FormImageDecodeBatch = preload("res://scripts/form_image_decode_batch.gd")
 const EriDecoder = preload("res://scripts/eri_decoder.gd")
 const MioDecoder = preload("res://scripts/mio_decoder.gd")
 const Cp932Decoder = preload("res://scripts/cp932_decoder.gd")
+const GameResourcePath = preload("res://scripts/game_resource_path.gd")
 const BoundedFileReader = preload("res://scripts/bounded_file_reader.gd")
 const NativeSaveContext = preload("res://scripts/native_save_context.gd")
 const SaveThumbnailPng = preload("res://scripts/save_thumbnail_png.gd")
@@ -124,6 +125,7 @@ var yield_for_sprite_activation: bool = false
 # Only set by NativeRuntimeKernel during a slice; direct tooling and
 # initialization outside the frame retain the normal monotonic clock.
 var runtime_slice_now_usec := -1
+var runtime_monotonic_provider: Callable
 var message_reveal_revision: int = 0
 var is_movie_playing: bool = false
 # Visible picture (legacy Host API) and selected native packet are distinct.
@@ -576,8 +578,8 @@ class HostInputFilter extends RefCounted:
 		if host == null:
 			return 0
 		var input_bytes := PackedByteArray()
-		var path := host.game_dir.path_join("system").path_join(filename)
-		if FileAccess.file_exists(path):
+		var path := host.find_loose_game_resource(filename)
+		if not path.is_empty():
 			var file_result: Dictionary = BoundedFileReader.read(path, MAX_INPUT_CONFIG_BYTES)
 			if not file_result.get("ok", false):
 				host.last_error = str(file_result.get("error", "无法读取输入过滤器。"))
@@ -956,8 +958,8 @@ class HostToneFilter extends RefCounted:
 		if host == null or filename.is_empty():
 			return 1
 		var data := PackedByteArray()
-		var local_path := host.game_dir.path_join("system").path_join(filename)
-		if FileAccess.file_exists(local_path):
+		var local_path := host.find_loose_game_resource(filename)
+		if not local_path.is_empty():
 			var file_result: Dictionary = BoundedFileReader.read(local_path, MAX_TONE_FILTER_BYTES)
 			if not file_result.get("ok", false):
 				host.last_error = str(file_result.get("error", "无法读取 tone filter。"))
@@ -4123,7 +4125,9 @@ func push_command(
 
 
 func runtime_monotonic_usec() -> int:
-	return runtime_slice_now_usec if runtime_slice_now_usec >= 0 else Time.get_ticks_usec()
+	if runtime_slice_now_usec >= 0:
+		return runtime_slice_now_usec
+	return int(runtime_monotonic_provider.call()) if runtime_monotonic_provider.is_valid() else Time.get_ticks_usec()
 
 
 func set_command_cursor_override(position: Variant) -> void:
@@ -4151,6 +4155,16 @@ func _readback_adv_record() -> Variant:
 func set_tone_filter(type_name: String) -> void:
 	current_tone_filter = type_name.to_upper()
 	emit_signal("tone_filter_updated", current_tone_filter)
+
+
+func find_loose_game_resource(filename: String) -> String:
+	var directory_file := GameResourcePath.child(game_dir, "system/" + filename)
+	if not directory_file.is_empty() and FileAccess.file_exists(directory_file):
+		return directory_file
+	var root_file := GameResourcePath.child(game_dir, filename)
+	if not root_file.is_empty() and FileAccess.file_exists(root_file):
+		return root_file
+	return ""
 
 
 func _init(p_game_dir: String = "") -> void:
@@ -4419,7 +4433,7 @@ func is_file_existing(filename: String) -> bool:
 		return not read_save_snapshot(sp).is_empty()
 	if FileAccess.file_exists(sp) or (FileAccess.file_exists(sp + ".bak") and not read_save_snapshot(sp).is_empty()):
 		return true
-	if FileAccess.file_exists(game_dir.path_join(filename)) or FileAccess.file_exists(game_dir.path_join("system").path_join(filename)) or FileAccess.file_exists("user://".path_join(filename)):
+	if not find_loose_game_resource(filename).is_empty() or FileAccess.file_exists("user://".path_join(filename)):
 		return true
 	# File::IsExisting is routinely used for optional resources. A normal VFS
 	# miss is a false predicate, not a host failure; preserve any earlier error
@@ -4640,7 +4654,7 @@ func resolve_audio_channel(name: String, archive_hint: String = "") -> String:
 		return "voice"
 	if n.begins_with("system") or n.begins_with("sys"):
 		return "system"
-	var archive := archive_hint.get_file().to_lower()
+	var archive := GameResourcePath.logical_path(archive_hint).get_file().to_lower()
 	if archive == "voice.noa":
 		return "voice"
 	return ""
@@ -5678,7 +5692,7 @@ func write_save_atomically(save_path: String, content: String) -> bool:
 func load_object_file(filename: String, target_obj: Variant, vm: RefCounted = null) -> bool:
 	var sp := get_save_path(filename)
 	var candidate_paths: Array[String] = [sp, sp + ".bak"]
-	if not FileAccess.file_exists(sp) and not FileAccess.file_exists(sp + ".bak"):
+	if not GameResourcePath.is_saf(game_dir) and not FileAccess.file_exists(sp) and not FileAccess.file_exists(sp + ".bak"):
 		for directory in [game_dir, game_dir.path_join("system")]:
 			if not game_dir.is_empty():
 				candidate_paths.append(directory.path_join(filename))
@@ -7230,8 +7244,7 @@ func record_dialogue(speaker: String, text: String, voice: String = "") -> void:
 	text_history.append(entry)
 	current_speaker = speaker
 	current_dialogue = text
-	current_voice = voice
-	if not voice.is_empty():
-		play_voice(voice)
+	# This records the authored line, not a playback event. The CSX
+	# Resource.Play owns the live voice lane and History may replay it.
 	emit_signal("dialogue_updated", entry)
 	print("[CSX Dialogue] [%s] %s%s" % [speaker, text, (" (voice: %s)" % voice) if not voice.is_empty() else ""])

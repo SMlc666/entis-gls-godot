@@ -7,12 +7,27 @@ const AUDIO_PLAYBACK_TIMEOUT_USEC := 3_000_000
 var _audio_playback_finished := false
 
 
+class VoiceObservationHost extends CsxHostClass:
+	var observed_voice: AudioStreamWAV
+	var voice_loads := 0
+	var archive_voice: AudioStreamWAV
+	var archive_voice_path := ""
+
+	func load_sound(filename: String, archive_hint: String = "") -> Dictionary:
+		if filename.to_lower() == "sr000001" and observed_voice != null:
+			voice_loads += 1
+			return {"ok": true, "stream": observed_voice}
+		if filename == "ZZ000001.mio" and archive_voice != null:
+			return {"ok": true, "stream": archive_voice, "archive": archive_voice_path}
+		return super.load_sound(filename, archive_hint)
+
+
 func _initialize() -> void:
 	call_deferred("_run")
 
 
 func _run() -> void:
-	var host = CsxHostClass.new("")
+	var host = VoiceObservationHost.new("")
 	host.bgm_player = _new_player("BGM")
 	host.env_se_player = _new_player("EnvSE")
 	host.se_player = _new_player("SE")
@@ -29,7 +44,22 @@ func _run() -> void:
 	expect(se.play() == 1 and host.se_player.playing, "HostResource.play must start the selected SE player")
 	expect(se.play(-2, 1) == 1 and se.current_position == 0, "Native Play sentinel -2 and flag 1 must start at the beginning")
 	expect(env_se.play(0, 1) == 1 and host.env_se_player.stream.loop_mode == AudioStreamWAV.LOOP_FORWARD, "Native environment sound Play must retain the channel loop policy")
+	host.observed_voice = voice.audio_stream
+	host.record_dialogue("Speaker", "A voiced line", "SR000001")
+	expect(host.text_history.back().get("voice") == "SR000001", "History retains the original voice identifier")
+	expect(host.voice_loads == 0 and host.voice_player.stream == null and host.current_voice.is_empty(),
+		"Dialogue observation must not load voice, start playback or claim the live audio lane")
 	expect(voice.play(-2, 2) == 1 and host.voice_player.stream.loop_mode == AudioStreamWAV.LOOP_DISABLED, "Native voice Play flag 2 must keep one-shot playback")
+	var authored_stream: AudioStream = host.voice_player.stream
+	host.record_dialogue("Speaker", "Another observed line", "SR000001")
+	host.record_dialogue("Speaker", "An unvoiced line")
+	expect(host.voice_player.stream == authored_stream and host.voice_loads == 0 and host.current_voice == voice.name,
+		"Recording a dialogue must neither restart the live voice nor clear its identity")
+	host.play_voice("SR000001")
+	expect(host.voice_loads == 1 and host.voice_player.stream != authored_stream and host.voice_player.playing,
+		"An explicit replay of the same voice can still start from the beginning")
+	host.stop_voice()
+	_verify_archive_voice_routing(host, voice.audio_stream)
 	expect(se.play(-2, 3) == 1 and se.play_type == CsxHostClass.AUDIO_PLAY_TYPE_SYSTEM, "Native Play must accept the SDK System category flag")
 	expect(se.play(-2, 4) == -1 and host.last_error.contains("flag=4"), "Unknown native Play flags must be reported instead of ignored")
 	expect(se.play(20, 1) == 1 and se.current_position == 20, "Native Play start positions must use PCM frames")
@@ -300,3 +330,28 @@ func _volume_curve(start_left: float, start_right: float, end_left: float, end_r
 		points.append(point)
 	curve.set_field("parent", points)
 	return curve
+
+
+func _verify_archive_voice_routing(host: VoiceObservationHost, stream: AudioStreamWAV) -> void:
+	var tree := "content://com.android.externalstorage.documents/tree/primary%3AGame"
+	host.archive_voice = stream
+	var other := CsxHostClass.HostResource.new("", "", -1, 0, 0, host)
+	for archive in ["/game/Voice.NOA", tree + "#Voice.NOA", tree + "#system/%56oice.NOA"]:
+		host.archive_voice_path = archive
+		expect(other.load_sound("ZZ000001.mio") == 1 and other.audio_channel == "voice",
+			"Voice archive provenance must classify an unmapped character regardless of path form: " + archive)
+		expect(other.play(-1, CsxHostClass.AUDIO_PLAY_TYPE_VOICE) == 1 and host.voice_player.playing,
+			"An archive-classified voice must reach the player: " + archive)
+		other.stop()
+	host.archive_voice_path = tree + "#voice.noa"
+	host.voice_char_mutes["ID_OTHER"] = true
+	if other.load_sound("ZZ000001.mio") == 1 and other.audio_channel == "voice":
+		expect(other.play(-1, CsxHostClass.AUDIO_PLAY_TYPE_VOICE) == 0 and not host.voice_player.playing,
+			"Archive classification must respect the existing other-character mute")
+	host.voice_char_mutes["ID_OTHER"] = false
+	expect(host.resolve_audio_channel("ZZ000001.mio", tree + "#voice.noa.bak").is_empty()
+		and host.resolve_audio_channel("ZZ000001.mio", tree).is_empty(),
+		"Missing or misleading archive members must not invent a voice route")
+	expect(host.resolve_audio_channel("SR000001.mio", tree + "#voice.noa") == "voice"
+		and host.resolve_audio_channel("SE001.mio", tree + "#sound.noa") == "se",
+		"Known character and sound effects keep their existing routing")

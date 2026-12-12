@@ -30,10 +30,11 @@ static func bind(label: RichTextLabel, content: String, authored: Dictionary, bo
 
 func publish(content: String, authored: Dictionary, bordering: bool, count: int,
 		reveal: Vector3, extent: Vector2i, message: bool) -> void:
-	var key := [content, authored, extent, message]
+	var revision := Style.revision()
+	var key := [content, authored, extent, message, revision]
 	var changed := _key != key
 	if changed:
-		_key = [content, authored.duplicate(true), extent, message]
+		_key = [content, authored.duplicate(true), extent, message, revision]
 		size = Vector2(extent)
 		_layout = Style.layout_run(content, extent.x, authored, message)
 		_foreground = Style._color(authored.get("text", {}))

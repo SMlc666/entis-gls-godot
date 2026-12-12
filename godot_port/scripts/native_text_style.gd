@@ -3,6 +3,7 @@ extends RefCounted
 
 
 const Layout = preload("res://scripts/native_text_layout.gd")
+const CustomFontProfile = preload("res://scripts/custom_font_profile.gd")
 const DEFAULT_FACE := "ＭＳ Ｐゴシック"
 static var _installed_families: Dictionary = {}
 static var _families_enumerated := false
@@ -74,9 +75,9 @@ static func apply(label: Control, style: Dictionary, font_bordering: bool = fals
 	var font_size_key := "normal_font_size" if rich else "font_size"
 	var color_key := "default_color" if rich else "font_color"
 	var spacing_key := "line_separation" if rich else "line_spacing"
-	var system_font := _authored_font(font) if style.has("font") else null
-	if system_font != null:
-		label.add_theme_font_override(font_key, system_font)
+	var resolved_font := _primary_font(font) if style.has("font") else null
+	if resolved_font != null:
+		label.add_theme_font_override(font_key, resolved_font)
 	else:
 		label.remove_theme_font_override(font_key)
 	var font_size := _font_size(font)
@@ -96,13 +97,42 @@ static func apply(label: Control, style: Dictionary, font_bordering: bool = fals
 ## this run layout. The retained RichTextLabel theme is only an adapter.
 static func layout_run(content: String, width: int, style: Dictionary, message: bool = false) -> Dictionary:
 	var attributes: Dictionary = style.get("font", {})
-	var font: Font = _authored_font(attributes) if style.has("font") else null
+	var authored := _authored_font(attributes) if style.has("font") else null
+	var custom := CustomFontProfile.replacement_font(_resolved_family(authored)) if authored != null else null
+	var font: Font = custom if custom != null else authored
 	if font == null:
 		font = ThemeDB.get_default_theme().get_font("normal_font", "RichTextLabel")
 	if font == null:
 		return {"ok": false}
 	var requested := int(attributes.get("size", 16))
-	return Layout.build(content, font, Layout.resolve_size(font, requested), width, style.get("arrange", {}), message)
+	var missing: Font = authored if custom != null else CustomFontProfile.fallback_font()
+	return Layout.build(content, font, Layout.resolve_size(font, requested), width, style.get("arrange", {}), message, missing)
+
+
+static func revision() -> int:
+	return CustomFontProfile.revision()
+
+
+static func preview_run(content: String, width: int, attributes: Dictionary, candidate: Font, mode: String, family: String) -> Dictionary:
+	var authored := _authored_font(attributes)
+	var replace := candidate != null and mode == CustomFontProfile.MODE_REPLACE and family == _resolved_family(authored)
+	var font: Font = candidate if replace else authored
+	var missing: Font = authored if replace else candidate if mode == CustomFontProfile.MODE_MISSING else null
+	return Layout.build(content, font, Layout.resolve_size(font, int(attributes.get("size", -24))), width, {"line_height": 31}, false, missing)
+
+
+static func _resolved_family(authored: SystemFont) -> String:
+	var key := _family_key(authored.font_names[0])
+	match key:
+		"ms pゴシック": return CustomFontProfile.FACE_GOTHIC
+		"ms 明朝": return CustomFontProfile.FACE_MINCHO
+		_: return key
+
+
+static func _primary_font(attributes: Dictionary) -> Font:
+	var authored := _authored_font(attributes)
+	var replacement := CustomFontProfile.replacement_font(_resolved_family(authored))
+	return replacement if replacement != null else authored
 
 
 static func message_end(content: String, width: int, style: Dictionary) -> Vector2i:

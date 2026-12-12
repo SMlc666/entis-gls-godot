@@ -3,6 +3,7 @@ class_name NoaArchive
 
 const ErisanDecoder = preload("res://scripts/erisan_decoder.gd")
 const Cp932Decoder = preload("res://scripts/cp932_decoder.gd")
+const GameResourcePath = preload("res://scripts/game_resource_path.gd")
 
 const HEADER_PREFIX_HEX := "456e7469731a0000"
 const HEADER_FILE_ID := 0x02000400
@@ -18,9 +19,14 @@ var entries: Array[Dictionary] = []
 var section_names: Array[String] = []
 var last_error := ""
 var _index_ready := false
+# A SAF open can enumerate the directory through DocumentsProvider. Hold
+# one read-only descriptor per mounted archive; serialize its seek/read.
+var _saf_file: FileAccess
+var _saf_lock := Mutex.new()
 
 
 func inspect(path: String) -> Dictionary:
+	_saf_file = null
 	archive_path = path
 	archive_size = 0
 	entries.clear()
@@ -71,6 +77,8 @@ func inspect(path: String) -> Dictionary:
 
 		file.seek(section_end)
 
+	if GameResourcePath.is_saf(path):
+		_saf_file = file
 	_index_ready = true
 	return {
 		"ok": true,
@@ -93,6 +101,11 @@ func read_payload_header(entry_index: int) -> Dictionary:
 	if offset < 0 or offset > archive_size - 16:
 		return {"ok": false, "error": "条目数据偏移越过文件末尾。"}
 
+	if _saf_file != null:
+		_saf_lock.lock()
+		var result := _read_payload_header_from(_saf_file, offset)
+		_saf_lock.unlock()
+		return result
 	var file := FileAccess.open(archive_path, FileAccess.READ)
 	if file == null:
 		return {"ok": false, "error": "无法重新打开归档文件。"}
@@ -146,9 +159,20 @@ func read_stored_entry(entry_index: int, max_bytes: int, max_stored_bytes: int) 
 		return {"ok": false, "error": "条目数据偏移越过文件末尾。"}
 	# Header validation and payload use the same open archive. Reopening the
 	# pathname here would do redundant I/O and could select a different file.
+	if _saf_file != null:
+		_saf_lock.lock()
+		var result := _read_stored_from(_saf_file, offset, size, encoding, max_stored_bytes)
+		_saf_lock.unlock()
+		return result
 	var file := FileAccess.open(archive_path, FileAccess.READ)
 	if file == null:
 		return {"ok": false, "error": "无法重新打开归档文件。"}
+	var result := _read_stored_from(file, offset, size, encoding, max_stored_bytes)
+	file.close()
+	return result
+
+
+func _read_stored_from(file: FileAccess, offset: int, size: int, encoding: int, max_stored_bytes: int) -> Dictionary:
 	var header := _read_payload_header_from(file, offset)
 	if not header.get("ok", false):
 		return header
@@ -162,7 +186,6 @@ func read_stored_entry(entry_index: int, max_bytes: int, max_stored_bytes: int) 
 	# _read_payload_header_from leaves the cursor just after the header.
 	var read_size := size if encoding == 0 else stored_size
 	var data := file.get_buffer(read_size)
-	file.close()
 	if data.size() != read_size:
 		return {"ok": false, "error": "条目数据读取不完整。"}
 	return {"ok": true, "data": data, "encoding": encoding, "unpacked_size": size}

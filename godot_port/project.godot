@@ -6,6 +6,7 @@ config_version=5
 [application]
 
 config/name="EntisGLS Godot Runtime"
+config/icon="res://platform/android/art/entis_icon.svg"
 run/main_scene="res://scenes/adv_player.tscn"
 
 [display]
@@ -27,3 +28,4 @@ pointing/emulate_mouse_from_touch=true
 renderer/rendering_method="gl_compatibility"
 renderer/rendering_method.mobile="gl_compatibility"
 textures/default_filters/use_nearest_mipmap_filter=false
+textures/vram_compression/import_etc2_astc=true

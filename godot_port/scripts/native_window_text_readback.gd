@@ -36,13 +36,17 @@ static func paint(target: Image, content: String, origin: Vector2i, authored: Di
 	if origin.x >= target.get_width() or origin.y >= target.get_height():
 		return true
 	budget.characters -= content.length()
-	var text_info: Dictionary = authored.get("text", {})
-	var shadow: Dictionary = authored.get("shadow", {})
 	var layout := Style.layout_run(content, maxi(1, target.get_width() - origin.x), authored, message)
+	return _paint_layout(target, layout, origin, authored, border, visible_count, reveal, budget)
+
+
+static func _paint_layout(target: Image, layout: Dictionary, origin: Vector2i, authored: Dictionary,
+		border: bool, visible_count: int, reveal: Vector3, budget: Budget) -> bool:
 	if not layout.get("ok", false):
 		return false
 	var server := TextServerManager.get_primary_interface()
-	var foreground := Style._color(text_info)
+	var foreground := Style._color(authored.get("text", {}))
+	var shadow: Dictionary = authored.get("shadow", {})
 	var shadow_color := Style._color(shadow) if not shadow.is_empty() else Color.TRANSPARENT
 	var shadow_x := int(shadow.get("x", 0))
 	var shadow_y := int(shadow.get("y", 0))

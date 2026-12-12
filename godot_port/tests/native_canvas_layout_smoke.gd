@@ -40,4 +40,29 @@ func _run() -> void:
 		and not Adv._transformed_rect_covers_rect(zero, rect, rect)
 		and not Adv._transformed_rect_covers_rect(Transform2D.IDENTITY, rect, Rect2()),
 		"Invalid geometry and zero extent never certify background occlusion")
+	_check_android_safe_area()
 	finish_success("PASS single native canvas fit, window aspect policy and cursor round trip")
+
+
+func _check_android_safe_area() -> void:
+	var viewport := Rect2(0, 0, 1200, 600)
+	var pixels := Vector2i(2400, 1200)
+	var window_from_viewport := Transform2D(0.0, Vector2(2, 2), 0.0, Vector2.ZERO)
+	var cutout_safe := Rect2i(104, 0, 2296, 1200)
+	var gestures := Vector4i(52, 0, 80, 72)
+	var safe := Layout.safe_rect(viewport, window_from_viewport, pixels, cutout_safe, gestures)
+	expect(safe.is_equal_approx(Rect2(52, 0, 1108, 564)),
+		"Cutout overlaps the left gesture zone; right/bottom are excluded independently")
+	var layout := Layout.fit_rect(safe)
+	var footprint := Rect2(layout.origin, Layout.LOGICAL_SIZE * layout.x.x)
+	expect(safe.encloses(footprint), "Projected controls are entirely inside the combined Android safe rectangle")
+	var corner := Vector2(799, 599)
+	expect(Layout.cursor_from_fit(layout, layout * corner) == Vector2i(corner),
+		"Asymmetric insets cannot separate native drawing from script input coordinates")
+	expect(not footprint.has_point(Vector2(20, 250)), "Gesture gutter is outside the interactive canvas")
+	expect(Layout.safe_rect(viewport, window_from_viewport, pixels, Rect2i(), Vector4i.ZERO) == viewport,
+		"Missing Android insets retain the ordinary canvas")
+	expect(Layout.safe_rect(viewport, window_from_viewport, pixels, Rect2i(4000, 0, 100, 100), Vector4i.ZERO) == viewport,
+		"Stale orientation insets cannot permanently collapse the canvas")
+	expect(Layout.safe_rect(Rect2(), window_from_viewport, pixels, cutout_safe, gestures) == Rect2(),
+		"Destroyed Android surfaces have no usable area")
