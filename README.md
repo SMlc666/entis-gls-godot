@@ -1,5 +1,7 @@
 # EntisGLS Godot Runtime
 
+Ongoing development lives in [the Urgal monorepo](https://github.com/SMlc666/urgal/tree/main/apps/entis). This repository remains available for its history. The standalone Linux and Android project is maintained there.
+
 An experimental Godot compatibility runtime for Cotopha / EntisGLS game content. The project keeps the original CSX scripts and archives as the source of game behavior, while Godot provides the host runtime and rendering/audio/video services.
 
 ## Status
