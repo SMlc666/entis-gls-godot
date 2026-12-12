@@ -70,3 +70,10 @@ static func _decode_cp932_single_extension(value: int) -> int:
 		0xFE: return 0xF8F2
 		0xFF: return 0xF8F3
 		_: return 0
+
+
+static func decode(input: PackedByteArray) -> String:
+	var res := decode_to_utf8(input)
+	if bool(res.get("ok", false)):
+		return String(res.get("text", ""))
+	return input.get_string_from_ascii()
